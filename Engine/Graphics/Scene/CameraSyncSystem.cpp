@@ -21,6 +21,16 @@
 
 namespace prism::graphics::scene_sync {
 
+math::m4x4 CameraProjection(prism::camera::component cc) {
+    if (cc.projection_type() == graphics::camera::orthographic) {
+        return math::createOrthographicLH(cc.view_width(), cc.view_height(), cc.near_z(), cc.far_z());
+    }
+    if (prism::camera::uses_standard_perspective(cc)) {
+        return rhi::math::CreatePerspectiveMatrix(cc.field_of_view(), cc.aspect_ratio(), cc.near_z(), cc.far_z());
+    }
+    return rhi::math::MatrixPerspective(cc.field_of_view(), cc.aspect_ratio(), cc.near_z(), cc.far_z());
+}
+
 id::id_type SyncCamerasFromECS(RenderView& view, id::id_type preferred_entity_id) {
     const u64 count = game_entity::entity_count();
     const component_mask camera_mask = bit_mask(component_bit::Camera);
@@ -38,20 +48,8 @@ id::id_type SyncCamerasFromECS(RenderView& view, id::id_type preferred_entity_id
         transform::get_transform_matrices(eid, world, inv_world_unused);
         const math::m4x4 view_matrix = rhi::math::Inverse(world);
 
-        math::m4x4 proj_matrix;
-        if (cc.projection_type() == graphics::camera::perspective) {
-            proj_matrix = rhi::math::MatrixPerspective(cc.field_of_view(),
-                                                       cc.aspect_ratio(),
-                                                       cc.near_z(),
-                                                       cc.far_z());
-        } else {
-            proj_matrix = math::createOrthographicLH(cc.view_width(),
-                                                      cc.view_height(),
-                                                      cc.near_z(),
-                                                      cc.far_z());
-        }
         view.SetViewMatrix(view_matrix);
-        view.SetProjectionMatrix(proj_matrix);
+        view.SetProjectionMatrix(CameraProjection(cc));
         return true;
     };
 

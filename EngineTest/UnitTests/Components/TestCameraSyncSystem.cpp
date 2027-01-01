@@ -22,6 +22,7 @@
 #include "Engine/EngineAPI/GameEntity_impl.h"
 #include "Engine/Graphics/RenderView.h"
 #include "Engine/Graphics/Scene/CameraSyncSystem.h"
+#include "Engine/Graphics/RHI/Core/RHIMath.h"
 
 #include <cmath>
 
@@ -243,6 +244,45 @@ TestResult TestCameraRemovedLeavesViewUnchanged()
     return TestResult::Passed;
 }
 
+TestResult TestPerspectiveIsPerCamera()
+{
+    namespace rhi_math = prism::graphics::rhi::math;
+    init_info info{};
+    info.field_of_view = 75.f * rhi_math::constants::DEG_TO_RAD;
+    info.aspect_ratio = 16.f / 9.f;
+    info.near_z = 0.1f;
+    info.far_z = 1000.f;
+    entity legacy = create_entity_at(0, 0, 0);
+    entity reference = create_entity_at(-12.5f, 1.7f, -0.7f);
+    legacy.Add<Camera>(info);
+    info.standard_perspective = true;
+    reference.Add<Camera>(info);
+
+    RenderView view;
+    SyncCamerasFromECS(view, reference.get_id());
+    const auto proj = view.GetProjectionMatrix();
+    TEST_ASSERT(matrices_equal(proj, rhi_math::CreatePerspectiveMatrix(
+        info.field_of_view, info.aspect_ratio, info.near_z, info.far_z), 1e-6f),
+        "Reference camera must match the independent Vulkan projection");
+    // Same projection terms consumed by Vulkan SSGI and GPU culling.
+    const auto depth = [&](float d) {
+        const auto z = -d * prism::math::elem(proj, 2, 2) + prism::math::elem(proj, 3, 2);
+        const auto w = -d * prism::math::elem(proj, 2, 3) + prism::math::elem(proj, 3, 3);
+        return z / w;
+    };
+    TEST_ASSERT(std::abs(depth(info.near_z)) < 1e-5f && std::abs(depth(info.far_z) - 1.f) < 1e-5f,
+                "Near and far planes map to the Vulkan depth endpoints");
+    SyncCamerasFromECS(view, legacy.get_id());
+    TEST_ASSERT(matrices_equal(view.GetProjectionMatrix(), rhi_math::MatrixPerspective(
+        info.field_of_view, info.aspect_ratio, info.near_z, info.far_z), 1e-6f),
+        "Selecting a reference camera must not alter another ECS camera");
+    reference.Remove<Camera>();
+    legacy.Remove<Camera>();
+    prism::game_entity::remove(reference.get_id());
+    prism::game_entity::remove(legacy.get_id());
+    return TestResult::Passed;
+}
+
 int RunCameraSyncTests()
 {
     TestSuite suite("Camera Sync System Tests (Phase 3)");
@@ -258,6 +298,9 @@ int RunCameraSyncTests()
     suite.AddTestCase(TestCase("Camera Removed → View Stays",
         TestCameraRemovedLeavesViewUnchanged,
         "After Remove<Camera>(), next sync leaves RenderView matrices unchanged"));
+    suite.AddTestCase(TestCase("Per-camera perspective",
+        TestPerspectiveIsPerCamera,
+        "Standard perspective and legacy projection coexist at the same FOV and range"));
     return suite.RunAllTests().failedTests ? 1 : 0;
 }
 

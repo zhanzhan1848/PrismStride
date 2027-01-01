@@ -23,6 +23,9 @@ struct init_info
     };
     f32                       near_z{ 0.1f };
     f32                       far_z{ 64.0f };
+    // ECS perspective historically used clip.w = 1 - view.z. Each camera
+    // can opt into the standard RH projection without changing its peers.
+    bool                      standard_perspective{ false };
 };
 
 camera::component create(init_info info, game_entity::entity entity);
@@ -36,6 +39,7 @@ f32 view_height(component c);
 f32 near_z(component c);
 f32 far_z(component c);
 graphics::camera::type projection_type(component c);
+bool uses_standard_perspective(component c);
 
 math::m4x4 view(component c);
 math::m4x4 projection(component c);

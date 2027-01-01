@@ -817,6 +817,7 @@ private:
     bool force_legacy_lighting_for_test_ = false;
     bool world_lights_enabled_ = false;
     bool world_bounce_requested_ = false;
+    FusionInputs::RequiredDiffuse play_diffuse_ = FusionInputs::RequiredDiffuse::Any;
     int sky_display_mode_{-1};
     rhi::ResourceHandle display_sky_cube_{rhi::handles::INVALID_RESOURCE};
     rhi::ResourceHandle diffuse_sky_cube_{rhi::handles::INVALID_RESOURCE};

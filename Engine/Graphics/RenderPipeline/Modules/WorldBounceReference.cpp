@@ -1,4 +1,5 @@
 #include "WorldBounceReference.h"
+#include "Graphics/Scene/WorldLightSnapshot.h"
 #include "FusionCompositeModule.h"
 #include "Graphics/RenderGraph/RenderGraph.h"
 #include "Graphics/RenderGraph/LumenCompareCapture.h"
@@ -225,6 +226,10 @@ void WorldBounceReference::AddPass(RenderGraph& graph, FusionInputs& fusion,
     fusion.pixel_gi_spgi_only = false;
     if (!cacheRG.IsValid() || lights.table == handles::INVALID_RESOURCE ||
         !cache.card_count || !cache.lookup_count || !depthRG.IsValid() || !normalRG.IsValid()) return;
+    const bool strict = fusion.required_diffuse == FusionInputs::RequiredDiffuse::WorldBounce;
+    // Unknown geometry uses a dummy table in all four slots. Its shader
+    // dispatch is legal but returns zero irradiance for every receiver.
+    if (strict && lights.geometry[0] == lights.table) return;
     const Slot slot = slots_[lights.slot];
     const ResourceHandle images[]{depth,normal,cache.depth_atlas,cache.albedo_atlas,normalAtlas,slot.texture};
     const ResourceHandle buffers[]{slot.uniform,cache.card_data,cache.card_lookup,lights.table,
@@ -316,9 +321,14 @@ void WorldBounceReference::AddPass(RenderGraph& graph, FusionInputs& fusion,
                 builder.Read(input,ResourceState::ShaderResource);
             builder.Write(out,ResourceState::UnorderedAccess);
         },
-        [this,slot,inv=fusion.inv_view_projection,frame=fusion.frame_index,cache,lights,jitterProvider](const Pass&,RenderGraphContext& ctx) {
+        [this,slot,inv=fusion.inv_view_projection,frame=fusion.frame_index,cache,lights,jitterProvider,strict](const Pass&,RenderGraphContext& ctx) {
             math::v2 jitter{};
             const bool valid = jitterProvider(jitter);
+            if (strict && !valid) {
+                PRIMAL_LOG_STREAM(Error, "Render") << "[DynamicGI.Bounce] missing raster jitter frame=" << frame;
+                ctx.Fail();
+                return;
+            }
             BounceView view{inv,{jitter.x,jitter.y,0,0},{cache.card_count,cache.lookup_count,valid ? samples_ : 0u,0}};
             // Independent receiver observers can restrict extra integration to the
             // exact requested capture ordinals. Production consumes jitter.xy only.
@@ -393,9 +403,18 @@ void WorldBounceReference::AddPass(RenderGraph& graph, FusionInputs& fusion,
             cmd->BindComputePipeline(pipeline_);
             cmd->BindDescriptorSets(PipelineBindPoint::Compute,layout_,0,1,&slot.set,0,nullptr);
             cmd->Dispatch(output_desc_.size.x,output_desc_.size.y,1);
+            if (strict && (frame < 3 || frame == 119 || frame == 179 || frame == 719)) {
+                PRIMAL_LOG_STREAM(Info, "Render") << "[DynamicGI.Bounce] frame=" << frame
+                    << " samples=" << view.counts[2] << " spacing=" << spacing_
+                    << " fine_field=" << bool(view.counts[3] & 0x200u)
+                    << " cards=" << cache.card_count << " owners=" << cache.lookup_count
+                    << " lights=" << (lights.table_bytes - 16) / sizeof(WorldLightRecord)
+                    << " epoch=" << lights.scene_epoch;
+            }
             lumencompare::BufferSlice(device_,cmd,"WorldBounce.Work","receivers",slot.work,0,
                                       u64(output_desc_.size.x)*output_desc_.size.y*sizeof(u32));
         });
+    fusion.world_bounce_bound = true;
     fusion.ddgi_rg = out;
     fusion.ddgi_tex = slot.texture;
     if (reconstruct_pipeline_ != handles::INVALID_PIPELINE) {

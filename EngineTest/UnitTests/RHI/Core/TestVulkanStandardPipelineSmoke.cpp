@@ -184,6 +184,30 @@ std::string ResolveTexturePath(const std::string& base, const std::string& filen
 
 } // anonymous namespace
 
+TestResult TestPlayDiffuseBindings() {
+    using Required = FusionInputs::RequiredDiffuse;
+    FusionInputs inputs;
+    constexpr ResourceHandle black = 10, screen = 11, irradiance = 12;
+    inputs.black_texture = black;
+    TEST_ASSERT(inputs.MatchesDiffuseBindings(black, black), "ordinary non-GI passes keep fallback bindings");
+    inputs.required_diffuse = Required::ScreenAndProbes;
+    inputs.ddgi_tex = irradiance;
+    inputs.ddgi_rg = {1, 0};
+    inputs.ssgi_rg = {2, 0};
+    TEST_ASSERT(inputs.MatchesDiffuseBindings(screen, black), "SSGI and DDGI both available");
+    TEST_ASSERT(!inputs.MatchesDiffuseBindings(black, black), "missing SSGI must not look like a valid comparison");
+    TEST_ASSERT(!inputs.MatchesDiffuseBindings(screen, screen), "unexpected SPGI");
+    inputs.required_diffuse = Required::WorldBounce;
+    TEST_ASSERT(!inputs.MatchesDiffuseBindings(black, black), "probe texture cannot substitute for a world bounce");
+    inputs.world_bounce_bound = true;
+    inputs.ssgi_rg = {};
+    TEST_ASSERT(inputs.MatchesDiffuseBindings(black, black), "world bounce uses only the irradiance slot");
+    TEST_ASSERT(!inputs.MatchesDiffuseBindings(screen, black), "world bounce cannot double-count SSGI");
+    inputs.ddgi_tex = black;
+    TEST_ASSERT(!inputs.MatchesDiffuseBindings(black, black), "black fallback cannot substitute for irradiance");
+    return TestResult::Passed;
+}
+
 TestResult TestVulkanStandardPipeline_Initialize_Smoke() {
     DeviceFixture fx;
     TEST_ASSERT(fx.Init(), "Vulkan device init");
@@ -1575,6 +1599,7 @@ TestResult TestVulkanStandardPipelineRender_NonEditor(bool waitRecovery) {
 
 void RegisterVulkanStandardPipelineSmoke_Tests() {
     auto suite = std::make_shared<TestSuite>("VulkanStandardPipelineSmoke_Tests");
+    suite->AddTestCase(TestCase("PlayDiffuseBindings",        TestPlayDiffuseBindings));
     suite->AddTestCase(TestCase("Initialize_Smoke",          TestVulkanStandardPipeline_Initialize_Smoke));
     suite->AddTestCase(TestCase("NanitePrefixReuse",          OffscreenWaitRecoveryProbe::CheckNanitePrefixReuse));
     suite->AddTestCase(TestCase("EditorMode_NoOpRender",     TestVulkanStandardPipeline_EditorMode_NoOpRender));
@@ -1588,6 +1613,8 @@ void RegisterVulkanStandardPipelineSmoke_Tests() {
 
 int main(int argc, char** argv) {
     primal::diag::SetEmitter(SmokeEmitter, nullptr);
+    if (argc == 2 && std::strcmp(argv[1], "--play-diffuse-bindings") == 0)
+        return TestPlayDiffuseBindings() == TestResult::Passed ? 0 : 1;
     if (argc == 2 && std::strcmp(argv[1], "--nanite-prefix-reuse") == 0)
         return OffscreenWaitRecoveryProbe::CheckNanitePrefixReuse() == TestResult::Passed &&
                !validationFailed.load() ? 0 : 1;

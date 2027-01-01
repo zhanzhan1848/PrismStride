@@ -5,7 +5,11 @@ namespace prism::camera {
 
 namespace {
     utl::vector<u8>                         exists_flags;
-    utl::vector<graphics::camera::type>     types;
+    struct Projection {
+        graphics::camera::type type;
+        bool standard;
+    };
+    utl::vector<Projection>                 projections;
     utl::vector<math::v3>                   ups;
     utl::vector<f32>                        fovs;        // also view_width
     utl::vector<f32>                        aspects;     // also view_height
@@ -20,7 +24,7 @@ component create(init_info info, game_entity::entity entity)
 
     if (exists_flags.size() <= eindex) {
         exists_flags.resize(eindex + 1, 0);
-        types.resize(eindex + 1, graphics::camera::perspective);
+        projections.resize(eindex + 1, Projection{graphics::camera::perspective, false});
         ups.resize(eindex + 1, math::v3{0.0f, 1.0f, 0.0f});
         fovs.resize(eindex + 1, 0.25f);
         aspects.resize(eindex + 1, 16.0f / 9.0f);
@@ -28,7 +32,7 @@ component create(init_info info, game_entity::entity entity)
         far_zs.resize(eindex + 1, 64.0f);
     }
 
-    types[eindex] = info.type;
+    projections[eindex] = {info.type, info.type == graphics::camera::perspective && info.standard_perspective};
     ups[eindex] = info.up;
     fovs[eindex] = info.type == graphics::camera::perspective ? info.field_of_view : info.view_width;
     aspects[eindex] = info.type == graphics::camera::perspective ? info.aspect_ratio : info.view_height;
@@ -109,7 +113,15 @@ graphics::camera::type projection_type(component c)
     assert(c.is_valid());
     const id::id_type eindex{ id::index(c.get_id()) };
     assert(eindex < exists_flags.size() && exists_flags[eindex]);
-    return types[eindex];
+    return projections[eindex].type;
+}
+
+bool uses_standard_perspective(component c)
+{
+    assert(c.is_valid());
+    const id::id_type eindex{ id::index(c.get_id()) };
+    assert(eindex < exists_flags.size() && exists_flags[eindex]);
+    return projections[eindex].standard;
 }
 
 math::m4x4 view(component c)

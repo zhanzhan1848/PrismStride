@@ -2,17 +2,22 @@
 
 #include "CommonHeaders.h"
 
+namespace prism::camera { class component; }
+
 namespace prism::graphics {
     class RenderView;
 
     namespace scene_sync {
+
+        // Shared by RenderView and the ECS camera matrix readback.
+        math::m4x4 CameraProjection(prism::camera::component camera);
 
         // === Phase 3: ECS Camera → RenderView 同步 ===
         // 每帧调用一次（在 StandardRenderPipeline::UpdatePerFrame 读 view.GetViewMatrix() 之前）。
         // 内部：
         //   1) 遍历所有 alive entity，挑出第一个带 Camera 组件的（"main camera" 语义）
         //   2) 从 Camera 组件读 fov/aspect/near/far/projection_type，从 Transform 读 world matrix
-        //   3) view = Inverse(world), projection = MatrixPerspective 或 MatrixOrthographic
+        //   3) view = Inverse(world), projection = CameraProjection(camera)
         //   4) 调 view.SetViewMatrix / view.SetProjectionMatrix 覆盖上游传入的矩阵
         //
         // "Main camera" 选取规则：第一个 alive 的、带 component_bit::Camera 的 entity（按 entity_index 升序）。

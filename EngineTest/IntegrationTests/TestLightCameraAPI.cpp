@@ -47,6 +47,8 @@ extern "C" {
                         f32 aspect, f32 near_z, f32 far_z, const f32* up);
     void RemoveEntityCamera(id::id_type entity_id);
     u32 HasEntityCamera(id::id_type entity_id);
+    u32 GetEntityCameraProjectionType(id::id_type entity_id, u32* out);
+    u32 GetEntityCameraProjectionMatrix(id::id_type entity_id, f32* out);
     u32 GetEntityCameraFov(id::id_type entity_id, f32* out);
     u32 GetEntityCameraAspectRatio(id::id_type entity_id, f32* out);
     u32 GetEntityCameraRange(id::id_type entity_id, f32* n, f32* f);
@@ -253,6 +255,27 @@ TestResult TestCameraSetters()
     return TestResult::Passed;
 }
 
+TestResult TestStandardPerspectiveReadback()
+{
+    u32 e = CreateEntity(0, 0, 0);
+    f32 projection[16]{};
+    u32 mode = 0;
+    TEST_ASSERT(AddEntityCamera(e, 2, 1.f, 1.5f, 0.1f, 1000.f, nullptr) &&
+                GetEntityCameraProjectionType(e, &mode) && mode == 2 &&
+                GetEntityCameraProjectionMatrix(e, projection) &&
+                projection[11] == -1.f && projection[15] == 0.f,
+                "Standard perspective has clip.w = -view.z");
+    RemoveEntityCamera(e);
+    TEST_ASSERT(AddEntityCamera(e, 0, 1.f, 1.5f, 0.1f, 1000.f, nullptr) &&
+                GetEntityCameraProjectionType(e, &mode) && mode == 0 &&
+                GetEntityCameraProjectionMatrix(e, projection) &&
+                projection[11] == -1.f && projection[15] == 1.f,
+                "Reusing a camera slot restores the legacy projection");
+    RemoveEntityCamera(e);
+    DestroyEntity(e);
+    return TestResult::Passed;
+}
+
 int RunLightCameraAPITests()
 {
     TestSuite suite("Light/Camera API C ABI Tests (Phase 5)");
@@ -271,6 +294,9 @@ int RunLightCameraAPITests()
     suite.AddTestCase(TestCase("Camera Setters",
         TestCameraSetters,
         "All SetEntityCamera* mutate state"));
+    suite.AddTestCase(TestCase("Standard Perspective + Reuse",
+        TestStandardPerspectiveReadback,
+        "Projection mode and matrix are specific to the current camera"));
     return suite.RunAllTests().failedTests ? 1 : 0;
 }
 

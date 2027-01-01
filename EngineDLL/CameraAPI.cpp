@@ -2,22 +2,6 @@
 //
 // Phase 5: Exposes Phase 3 ECS Camera component CRUD + scalar setters/getters.
 //
-// IMPORTANT LIMITATION: ECS Camera component does not yet feed the renderer.
-// ForwardSceneRenderer's view/projection currently come from the legacy
-// graphics::create_camera path (see ResourceAPI::CreateCamera + EngineAPI
-// frame_info.camera_id). To make ECS Camera drive rendering, we need a
-// CameraSyncSystem that mirrors LightSyncSystem:
-//   - reads ECS Camera params + Transform
-//   - computes view & projection matrices
-//   - calls RenderView::SetViewMatrix/SetProjectionMatrix
-//
-// Until CameraSyncSystem lands, Editor code using this API can populate camera
-// data but it won't affect what's drawn. Use ResourceAPI::CreateCamera for
-// active camera control in the meantime.
-//
-// Matrix getters (view/projection) are NOT exposed here because the underlying
-// component::view() returns identity — would mislead callers.
-
 #include "Common.h"
 #include "CommonHeaders.h"
 #include "Id.h"
@@ -27,11 +11,16 @@
 #include "EngineAPI/GameEntity_impl.h"
 #include "EngineAPI/Camera.h"
 #include "Graphics/RHI/Core/RHIMath.h"
+#include "Graphics/Scene/CameraSyncSystem.h"
 
 using namespace prism;
 using prism::component::Camera;
 
 namespace {
+
+// ECS AddEntityCamera modes 0 and 1 retain their original semantics.
+// Mode 2 uses clip.w = -view.z while remaining a perspective camera.
+constexpr u32 standard_perspective = 2;
 
 game_entity::entity entity_from_id(id::id_type id)
 {
@@ -58,6 +47,7 @@ EDITOR_INTERFACE u32 AddEntityCamera(id::id_type entity_id,
     if (projection_type <= static_cast<u32>(graphics::camera::orthographic)) {
         info.type = static_cast<graphics::camera::type>(projection_type);
     }
+    info.standard_perspective = projection_type == standard_perspective;
     info.field_of_view = field_of_view;
     info.aspect_ratio  = aspect_ratio;
     info.near_z        = near_z;
@@ -93,7 +83,8 @@ EDITOR_INTERFACE u32 GetEntityCameraProjectionType(id::id_type entity_id, u32* o
     if (!id::is_valid(entity_id) || !out) return 0;
     game_entity::entity e = entity_from_id(entity_id);
     if (!e.is_valid() || !e.Has<Camera>()) return 0;
-    *out = static_cast<u32>(e.Get<Camera>().projection_type());
+    const auto cam = e.Get<Camera>();
+    *out = camera::uses_standard_perspective(cam) ? standard_perspective : static_cast<u32>(cam.projection_type());
     return 1;
 }
 
@@ -187,8 +178,7 @@ EDITOR_INTERFACE u32 SetEntityCameraUp(id::id_type entity_id, const f32* up)
 
 // --- Matrix readback (computed on-demand from Transform + Camera params) ---
 //
-// Mirrors CameraSyncSystem's construction: view = Inverse(world), projection =
-// MatrixPerspective or createOrthographicLH depending on projection_type.
+// Shares the projection implementation with CameraSyncSystem.
 // Lets UI query any entity's camera matrices (not just the active main camera),
 // useful for editor viewports, thumbnail rendering, frustum culling UI, etc.
 
@@ -212,20 +202,7 @@ EDITOR_INTERFACE u32 GetEntityCameraProjectionMatrix(id::id_type entity_id, f32*
     game_entity::entity e = entity_from_id(entity_id);
     if (!e.is_valid() || !e.Has<Camera>()) return 0;
 
-    auto cam = e.Get<Camera>();
-    math::m4x4 proj_matrix;
-    if (cam.projection_type() == graphics::camera::perspective) {
-        proj_matrix = graphics::rhi::math::MatrixPerspective(cam.field_of_view(),
-                                                             cam.aspect_ratio(),
-                                                             cam.near_z(),
-                                                             cam.far_z());
-    } else {
-        proj_matrix = math::createOrthographicLH(cam.view_width(),
-                                                 cam.view_height(),
-                                                 cam.near_z(),
-                                                 cam.far_z());
-    }
-
+    const auto proj_matrix = graphics::scene_sync::CameraProjection(e.Get<Camera>());
     std::memcpy(out_16, &proj_matrix, sizeof(math::m4x4));
     return 1u;
 }

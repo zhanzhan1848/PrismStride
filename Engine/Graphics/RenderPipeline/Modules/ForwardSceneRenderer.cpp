@@ -1962,6 +1962,11 @@ ResourceHandle ForwardSceneRenderer::LoadEnvironmentCube(const std::string& hdr_
     int w = 0, h = 0;
     DataFormat equirectFormat = DataFormat::RGBA16_Float;
     std::vector<u8> pixels;
+    // V5 baked the original HDR rows into faces a quarter of the source
+    // width. Only the reference asset opts in, including during scene changes.
+    const char* reference = std::getenv("PRIMAL_SPONZA_REFERENCE_HDR");
+    const bool referenceSky = reference && *reference && std::filesystem::path(reference).lexically_normal()
+        == std::filesystem::path(hdr_path).lexically_normal();
     std::string ext = std::filesystem::path(hdr_path).extension().string();
     for (auto& c : ext) c = (char)std::tolower((unsigned char)c);
 
@@ -1974,7 +1979,7 @@ ResourceHandle ForwardSceneRenderer::LoadEnvironmentCube(const std::string& hdr_
         w = (int)tw; h = (int)th;
         PRIMAL_LOG_STREAM(Info, "Render") << "[ForwardSceneRenderer] TEXR equirect: " << w << "x" << h << std::endl;
     } else {
-        stbi_set_flip_vertically_on_load_thread(1);
+        stbi_set_flip_vertically_on_load_thread(referenceSky ? 0 : 1);
         int comp = 0;
         float* hdr = stbi_loadf(hdr_path.c_str(), &w, &h, &comp, 4);
         stbi_set_flip_vertically_on_load_thread(0);
@@ -2006,7 +2011,8 @@ ResourceHandle ForwardSceneRenderer::LoadEnvironmentCube(const std::string& hdr_
                           (u64)pixels.size(), (u32)w, (u32)h, 0);
 
     // Bake: equirect → cube → IBL triple
-    ResourceHandle newCube = ibl_precomputer_->ComputeEnvironmentCube(equirect, 256);
+    const u32 faceSize = referenceSky ? static_cast<u32>(w) / 4 : 256u;
+    ResourceHandle newCube = ibl_precomputer_->ComputeEnvironmentCube(equirect, faceSize);
     device_->DestroyTexture(equirect);
     if (newCube == handles::INVALID_RESOURCE) {
         PRIMAL_LOG_STREAM(Error, "Render") << "[ForwardSceneRenderer] Equirect→cube bake failed" << std::endl;

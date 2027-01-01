@@ -964,6 +964,11 @@ FusionOutputs FusionCompositeModule::AddPasses(rendergraph::RenderGraph& graph, 
                 spgiTex = resolve(inputs.spgi_rg);
             if (spgiTex == handles::INVALID_RESOURCE) spgiTex = inputs.black_texture;
 
+            if (!inputs.MatchesDiffuseBindings(ssgiTex, spgiTex)) {
+                PRIMAL_LOG_STREAM(Error, "Render") << "[DynamicGI.Fusion] missing diffuse input frame=" << inputs.frame_index;
+                context.Fail();
+                return;
+            }
 
             static int s_ssgi_resolve = 0;
             if (s_ssgi_resolve < 5) {
@@ -1045,6 +1050,13 @@ FusionOutputs FusionCompositeModule::AddPasses(rendergraph::RenderGraph& graph, 
             const DescriptorSetHandle sets[] = { indirect_ds_[cbIdx] };
             cmd->BindDescriptorSets(PipelineBindPoint::Graphics, indirect_layout_, 0, 1, sets, 0, nullptr);
             cmd->Draw(3, 0, 1, 0);
+            if (inputs.required_diffuse != FusionInputs::RequiredDiffuse::Any &&
+                (inputs.frame_index < 3 || inputs.frame_index == 119 || inputs.frame_index == 179 || inputs.frame_index == 719)) {
+                PRIMAL_LOG_STREAM(Info, "Render") << "[DynamicGI.Fusion] frame=" << inputs.frame_index
+                    << " diffuse=" << (inputs.world_bounce_bound ? "world_bounce" : "ssgi_ddgi")
+                    << " ssgi=" << params[0].resource << " irradiance=" << params[1].resource
+                    << " spgi=" << params[2].resource << " black=" << inputs.black_texture;
+            }
             if (inputs.indirect_draw_recorded && !inputs.environment_only) {
                 const bool ddgi = params[1].resource != inputs.black_texture;
                 const bool spgi = params[2].resource != inputs.black_texture;

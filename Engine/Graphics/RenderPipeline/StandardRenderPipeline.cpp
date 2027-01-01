@@ -3382,6 +3382,17 @@ void StandardRenderPipeline::InitializeSubsystems() {
     if (const char* option = std::getenv("PRIMAL_VK_WORLD_BOUNCE_REFERENCE");
         option && std::strcmp(option, "1") == 0) bounceSamples = 2048;
     world_bounce_requested_ = world_lights_enabled_ && bounceSamples != 0;
+    play_diffuse_ = FusionInputs::RequiredDiffuse::Any;
+    const auto* visualPreset = std::getenv("PRIMAL_SPONZA_DYNAMIC_GI");
+    if (wlPlatform == RHIPlatform::Vulkan && UsesWorldSurfaceMaterials() &&
+        visualPreset && std::strcmp(visualPreset, "1") == 0) {
+        // A High world-player preset otherwise starts screen probes, which
+        // suppress the SSGI pass. Play mode 3 uses the same comparison pair.
+        settings_.lumen.axes.use_screen_probes = false;
+        settings_.quality.enable_screen_probes = false;
+        play_diffuse_ = world_bounce_requested_ ? FusionInputs::RequiredDiffuse::WorldBounce
+                                               : FusionInputs::RequiredDiffuse::ScreenAndProbes;
+    }
     if (world_bounce_requested_) {
         const bool isMetalBounce = wlPlatform == RHIPlatform::Metal;
         auto bytes = SelfLoadShaderSource(isMetalBounce ? "WorldBounceReference.metal" : "Lumen/WorldBounceReference.comp",
@@ -7566,6 +7577,7 @@ bool StandardRenderPipeline::BuildRenderGraph(ResourceHandle backBuffer, u32 cbI
         fusionIn.environment_specular_rg = deferredOut.environment_specular_rg;
         fusionIn.environment_specular_tex = deferredOut.environment_specular_tex;
         fusionIn.environment_only = !fuseGI;
+        if (!editor_mode_ && fuseGI) fusionIn.required_diffuse = play_diffuse_;
         fusionIn.primary_input_rg = deferredOut.deferred_output_rg;
         fusionIn.primary_input_tex = deferredOut.deferred_output_tex;
         fusionIn.ssgi_rg = ssgiOut.ssgi_output;
@@ -10897,6 +10909,7 @@ void StandardRenderPipeline::RenderWithCommandBuffer(
             fusionIn.environment_specular_rg = deferredOut.environment_specular_rg;
             fusionIn.environment_specular_tex = deferredOut.environment_specular_tex;
             fusionIn.environment_only = !fuseGI;
+            if (!editor_mode_ && fuseGI) fusionIn.required_diffuse = play_diffuse_;
             fusionIn.primary_input_rg = deferredOut.deferred_output_rg;
             fusionIn.primary_input_tex = deferredOut.deferred_output_tex;
             // TEMP diagnosis: SSGI_SILENCE=1 mutes SSGI into fusion (black)

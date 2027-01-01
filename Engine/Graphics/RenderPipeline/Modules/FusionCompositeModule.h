@@ -69,6 +69,21 @@ struct FusionInputs {
     // 本位只决定 fusion 像素读哪路。PRIMAL_FUSION_PERPIXEL=1 整体回滚旧
     // 逐像素置信度混合（A/B）。
     bool pixel_gi_spgi_only = false;
+    // A comparison must not silently use black fallback textures or a different
+    // diffuse estimator. WorldBounce and the probe gather share the DDGI slot.
+    enum class RequiredDiffuse { Any, ScreenAndProbes, WorldBounce };
+    RequiredDiffuse required_diffuse = RequiredDiffuse::Any;
+    bool world_bounce_bound = false;
+    bool MatchesDiffuseBindings(rhi::ResourceHandle ssgi, rhi::ResourceHandle spgi) const {
+        if (required_diffuse == RequiredDiffuse::Any) return true;
+        if (environment_only || !ddgi_rg.IsValid() || ddgi_tex == rhi::handles::INVALID_RESOURCE ||
+            ddgi_tex == black_texture || spgi != black_texture) return false;
+        if (required_diffuse == RequiredDiffuse::WorldBounce)
+            return world_bounce_bound && ssgi == black_texture;
+        return !world_bounce_bound && ssgi_rg.IsValid() && ssgi != rhi::handles::INVALID_RESOURCE &&
+               ssgi != black_texture;
+    }
+
     // Optional receipt for a strict indirect capture, owned by the recording pipeline.
     bool* indirect_draw_recorded = nullptr;
 

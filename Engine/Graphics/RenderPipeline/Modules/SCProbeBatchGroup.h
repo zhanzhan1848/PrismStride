@@ -17,23 +17,28 @@ public:
     SCProbeBatchGroup(u32 count, std::function<void(u32)> build)
         : count_(count), build_(std::move(build)), rows_(count) {}
 
-    void Drain() {
-        for (;;) {
-            const u32 index = next_.fetch_add(1, std::memory_order_relaxed);
-            if (index >= count_) return;
+    // One claim per helper also supports a passive submit-and-wait batch.
+    // Finish can safely recover the rest after partial publication.
+    bool DrainOne() {
+        const u32 index = next_.fetch_add(1, std::memory_order_relaxed);
+        if (index >= count_) return false;
 #if defined(__cpp_exceptions) || defined(_CPPUNWIND)
-            try {
-                build_(index);
-            } catch (...) {
-                // Never unwind across the pool or leave a mapped writer pending.
-                rows_.NotifyJobFailed();
-                continue;
-            }
-#else
+        try {
             build_(index);
-#endif
-            rows_.NotifyJobCompleted();
+        } catch (...) {
+            // Never unwind across the pool or leave a mapped writer pending.
+            rows_.NotifyJobFailed();
+            return true;
         }
+#else
+        build_(index);
+#endif
+        rows_.NotifyJobCompleted();
+        return true;
+    }
+
+    void Drain() {
+        while (DrainOne()) {}
     }
 
     // The render thread participates even if no worker has started or the

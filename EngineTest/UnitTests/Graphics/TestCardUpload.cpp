@@ -25,6 +25,18 @@ using rhi::handles::INVALID_RESOURCE;
 } } while (false)
 
 bool TestProbeWriters() {
+    // Only one helper made it into the queue before submission failed.
+    // Finish must take the remaining ranges and invalidate late claims.
+    {
+        std::array<std::atomic<u32>, 9> hits{};
+        auto group = std::make_shared<SCProbeBatchGroup>(hits.size(), [&](u32 i) { ++hits[i]; });
+        REQUIRE(group->DrainOne());
+        std::thread late([group] { group->DrainOne(); });
+        const bool done = group->Finish();
+        late.join();
+        REQUIRE(done && !group->DrainOne());
+        for (const auto& hit : hits) REQUIRE(hit.load() == 1);
+    }
     // A starved helper must never be required to release the mapping. Force an
     // entirely late wave, then exercise overlapping writers and an odd tail.
     for (u32 helpers : {0u, 4u}) {

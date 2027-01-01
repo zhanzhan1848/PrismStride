@@ -1,9 +1,12 @@
 #include "GeometryFirstHit.h"
+#include "CPUStallAudit.h"
 #include "Animation/PoseDigests.h"
 #include <algorithm>
 #include <atomic>
 #include <bit>
 #include <cmath>
+#include <cstdlib>
+#include <cstring>
 #include <limits>
 #include <unordered_map>
 
@@ -75,9 +78,27 @@ static std::shared_ptr<const MeshBLAS> RefitPose(const MeshBLAS& bind, const rhi
         }
         return true;
     };
+    const auto refitParent = [&](size_t n) {
+        auto& node = mesh->nodes[n];
+        const auto& a = mesh->nodes[node.links[0]];
+        const auto& b = mesh->nodes[node.links[1]];
+        for (u32 axis = 0; axis < 3; ++axis) {
+            node.lo[axis] = std::min(a.lo[axis], b.lo[axis]);
+            node.hi[axis] = std::max(a.hi[axis], b.hi[axis]);
+        }
+    };
     // Leaves own disjoint triangle spans. Hash the original byte stream in
     // one task so the identity does not depend on worker count or ordering.
-    constexpr u32 block = 4096;
+    static const bool small = cpu_stall_audit::Flag("PRIMAL_POSE_SMALL_RANGES");
+    const u32 block = run && small ? 1024u : 4096u;
+    static const bool localBounds = [] {
+        const char* value = std::getenv("PRIMAL_POSE_LOCAL_BOUNDS");
+        return !value || std::strcmp(value, "0") != 0;
+    }();
+    const bool local = run && localBounds;
+    // Both block sizes own whole words. A set bit denotes a parent with
+    // at least one descendant outside its block, transitively.
+    std::vector<u64> pending(local ? (mesh->nodes.size() + 63) / 64 : 0);
     std::atomic<bool> valid{true};
     const auto update = [&](u32 i) {
         if (i == 0) {
@@ -87,24 +108,49 @@ static std::shared_ptr<const MeshBLAS> RefitPose(const MeshBLAS& bind, const rhi
         }
         const size_t first = size_t(i - 1) * block;
         const size_t end = std::min<size_t>(first + block, mesh->nodes.size());
-        for (size_t n = first; n < end; ++n) {
-            if (!refitLeaf(n)) { valid.store(false, std::memory_order_relaxed); return; }
+        if (!local) {
+            for (size_t n = first; n < end; ++n) {
+                if (!refitLeaf(n)) { valid.store(false, std::memory_order_relaxed); return; }
+            }
+            return;
+        }
+        // Parents precede children. Walk backwards and never read a child
+        // or its pending bit across blocks. Reset our words on serial retry.
+        std::fill(pending.begin() + first / 64, pending.begin() + (end + 63) / 64, u64{0});
+        const auto ready = [&](u32 child) {
+            return child >= first && child < end && !(pending[child / 64] & (u64{1} << (child % 64)));
+        };
+        for (size_t n = end; n-- > first;) {
+            const auto& link = mesh->nodes[n].links;
+            if (link[3]) {
+                if (!refitLeaf(n)) { valid.store(false, std::memory_order_relaxed); return; }
+            } else if (ready(link[0]) && ready(link[1])) {
+                refitParent(n);
+            } else {
+                pending[n / 64] |= u64{1} << (n % 64);
+            }
         }
     };
     const u32 count = 1 + static_cast<u32>((mesh->nodes.size() + block - 1) / block);
-    if (run) run(count, update);
-    else for (u32 i = 0; i < count; ++i) update(i);
+    {
+        cpu_stall_audit::Scope phase("pose.leaves");
+        if (run) run(count, update);
+        else for (u32 i = 0; i < count; ++i) update(i);
+    }
     if (!valid.load(std::memory_order_relaxed)) return {};
     // The builder emits each parent before both children.
-    for (size_t n = mesh->nodes.size(); n-- > 0;) {
-        auto& node = mesh->nodes[n];
-        if (node.links[3]) continue;
-        const auto& a = mesh->nodes[node.links[0]];
-        const auto& b = mesh->nodes[node.links[1]];
-        for (u32 axis = 0; axis < 3; ++axis) {
-            node.lo[axis] = std::min(a.lo[axis], b.lo[axis]);
-            node.hi[axis] = std::max(a.hi[axis], b.hi[axis]);
+    cpu_stall_audit::Scope phase("pose.parents");
+    if (local) {
+        for (size_t w = pending.size(); w-- > 0;) {
+            for (u64 bits = pending[w]; bits;) {
+                const auto bit = 63 - std::countl_zero(bits);
+                refitParent(w * 64 + bit);
+                bits ^= u64{1} << bit;
+            }
         }
+    } else {
+        for (size_t n = mesh->nodes.size(); n-- > 0;)
+            if (!mesh->nodes[n].links[3]) refitParent(n);
     }
     return mesh;
 }

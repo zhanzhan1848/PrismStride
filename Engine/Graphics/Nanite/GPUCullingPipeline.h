@@ -80,6 +80,7 @@ struct ClusterDrawBatch {
     rhi::ResourceHandle visible_cluster_list_buffer{rhi::handles::INVALID_RESOURCE};
     rhi::ResourceHandle indirect_args_buffer{rhi::handles::INVALID_RESOURCE};
     u32 materialPages{};
+    bool opaqueCoverage{}; // All owners passed both material coverage checks.
     bool operator==(const ClusterDrawBatch&) const = default;
 };
 
@@ -101,6 +102,9 @@ struct CullingResults {
     // The first draw uses the two handles above. Later draws follow in map order.
     std::vector<ClusterDrawBatch> additional_draws;
     u32 first_material_pages{};
+    bool first_opaque_coverage{};
+    u32 coverage_material_revision{};
+    u64 coverage_surface_revision{};
     // A 63-vertex draw uses the high byte of each ID for the in-cluster segment.
     // Any batch may still emit a 384-vertex draw with plain IDs.
     bool ordered_segments{};
@@ -162,6 +166,9 @@ public:
                value.visible_cluster_list_buffer == results_.visible_cluster_list_buffer &&
                value.ordered_segments == results_.ordered_segments &&
                value.first_material_pages == results_.first_material_pages &&
+               value.first_opaque_coverage == results_.first_opaque_coverage &&
+               value.coverage_material_revision == results_.coverage_material_revision &&
+               value.coverage_surface_revision == results_.coverage_surface_revision &&
                value.additional_draws == results_.additional_draws &&
                value.batch_map == results_.batch_map && value.batch_instances == results_.batch_instances &&
                value.indirect_args_buffer == frame.indirect_args_buffer &&

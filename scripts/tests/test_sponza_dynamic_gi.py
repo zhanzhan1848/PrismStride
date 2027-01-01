@@ -73,7 +73,7 @@ class SponzaPreset(unittest.TestCase):
             self.assertEqual(a["PRIMAL_VK_WORLD_SKY_SAMPLES"], "0")
             self.assertEqual(a["PRIMAL_SC_REMAP_PROJECTIONS"], "1")
             self.assertTrue(a["PRIMAL_SPONZA_REFERENCE_HDR"].endswith("/DynamicGI/sunset.hdr"))
-            for feature in ("MIXED_STATIC", "ORDERED_63", "SKINNED_63", "EARLY_MIXED"):
+            for feature in ("MIXED_STATIC", "ORDERED_63", "SKINNED_63", "EARLY_MIXED", "BATCH_OPAQUE"):
                 self.assertEqual(a["PRIMAL_NANITE_" + feature], "1")
             self.assertEqual(preset.play_environment(project, "ssgi", follow=True),
                              dict(a, PRIMAL_SPONZA_FOLLOW="1", PRIMAL_WORLD_BOUNCE_SAMPLES="0"))
@@ -96,6 +96,7 @@ class SponzaPreset(unittest.TestCase):
             inherited = dict(PRIMAL_GI_SKY_INTENSITY="0", DDGI_LEGACY_CONSUMERS="1", PRIMAL_VK_WORLD_SKY_SAMPLES="32",
                              PRIMAL_SC_EXACT_CARD_CHANGES="0", PRIMAL_SC_REUSE_PROBE_VISIBILITY="0",
                              PRIMAL_SC_REMAP_PROJECTIONS="0", PRIMAL_NANITE_EARLY_MIXED="0",
+                             PRIMAL_NANITE_BATCH_OPAQUE="0",
                              PRIMAL_SC_TILE_SKY_OVERRIDE="1,1,1", PRIMAL_NANITE_STATIC_HZB="0",
                              DDGI_RAY_SAMPLE="7", DDGI_MEASURED_GEOMETRY="1", DDGI_PATH_DEBUG="1",
                              PRIMAL_DDGI_GEOMETRY_VISIBILITY="1", PRIMAL_DDGI_GEOMETRY_QUERY_KERNEL="1")
@@ -114,6 +115,7 @@ class SponzaPreset(unittest.TestCase):
             self.assertEqual(env["PRIMAL_SC_EXACT_CARD_CHANGES"], "0")
             self.assertEqual(env["PRIMAL_SC_REMAP_PROJECTIONS"], "0")
             self.assertEqual(env["PRIMAL_NANITE_EARLY_MIXED"], "0")
+            self.assertEqual(env["PRIMAL_NANITE_BATCH_OPAQUE"], "0")
             self.assertEqual(env["PRIMAL_SC_REUSE_PROBE_VISIBILITY"], "0")
             self.assertEqual(env["PRIMAL_NANITE_MIXED_STATIC"], "1")
             self.assertEqual(env["PRIMAL_NANITE_ORDERED_63"], "1")

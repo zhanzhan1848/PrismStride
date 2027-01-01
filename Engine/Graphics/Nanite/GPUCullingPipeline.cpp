@@ -1100,6 +1100,10 @@ bool GPUCullingPipeline::ExecuteBatched(rhi::RHICommandBuffer* cmd, const Render
     CullingResults pending;
     const auto baseConstants = constants;
     const auto* stats = prepared.mixed ? std::getenv("PRIMAL_NANITE_RASTER_STATS") : nullptr;
+    if (prepared.mixed) {
+        pending.coverage_material_revision = prepared.materialRevision;
+        pending.coverage_surface_revision = prepared.surfaceRevision;
+    }
     for (u32 index = 0; index < prepared.count; ++index) {
         const auto& storage = batches_[slot][index];
         constants = baseConstants;
@@ -1159,8 +1163,16 @@ bool GPUCullingPipeline::ExecuteBatched(rhi::RHICommandBuffer* cmd, const Render
                                       frame.visible_cluster_list_buffer, 0,
                                       u64(std::max(storage.clusterCount, storage.orderedCapacity)) * sizeof(u32));
         }
-        if (index) pending.additional_draws.push_back(storage.draw);
-        else pending.first_material_pages = storage.draw.materialPages;
+        // Keep the original compact lists, order and draw widths. The mixed
+        // owner classification already checked per-material alpha and masks.
+        const bool covered = prepared.mixed && (storage.kind == MixedBatchKind::StaticOpaque || skinned);
+        if (index) {
+            pending.additional_draws.push_back(storage.draw);
+            pending.additional_draws.back().opaqueCoverage = covered;
+        } else {
+            pending.first_material_pages = storage.draw.materialPages;
+            pending.first_opaque_coverage = covered;
+        }
     }
     cmd->MemoryBarrier(rhi::PipelineStage::ComputeShader,
                        rhi::PipelineStage::DrawIndirect | rhi::PipelineStage::VertexShader,

@@ -106,7 +106,7 @@ def play_environment(project, gi, follow=False):
                 # through the open underside of the Sponza distance field.
                 PRIMAL_GI_SKY_INTENSITY="2", PRIMAL_VK_WORLD_SKY_SAMPLES="0",
                 DDGI_RAY_SAMPLE="8", DDGI_LOWER_ENV_SCALE="0.1",
-                PRIMAL_NANITE_SKINNED_63="1",
+                PRIMAL_NANITE_SKINNED_63="1", PRIMAL_NANITE_BATCH_OPAQUE="1",
                 PRIMAL_NANITE_EARLY_MIXED="1", PRIMAL_SC_REMAP_PROJECTIONS="1",
                 PRIMAL_NANITE_MIXED_STATIC="1", PRIMAL_NANITE_ORDERED_63="1",
                 PRIMAL_NANITE_STATIC_HZB="auto", PRIMAL_VK_WORLD_SHADOW_MAP="1",
@@ -150,7 +150,7 @@ def main():
         preset = play_environment(args.project.resolve(), args.gi, args.follow)
         # Allow individual geometry and visibility caches to be disabled for A/B runs.
         for name in ("PRIMAL_NANITE_MIXED_STATIC", "PRIMAL_NANITE_ORDERED_63", "PRIMAL_NANITE_SKINNED_63",
-                     "PRIMAL_NANITE_EARLY_MIXED", "PRIMAL_SC_REMAP_PROJECTIONS",
+                     "PRIMAL_NANITE_EARLY_MIXED", "PRIMAL_NANITE_BATCH_OPAQUE", "PRIMAL_SC_REMAP_PROJECTIONS",
                      "PRIMAL_SC_REUSE_PROBE_VISIBILITY", "PRIMAL_SC_EXACT_CARD_CHANGES"):
             if env.get(name) == "0":
                 preset[name] = "0"

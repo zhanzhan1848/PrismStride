@@ -254,6 +254,41 @@ int main()
 		}
 	}
 
+    // A partial final block and ancestors spanning multiple 4096-node
+    // boundaries. Finish the root block before either neighbouring block.
+    {
+        using namespace graphics::ray_geometry;
+        graphics::rhi::RHIMeshAsset strip{};
+        strip.num_vertices = strip.num_indices = 8201 * 3;
+        strip.index_size = sizeof(u32);
+        std::vector<f32> positions(strip.num_vertices * 3);
+        strip.index_buffer.resize(strip.num_indices * sizeof(u32));
+        for (u32 i = 0; i < strip.num_vertices; ++i) {
+            positions[3 * i] = 2.f * (i / 3) + (i % 3 == 1);
+            positions[3 * i + 1] = (i % 3 == 2) ? 1.f : 0.f;
+            std::memcpy(strip.index_buffer.data() + sizeof(i) * i, &i, sizeof(i));
+        }
+        strip.position_buffer.resize(positions.size() * sizeof(f32));
+        std::memcpy(strip.position_buffer.data(), positions.data(), strip.position_buffer.size());
+        const auto bind = BuildMeshBLAS(strip);
+        REQUIRE_CONT(bind && bind->nodes.size() > 8192);
+        for (u32 i = 0; i < strip.num_vertices; ++i)
+            positions[3 * i + 2] = .25f * i - 250.f;
+        const auto serial = RefitMeshPose(*bind, strip, positions);
+        const auto blocked = RefitMeshPose(*bind, strip, positions,
+            [](u32 count, const std::function<void(u32)>& task) {
+                task(1);
+                for (u32 i = count; i-- > 2;) task(i);
+                task(0);
+            });
+        REQUIRE_CONT(serial && blocked);
+        CHECK(serial->geometry_digest == blocked->geometry_digest &&
+              !std::memcmp(serial->nodes.data(), blocked->nodes.data(), bind->nodes.size() * sizeof(Node)) &&
+              !std::memcmp(serial->triangles.data(), blocked->triangles.data(),
+                           bind->triangles.size() * sizeof(Triangle)),
+              "out-of-order pose refit preserves every packed bound, triangle and digest");
+    }
+
 	// -----------------------------------------------------------------------
 	// 3) CPU 蒙皮 vs oracle（≤1e-5 m；夹具顶点 = 12 索引槽）
 	// -----------------------------------------------------------------------

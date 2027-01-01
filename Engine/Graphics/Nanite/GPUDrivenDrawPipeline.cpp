@@ -3347,7 +3347,7 @@ bool GPUDrivenDrawPipeline::Stage1_ClusterBinning(rhi::RHICommandBuffer* cmd_buf
 
 // Stage 2 and Stage 3 use the same compact-list binding and full scene
 // map. Stage 3 also binds each list's texture pages in the same pass.
-template<class BindPages = decltype([](u32) {})>
+template<class BindPages = decltype([](const ClusterDrawBatch&) {})>
 static void DrawAdditionalClusters(rhi::RHIDeviceBase* device, rhi::RHICommandBuffer* cmd,
                                    std::span<const ClusterDrawBatch> batches, rhi::PipelineLayoutHandle layout,
                                    std::span<const rhi::DescriptorSetHandle> sets,
@@ -3355,7 +3355,7 @@ static void DrawAdditionalClusters(rhi::RHIDeviceBase* device, rhi::RHICommandBu
                                    const u32* dynamicOffset = nullptr, BindPages bindPages = {}) {
     for (size_t i = 0; i < batches.size(); ++i) {
         const auto& batch = batches[i];
-        bindPages(batch.materialPages);
+        bindPages(batch);
         list.buffer = batch.visible_cluster_list_buffer;
         for (auto& w : writes) w.dstSet = sets[i];
         device->UpdateDescriptorSets(static_cast<u32>(writes.size()), writes.data());
@@ -3981,11 +3981,17 @@ bool GPUDrivenDrawPipeline::Stage3_GPUDrawCalls(rhi::RHICommandBuffer* cmd_buffe
             : draw_pipeline_;
     const auto shaded = materialSurface ? shaded_surface_pipeline_ : shaded_pipeline_;
     const bool useShaded = shadedOnly && !meshlet_debug_mode_ && !view_mode_ && shaded != rhi::handles::INVALID_PIPELINE;
-    // One PSO covers every additional draw and texture page. Only the owned
-    // table has a complete CPU record of both coverage mechanisms.
+    // Keep streaming meshes and unclassified draws on the whole-world policy.
     const auto opaque = materialSurface ? opaque_surface_pipeline_ : opaque_pipeline_;
     const bool useOpaque = useShaded && opaque != rhi::handles::INVALID_PIPELINE &&
         HasOpaqueWorldCoverage();
+    const auto* mixed = std::getenv("PRIMAL_NANITE_BATCH_OPAQUE");
+    const bool specialize = mixed && std::strcmp(mixed, "1") == 0 && !useOpaque && useShaded &&
+        opaque != rhi::handles::INVALID_PIPELINE && !pageOwner && culling_pipeline_ &&
+        device_->GetPlatform() == rhi::RHIPlatform::Vulkan && materialSurface &&
+        global_material_data_buffer_ == editor_material_buffer_ &&
+        culling_results.coverage_material_revision == MaterialRevision() &&
+        culling_results.coverage_surface_revision == GetWorldSurfaceRevision();
     const auto raster = useShaded ? (useOpaque ? opaque : shaded) : (materialSurface ? surface_pipeline_ : gbufferPipeline);
     cmd_buffer->BindGraphicsPipeline(raster);
     if (const char* stats = std::getenv("PRIMAL_NANITE_RASTER_STATS"); stats && *stats == '1')
@@ -4025,15 +4031,28 @@ bool GPUDrivenDrawPipeline::Stage3_GPUDrawCalls(rhi::RHICommandBuffer* cmd_buffe
     // material pipeline if needed).
     DrawStreamingMeshes(cmd_buffer);
 
+    bool boundOpaque = useOpaque;
+    u32 specializedDraws = 0;
+    const auto bindCoverage = [&](bool provenOpaque) {
+        if (!specialize) return;
+        specializedDraws += provenOpaque;
+        if (boundOpaque == provenOpaque) return;
+        cmd_buffer->BindGraphicsPipeline(provenOpaque ? opaque : shaded);
+        boundOpaque = provenOpaque;
+    };
+    bindCoverage(culling_results.first_opaque_coverage);
     cmd_buffer->DrawIndirect(culling_results.indirect_args_buffer, 0, 1);
     DrawAdditionalClusters(device_, cmd_buffer, culling_results.additional_draws, draw_pipeline_layout_,
-                           currentFrame.extra_draw_sets, {writes, writeCount}, compactClusterInfo, dynOffsets, [&](u32 pages) {
-        const auto bound = TextureArrays(pages);
+                           currentFrame.extra_draw_sets, {writes, writeCount}, compactClusterInfo, dynOffsets, [&](const ClusterDrawBatch& batch) {
+        bindCoverage(batch.opaqueCoverage);
+        const auto bound = TextureArrays(batch.materialPages);
         albedoTextureInfo.imageView = bound[0];
         normalTextureInfo.imageView = bound[1];
         ormTextureInfo.imageView = bound[2];
     });
     if (pageOwner) pageOwner->RecordPageDraw(buffer_index);
+    if (const auto* stats = std::getenv("PRIMAL_NANITE_RASTER_STATS"); stats && *stats == '1' && specialize)
+        PRIMAL_LOG_STREAM(Info, "Render") << "[NaniteOpaque] frame=" << frame_index << " draws=" << specializedDraws;
     results_.total_draw_calls = 1 + static_cast<u32>(culling_results.additional_draws.size());
 
     cmd_buffer->EndRenderPass();

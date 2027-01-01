@@ -3,6 +3,7 @@
 #include "../RenderMesh.h"
 #include "../Utilities/GeometryFirstHit.h"
 #include "../Utilities/CPUStallAudit.h"
+#include "../RenderPipeline/Modules/SCProbeBatchGroup.h"
 #include "../../Components/AnimationPlayer.h"
 #include "../../Animation/AnimationRuntime.h"
 #include "../../JobSystem/JobSystem.h"
@@ -16,8 +17,11 @@
 #include "../../Content/ContentToEngine.h"
 #include <iostream>
 #include <cmath>
+#include <ctime>
 #include <limits>
 #include <mutex>
+#include <thread>
+#include <vector>
 #include <optional>
 #include <algorithm>
 #include <cstring>
@@ -280,27 +284,154 @@ bool RenderSceneSnapshot::PollSkinning(bool enabled) {
     return poses_ != sampled_poses_;
 }
 
-static void RunPoseRanges(u32 count, const std::function<void(u32)>& task) {
-    using jobsystem::JobSystem;
-    auto jobs = JobSystem::ParallelFor(count, task);
-    JobSystem::Wait(jobs);
-    if (jobs.IsValid() && !jobs.HasFailed()) return;
-    // Each range starts from immutable bind data, including on a partial submit.
-    for (u32 i = 0; i < count; ++i) task(i);
+namespace {
+using PoseClock = cpu_stall_audit::Clock;
+// Same optional per-thread CPU clock as RenderGraphCpuTiming. Never use
+// process CPU time as a substitute on platforms without this clock.
+std::int64_t PoseThreadTime() {
+#if defined(CLOCK_THREAD_CPUTIME_ID) && !defined(_WIN32)
+    timespec now{};
+    if (clock_gettime(CLOCK_THREAD_CPUTIME_ID, &now) == 0)
+        return static_cast<std::int64_t>(now.tv_sec) * 1000000000 + now.tv_nsec;
+#endif
+    return -1;
 }
+
+struct PoseRangeSample {
+    PoseClock::time_point start, end;
+    std::int64_t cpuNs = -1;
+    bool caller;
+};
+
+// Timestamps are private to each range. Publish the aggregate from the render
+// thread only after the last writer, never from the worker's audit context.
+void ReportPoseRanges(const char* stage, const std::vector<PoseRangeSample>& samples,
+                      PoseClock::time_point begin, PoseClock::time_point submitted,
+                      PoseClock::time_point wait, PoseClock::time_point done) {
+    const auto record = [&](const char* metric, PoseClock::duration value,
+                            cpu_stall_audit::Group group = cpu_stall_audit::Group::Individual) {
+        char label[64];
+        std::snprintf(label, sizeof(label), "%s.%s", stage, metric);
+        cpu_stall_audit::Add(label, std::chrono::duration<double, std::milli>(value).count(), group);
+    };
+    auto first = done, worker = done, lastBegin = begin;
+    auto caller = PoseClock::duration::zero();
+    const auto* last = &samples.front();
+    const auto* longest = last;
+    std::int64_t totalNs = 0;
+    for (const auto& s : samples) {
+        const auto work = s.end - s.start;
+        first = std::min(first, s.start);
+        lastBegin = std::max(lastBegin, s.start);
+        if (s.end > last->end) last = &s;
+        if (s.caller) caller += work;
+        else worker = std::min(worker, s.start);
+        if (work > longest->end - longest->start) longest = &s;
+        if (s.cpuNs < 0) totalNs = -1;
+        else if (totalNs >= 0) totalNs += s.cpuNs;
+        record("total_work", work, cpu_stall_audit::Group::Adjacent);
+    }
+    // Wait includes the time of outstanding ranges. Only tail measures
+    // latency after the final range finished. Work may overlap submission.
+    record("submit", submitted - begin);
+    record("wait", done - wait);
+    record("first", first - begin);
+    if (worker != done) record("workers_first", worker - begin);
+    record("last_begin", lastBegin - begin);
+    record("last_start", last->start - begin);
+    record("last_work", last->end - last->start);
+    record("tail", done - last->end);
+    record("longest", longest->end - longest->start);
+    record("caller_work", caller);
+    if (totalNs >= 0) {
+        const auto cpu = [&](const char* metric, std::int64_t ns) {
+            record(metric, std::chrono::duration_cast<PoseClock::duration>(std::chrono::nanoseconds(ns)));
+        };
+        cpu("last_cpu", last->cpuNs);
+        cpu("longest_cpu", longest->cpuNs);
+        cpu("total_cpu", totalNs);
+    }
+}
+
+template<bool Skin>
+void RunPoseRanges(u32 count, const std::function<void(u32)>& task) {
+    using jobsystem::JobSystem;
+    if (!count) return;
+    static const bool cooperative = [] {
+        const auto* flag = std::getenv("PRIMAL_POSE_COOPERATIVE");
+        return !flag || std::strcmp(flag, "0") != 0;
+    }();
+    const bool audit = cpu_stall_audit::Timing() && cpu_stall_audit::state.active;
+    std::vector<PoseRangeSample> samples(audit ? count : 0);
+    const auto caller = std::this_thread::get_id();
+    const auto run = [&](u32 i) {
+        if (!audit) return task(i);
+        auto& s = samples[i];
+        s.caller = std::this_thread::get_id() == caller;
+        s.start = PoseClock::now();
+        const auto cpuBegin = PoseThreadTime();
+        task(i);
+        const auto cpuEnd = PoseThreadTime();
+        s.end = PoseClock::now();
+        if (cpuBegin >= 0 && cpuEnd >= cpuBegin) s.cpuNs = cpuEnd - cpuBegin;
+    };
+    const auto begin = audit ? PoseClock::now() : PoseClock::time_point{};
+    auto submitted = begin, wait = begin;
+    // Skin vertices and BLAS leaves form independent synchronous batches.
+    // Queued helpers may outlive the frame, but once Finish returns the cursor
+    // is exhausted and the group no longer references the pose or samples.
+    static thread_local std::weak_ptr<SCProbeBatchGroup> previous;
+    std::shared_ptr<SCProbeBatchGroup> group;
+    jobsystem::JobHandle jobs;
+#if defined(__cpp_exceptions) || defined(_CPPUNWIND)
+    try {
+#endif
+        group = std::make_shared<SCProbeBatchGroup>(count, run);
+        if (!cooperative) {
+            jobs = JobSystem::ParallelFor(count, [group](u32) { group->DrainOne(); });
+        } else if (count > 1 && previous.expired()) {
+            previous = group;
+            JobSystem::ParallelFor(std::min(count - 1, JobSystem::GetWorkerCount()),
+                [group](u32) { group->Drain(); });
+        }
+#if defined(__cpp_exceptions) || defined(_CPPUNWIND)
+    } catch (...) {
+        // Publication can throw after some helpers started. Finish joins
+        // claimed work and completes all unclaimed ranges before any retry.
+    }
+#endif
+    if (audit) submitted = PoseClock::now();
+    if (cooperative && group) group->Drain();
+    if (audit) wait = PoseClock::now();
+    if (!cooperative && jobs.IsValid()) JobSystem::Wait(jobs);
+    const bool success = group && group->Finish();
+    if (!success) {
+        // Retain the original serial retry from immutable bind data.
+        cpu_stall_audit::Scope retry("pose.retry");
+        for (u32 i = 0; i < count; ++i) task(i);
+    } else if (audit) {
+        ReportPoseRanges(Skin ? "pose.skin" : "pose.leaves", samples,
+                         begin, submitted, wait, PoseClock::now());
+    }
+}
+} // namespace
 
 bool RenderSceneSnapshot::SampleSkinning(std::span<const InstanceData> instances) {
     // A layout rebind can follow a poll in the same frame.
     PoseMap pending;
     pending.swap(sampled_poses_);
     if (!track_skinning_ || !animation_player::any()) return true;
+    const bool timing = cpu_stall_audit::Timing() && cpu_stall_audit::state.active;
+    auto evalTime = PoseClock::duration::zero();
     // Copy out the player cache before evaluating another animation source.
     // Two instances may reference one clip yet have different poses.
     for (const auto& instance : instances) {
         auto* mesh = RenderMesh::GetByEntityId(instance.entity_id);
         if (!mesh) continue;
         id::id_type skeletonId{};
+        const auto start = timing ? PoseClock::now() : PoseClock::time_point{};
         const auto matrices = mesh->EvaluateSkinning(skeletonId);
+        if (timing) evalTime += PoseClock::now() - start;
         if (matrices.empty()) continue;
         const auto meshId = instance.ResolveRHIMeshId();
         const auto bind = content::get_rhi_mesh_blas(meshId);
@@ -326,7 +457,8 @@ bool RenderSceneSnapshot::SampleSkinning(std::span<const InstanceData> instances
         if (asset->position_buffer.size() != positions.size() * sizeof(float)) return false;
         const bool parallel = asset->num_vertices >= 16384 && jobsystem::JobSystem::IsRunning() &&
                               jobsystem::JobSystem::GetWorkerCount() > 1;
-        const u32 block = parallel ? 8192u : asset->num_vertices;
+        static const bool small = cpu_stall_audit::Flag("PRIMAL_POSE_SMALL_RANGES");
+        const u32 block = parallel ? (small ? 4096u : 8192u) : asset->num_vertices;
         const auto skin = [&](u32 i) {
             const u32 first = i * block, count = std::min(block, asset->num_vertices - first);
             auto* dst = positions.data() + 3ull * first;
@@ -334,8 +466,11 @@ bool RenderSceneSnapshot::SampleSkinning(std::span<const InstanceData> instances
             prism::animation::skin_vertices_cpu(*skeleton, skeleton->skin.data() + first, dst,
                 count, pose->matrices.data(), dst, nullptr);
         };
-        if (parallel) RunPoseRanges(1 + (asset->num_vertices - 1) / block, skin);
-        else skin(0);
+        {
+            cpu_stall_audit::Scope phase("pose.skin");
+            if (parallel) RunPoseRanges<true>(1 + (asset->num_vertices - 1) / block, skin);
+            else skin(0);
+        }
         const auto* current = GetSkinPose(instance.entity_id);
         // Bind geometry and the registered skeleton are immutable. Under those
         // identities the same matrix bytes produce the same position stream.
@@ -345,8 +480,11 @@ bool RenderSceneSnapshot::SampleSkinning(std::span<const InstanceData> instances
             : std::make_shared<Refitter>(bind, cacheDigest ? prism::animation::get_pose_digests(skeletonId) : nullptr);
         static const bool audit = cpu_stall_audit::Flag("PRIMAL_POSE_DIGEST_AUDIT");
         static const bool verify = cpu_stall_audit::Flag("PRIMAL_POSE_DIGEST_VERIFY");
-        pose->mesh = pose->refitter->Refit(*asset, positions, parallel ? RunPoseRanges : nullptr,
-            cacheDigest ? std::span<const f32>(pose->matrices) : std::span<const f32>{}, verify);
+        {
+            cpu_stall_audit::Scope phase("pose.refit");
+            pose->mesh = pose->refitter->Refit(*asset, positions, parallel ? RunPoseRanges<false> : nullptr,
+                cacheDigest ? std::span<const f32>(pose->matrices) : std::span<const f32>{}, verify);
+        }
         if (!pose->mesh) return false;
         const auto source = pose->refitter->LastDigestSource();
         if (source == Refitter::DigestSource::Mismatch)
@@ -366,6 +504,7 @@ bool RenderSceneSnapshot::SampleSkinning(std::span<const InstanceData> instances
         pose->extent = (high - low) * .5f;
         sampled_poses_.emplace(instance.entity_id, std::move(pose));
     }
+    if (timing) cpu_stall_audit::Add("pose.evaluate", std::chrono::duration<double, std::milli>(evalTime).count());
     return true;
 }
 

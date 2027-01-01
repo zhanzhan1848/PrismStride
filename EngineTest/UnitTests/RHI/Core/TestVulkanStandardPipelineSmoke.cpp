@@ -437,14 +437,26 @@ struct OffscreenWaitRecoveryProbe {
                 TEST_ASSERT(cmd->End(), "End prefix");
                 QueueSubmitInfo info{};
                 info.cmdBuffer = command.owned;
-                TEST_ASSERT(fx.base->Submit(info), "Submit prefix");
+                // Both submission APIs see a recycled internal fence. Also
+                // switch to an external fence on the following fallback.
+                const bool direct = side == 8 && i == 1;
+                const bool external = side == 8 && i == 2;
+                if (external) {
+                    info.signalFence = fx.base->CreateSync();
+                    TEST_ASSERT(info.signalFence != handles::INVALID_SYNC, "External prefix fence");
+                }
+                TEST_ASSERT(direct ? cmd->Submit(0) : fx.base->Submit(info), "Submit prefix");
                 // Cover both already-finished and submitted command states.
                 if (i == 1) {
-                    TEST_ASSERT(cmd->WaitForCompletion(), "Wait for prefix");
+                    TEST_ASSERT(cmd->WaitForCompletion() && cmd->IsSubmitFinished(), "Wait for prefix");
                 }
                 pipeline.RecycleVulkanCommand(command.owned, spare);
-                TEST_ASSERT(spare == command.owned && cmd->GetState() == CommandBufferState::Reset,
-                            "Completed prefix must be reusable");
+                TEST_ASSERT(spare == command.owned && cmd->GetState() == CommandBufferState::Reset &&
+                            !cmd->IsSubmitFinished(), "Recycled prefix must have an unsignaled internal fence");
+                if (external) {
+                    TEST_ASSERT(fx.base->WaitForSync(info.signalFence, 0), "Recycling must not reset the external fence");
+                    fx.base->DestroySync(info.signalFence);
+                }
                 const auto* values = static_cast<const float*>(fx.base->MapBuffer(readback, 0, buffer.size));
                 TEST_ASSERT(values, "Map depth readback");
                 // Clear value is dynamic. Load must bypass the Clear/Store pair.

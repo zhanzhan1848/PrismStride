@@ -1,4 +1,5 @@
 #include "SCDDGIIntegrationModule.h"
+#include "SCProbeBatchGroup.h"
 #include "Graphics/Lumen/DDGI/LumenDDGIPass.h"
 #include "Graphics/Lumen/SurfaceCache/SurfaceCachePass.h"
 #include "Graphics/Lumen/SurfaceCache/SurfaceCacheTypes.h"
@@ -427,6 +428,9 @@ bool SCDDGIIntegrationModule::BuildCardProbeAssignment(lumen::LumenDDGIPass* ddg
     // A nonempty change mask proves that the previous upload completed
     // with this origin and layout. A newly enabled ray cache needs seeding.
     const bool keepRows = fixedSlots && !changedBlocks.empty() && (!track || reuse);
+    constexpr u32 probesPerBatch = 64;
+    const u32 count = (total_probes_ + probesPerBatch - 1) / probesPerBatch;
+    std::vector<Batch> batches(count);
     if (fixedSlots) {
         published_rows_.resize(total_probes_);
         rowRanges = static_cast<SCProbeContribRange*>(device_->MapBuffer(probe_contrib_range_buf_));
@@ -770,9 +774,6 @@ bool SCDDGIIntegrationModule::BuildCardProbeAssignment(lumen::LumenDDGIPass* ddg
 
     // Wait for every writer before flushing mapped memory or publishing
     // the fallback's batch prefixes, regardless of scheduling order.
-    constexpr u32 probesPerBatch = 64;
-    const u32 count = (total_probes_ + probesPerBatch - 1) / probesPerBatch;
-    std::vector<Batch> batches(count);
     auto build = [&](u32 index) {
         std::vector<Candidate> candidates;
         candidates.reserve(kCandidateLimit);
@@ -784,10 +785,18 @@ bool SCDDGIIntegrationModule::BuildCardProbeAssignment(lumen::LumenDDGIPass* ddg
     };
     bool success = true;
     using jobsystem::JobSystem;
+    static const bool cooperative = [] {
+        const char* value = std::getenv("PRIMAL_SC_ASSIGN_P0");
+        return !value || std::strcmp(value, "1") == 0;
+    }();
     if (count > 1 && JobSystem::IsRunning() && JobSystem::GetWorkerCount()) {
-        const auto jobs = JobSystem::ParallelFor(count, build);
-        JobSystem::Wait(jobs);
-        success = jobs.IsValid() && !jobs.HasFailed();
+        if (fixedSlots && cooperative) {
+            success = SCProbeBatchGroup::Run(assignment_helpers_, count, JobSystem::GetWorkerCount(), build);
+        } else {
+            const auto jobs = JobSystem::ParallelFor(count, build);
+            JobSystem::Wait(jobs);
+            success = jobs.IsValid() && !jobs.HasFailed();
+        }
     } else {
         for (u32 i = 0; i < count; ++i) build(i);
     }
@@ -851,13 +860,24 @@ bool SCDDGIIntegrationModule::BuildCardProbeAssignment(lumen::LumenDDGIPass* ddg
         device_->UnmapBuffer(sc_params_cb_);
     }
 
-    PRIMAL_LOG_STREAM(Info, "Render") << "[SC→DDGI] Card→Probe assignment built: " << cardCount << " cards, "
-              << total_probes_ << " probes, " << contributionCount << " contributions (visible="
-              << visibleContributionCount << ", occluded-backfill=" << occludedBackfillCount
-              << ", attenuation=0.15) reused=" << reused << " retested=" << retested
-              << " full=" << full << " retained_probes=" << retained
-              << " stride=" << (fixedSlots ? SC_MAX_CONTRIBS_PER_PROBE : 0)
-              << " written=" << (fixedSlots ? written : contributionCount) << std::endl;
+    static const bool audit = [] {
+        const auto enabled = [](const char* name) {
+            const char* value = std::getenv(name);
+            return value && *value && std::strcmp(value, "0") != 0;
+        };
+        return enabled("PRIMAL_P0_STATS") || enabled("PRIMAL_CPU_STALL_AUDIT") ||
+               enabled("PRIMAL_FRAME_TIMING") || enabled("PRIMAL_DDGI_HISTORY_CPU_AUDIT") ||
+               enabled("SC_DUMP_CARDS") || enabled("LUMEN_COMPARE_DIR");
+    }();
+    if (!fixedSlots || !cooperative || audit) {
+        PRIMAL_LOG_STREAM(Info, "Render") << "[SC→DDGI] Card→Probe assignment built: " << cardCount << " cards, "
+                  << total_probes_ << " probes, " << contributionCount << " contributions (visible="
+                  << visibleContributionCount << ", occluded-backfill=" << occludedBackfillCount
+                  << ", attenuation=0.15) reused=" << reused << " retested=" << retested
+                  << " full=" << full << " retained_probes=" << retained
+                  << " stride=" << (fixedSlots ? SC_MAX_CONTRIBS_PER_PROBE : 0)
+                  << " written=" << (fixedSlots ? written : contributionCount) << std::endl;
+    }
     return true;
 }
 

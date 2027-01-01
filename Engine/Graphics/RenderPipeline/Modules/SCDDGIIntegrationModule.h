@@ -4,10 +4,12 @@
 #include "Graphics/RHI/Core/RHIDevice.h"
 #include "Graphics/RenderGraph/RenderGraphDefinitions.h"
 #include "Graphics/Lumen/SurfaceCache/SurfaceCacheTypes.h"
+#include <memory>
 #include <vector>
 
 namespace prism::graphics {
 namespace rendergraph { class RenderGraph; }
+class SCProbeBatchGroup;
 
 namespace lumen { class LumenDDGIPass; class SurfaceCachePass; }
 
@@ -129,6 +131,7 @@ private:
     bool fixed_slots_ = false;
     struct RowCounts { u8 count, visible; };
     std::vector<RowCounts> published_rows_;
+    std::weak_ptr<SCProbeBatchGroup> assignment_helpers_;
 
     // Only retain rays actually tested for a moving layout. A recorded blocker
     // proves occlusion, while an unobstructed ray must check every changed block.

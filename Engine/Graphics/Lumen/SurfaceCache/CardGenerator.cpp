@@ -904,8 +904,12 @@ bool CardGenerator::TryRebuildCardAllocation() {
         << " max_card_misses=" << (fallback_candidates - fallback_placed - fallback_atlas_misses);
     card_count_ = static_cast<uint32_t>(cards_.size());
 
-    // T8.13 P3: resolution distribution + packing audit
-    {
+    // Both histograms scan the full working set. Keep them out of normal
+    // animated updates, including blocking writes to a redirected console.
+    const char* stats = std::getenv("PRIMAL_P0_STATS");
+    const bool packingAudit = (audit_env && std::strcmp(audit_env, "1") == 0) ||
+                              (stats && std::strcmp(stats, "1") == 0);
+    if (packingAudit) {
         u32 bucket[5] = {0, 0, 0, 0, 0};  // 32/64/96/128/other
         u64 texels = 0;
         for (const auto& c : cards_) {
@@ -932,7 +936,7 @@ bool CardGenerator::TryRebuildCardAllocation() {
     // trace 扫描路径命中的 mesh；Sponza 393 lookup > 128 的矛盾以 grid
     // 查询路径为主路径消化（kMaxCardsPerGridCell=8/cell），lookup 仅兜底。
     // ========================================================================
-    {
+    if (packingAudit) {
         u32 cards_min = 0xFFFFFFFFu, cards_max = 0, cards_sum = 0;
         u32 hist[5] = {0, 0, 0, 0, 0};   // 1 / 2-4 / 5-8 / 9-12 / >12 cards per mesh
         for (const auto& lk : lookups_) {

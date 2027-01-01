@@ -23,6 +23,10 @@
 #include <algorithm>
 #include <iostream>
 #include <cstring>
+#include <cstdlib>
+#if defined(__APPLE__)
+#include <time.h>
+#endif
 
 namespace prism::graphics::rhi {
 
@@ -138,6 +142,9 @@ VkExtent2D VulkanSwapChain::chooseSwapExtent(const VkSurfaceCapabilitiesKHR& cap
 }
 
 bool VulkanSwapChain::createSwapchain(VkSwapchainKHR oldSwapchain) {
+    display_timing_started_ = false;
+    past_timing_ = nullptr;
+    deadline_.Reset(0);
     VulkanDevice& vk = static_cast<VulkanDevice&>(device_);
     VkPhysicalDevice pd = vk.GetNativePhysicalDevice();
 
@@ -450,14 +457,21 @@ bool VulkanSwapChain::PresentChecked(SyncHandle semaphore, bool* outOfDate) {
     VkPresentTimesInfoGOOGLE times{VK_STRUCTURE_TYPE_PRESENT_TIMES_INFO_GOOGLE,nullptr,1,&time};
     if (auditId && !display_timing_started_) {
         display_timing_started_=true;
+        const auto* audit = std::getenv("PRIMAL_VK_PRESENT_TIMING");
+        logDisplayTiming_ = audit && std::strcmp(audit, "1") == 0;
         const auto native=vk.GetNativeDevice();
         past_timing_=reinterpret_cast<PFN_vkGetPastPresentationTimingGOOGLE>(vkGetDeviceProcAddr(native,"vkGetPastPresentationTimingGOOGLE"));
         const auto refresh=reinterpret_cast<PFN_vkGetRefreshCycleDurationGOOGLE>(vkGetDeviceProcAddr(native,"vkGetRefreshCycleDurationGOOGLE"));
         VkRefreshCycleDurationGOOGLE duration{};
         const auto result=refresh ? refresh(native,swapchain_,&duration) : VK_ERROR_EXTENSION_NOT_PRESENT;
+        if (requestDeadline_ && result == VK_SUCCESS) deadline_.Reset(duration.refreshDuration);
         PRIMAL_LOG_STREAM(Info,"RHI") << "[WorldGI.DisplayTiming] mode=" << int(presentMode_)
             << " refresh_result=" << int(result) << " refresh_ns=" << duration.refreshDuration;
     }
+#if defined(__APPLE__)
+    if (requestDeadline_ && auditId && past_timing_ && presentMode_ == VK_PRESENT_MODE_IMMEDIATE_KHR)
+        time.desiredPresentTime = deadline_.Prepare(auditId, clock_gettime_nsec_np(CLOCK_UPTIME_RAW));
+#endif
     pi.pNext = auditId && past_timing_ ? &times : nullptr;
     pi.waitSemaphoreCount = sem != VK_NULL_HANDLE ? 1 : 0;
     pi.pWaitSemaphores = &sem;
@@ -479,8 +493,11 @@ bool VulkanSwapChain::PresentChecked(SyncHandle semaphore, bool* outOfDate) {
         if (query==VK_SUCCESS || query==VK_INCOMPLETE) {
             for (u32 i=0; i<count; ++i) {
                 const auto& item=observed[i];
+                if (requestDeadline_) deadline_.Displayed(item.presentID, item.actualPresentTime);
+                if (!logDisplayTiming_) continue;
                 PRIMAL_LOG_STREAM(Info,"RHI") << "[WorldGI.Displayed] id=" << item.presentID
-                    << " actual_ns=" << item.actualPresentTime << " queried_id=" << auditId;
+                    << " actual_ns=" << item.actualPresentTime << " queried_id=" << auditId
+                    << " desired_ns=" << item.desiredPresentTime;
             }
         } else PRIMAL_LOG_STREAM(Warn,"RHI") << "[WorldGI.DisplayTiming] past_result=" << int(query);
     }

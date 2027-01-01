@@ -33,7 +33,7 @@ public:
     bool WaitFence(u64 timeoutNs) const;
 
     /// Reset fence 到 unsignaled 状态(下次 submit 前必须 reset)
-    void ResetFence();
+    bool ResetFence();
 
     /// 是否已被 signaled(fence 已 ping)
     bool IsSignaled() const { return signaled_; }

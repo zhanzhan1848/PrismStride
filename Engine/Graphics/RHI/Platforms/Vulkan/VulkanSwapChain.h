@@ -18,6 +18,7 @@
 
 #include "../../Core/RHISwapChain.h"
 #include "VulkanTexture.h"
+#include "PresentDeadline.h"
 
 #include <vector>
 
@@ -39,6 +40,7 @@ public:
                           SyncHandle fence = handles::INVALID_SYNC) override;
     void Present(SyncHandle semaphore) override;
     bool PresentChecked(SyncHandle semaphore, bool* outOfDate = nullptr);
+    void EnablePresentDeadline() { requestDeadline_ = true; }
     VkPresentModeKHR GetPresentMode() const { return presentMode_; }
     u32 GetBackBufferCount() const { return static_cast<u32>(backBufferHandles_.size()); }
 
@@ -74,6 +76,9 @@ private:
     VkSurfaceKHR  surface_{VK_NULL_HANDLE};
     PFN_vkGetPastPresentationTimingGOOGLE past_timing_{};
     bool display_timing_started_{};
+    bool requestDeadline_{};
+    bool logDisplayTiming_{};
+    PresentDeadline deadline_{};
     VkPresentModeKHR presentMode_{VK_PRESENT_MODE_FIFO_KHR};
     VkSwapchainKHR swapchain_{VK_NULL_HANDLE};
     VkFormat      imageFormat_{VK_FORMAT_UNDEFINED};

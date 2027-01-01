@@ -3,9 +3,13 @@
 #include "Graphics/Lumen/SurfaceCache/CardGenerator.h"
 #include "Graphics/Lumen/SurfaceCache/OwnerCardRanges.h"
 #include "Graphics/RHI/Core/RHIMath.h"
+#include "Graphics/RenderPipeline/Modules/SCProbeBatchGroup.h"
 #include "Common/CoreLogStream.h"
 #include <algorithm>
+#include <array>
+#include <atomic>
 #include <cstring>
+#include <thread>
 #include <unordered_map>
 #include <vector>
 
@@ -19,6 +23,38 @@ using rhi::handles::INVALID_RESOURCE;
     PRIMAL_LOG_STREAM(Error, "Test") << "[CardUpload] line " << __LINE__ << " " << #expr; \
     return false; \
 } } while (false)
+
+bool TestProbeWriters() {
+    // A starved helper must never be required to release the mapping. Force an
+    // entirely late wave, then exercise overlapping writers and an odd tail.
+    for (u32 helpers : {0u, 4u}) {
+        std::array<std::atomic<u32>, 257> hits{};
+        auto lifetime = std::make_shared<int>(0);
+        std::weak_ptr<int> frame = lifetime;
+        auto group = std::make_shared<SCProbeBatchGroup>(hits.size(), [&, lifetime](u32 index) {
+            ++hits[index];
+        });
+        lifetime.reset();
+        std::vector<std::thread> running;
+        for (u32 i = 0; i < helpers; ++i)
+            running.emplace_back([group] { group->Drain(); });
+        const bool finished = group->Finish();
+        const bool released = frame.expired();
+        group->Drain(); // Simulate a queued helper waking after unmap.
+        for (auto& thread : running) thread.join();
+        REQUIRE(finished && released);
+        for (const auto& hit : hits) REQUIRE(hit.load() == 1);
+    }
+#if defined(__cpp_exceptions) || defined(_CPPUNWIND)
+    u32 writes = 0;
+    SCProbeBatchGroup failed(3, [&](u32 i) {
+        if (i == 1) throw i;
+        ++writes;
+    });
+    REQUIRE(!failed.Finish() && writes == 2);
+#endif
+    return true;
+}
 
 struct GuardedDevice final : MockRHIDeviceForStreaming {
     static constexpr u8 guard = 0xa5;
@@ -298,6 +334,7 @@ bool TestDawnCPUView() {
 } // namespace
 
 int main() {
+    if (!TestProbeWriters()) return 1;
     if (primaltest::SetEnv("PRIMAL_SC_INCLUDE_FALLBACK_CARDS", "0")) return 1;
     for (const bool owner : {false, true}) {
         if (primaltest::SetEnv("PRIMAL_SC_OWNER_CARD_DIRECTORY", owner ? "1" : "0") ||

@@ -1,3 +1,4 @@
+#include "Graphics/RHI/Platforms/Vulkan/PresentDeadline.h"
 #include "Graphics/RHI/Platforms/Vulkan/PassTimestampTicket.h"
 #include <cstdio>
 #include <bit>
@@ -39,5 +40,31 @@ int main(){int n=0,f=0;auto c=[&](bool b,const char* s){++n;if(!b){++f;std::fpri
  const auto inf=std::bit_cast<double>(uint64_t(0x7ff0000000000000ull));
  c(!Evaluate(0,1,1,1,2,64,nan,100).accepted && !Evaluate(0,1,1,1,2,64,inf,100).accepted,"nonfinite period under fast math rejected");
  c(!Evaluate(0,1,1,1,2,64,1,inf).accepted,"nonfinite host bound rejected");
+ // At 120 Hz and three refresh periods per submit the next requested
+ // deadline follows the measured cadence. Missing receipts cannot back up
+ // the queue, and invalid clocks or swapchain changes clear the estimator.
+ {
+    prism::graphics::rhi::PresentDeadline pacing;
+    constexpr std::uint64_t tick = 8'333'333, start = 1'000'000'000;
+    const auto submitted = [&](unsigned i) { return start + 3 * tick * i; };
+    pacing.Reset(tick);
+    c(!pacing.Prepare(1, submitted(1)), "no initial deadline");
+    c(!pacing.Prepare(2, submitted(2)), "no receipt");
+    pacing.Displayed(1, submitted(1) + 2 * tick);
+    pacing.Displayed(1, submitted(1) + 3 * tick);
+    pacing.Displayed(3, submitted(3));
+    c(pacing.Prepare(3, submitted(3)) == submitted(3) + 2 * tick - tick/2,
+      "two outstanding, duplicate and future receipts ignored");
+    c(!pacing.Prepare(4, submitted(4)), "drain on missing receipt");
+    pacing.Displayed(3, submitted(3) + 2 * tick);
+    c(!pacing.Prepare(5, submitted(3)), "clock discontinuity");
+    c(!pacing.Prepare(6, submitted(6)), "long stall");
+    pacing.Displayed(6, submitted(6) + 2 * tick);
+    c(!pacing.Prepare(8, submitted(8)), "skipped id");
+    pacing.Reset(0);
+    c(!pacing.Prepare(9, submitted(9)), "unsupported timing");
+    pacing.Reset(tick);
+    c(!pacing.Prepare(1, submitted(1)), "recreated swapchain starts cold");
+ }
  auto good=Evaluate(0,1,1,10,20,64,2,100);c(good.accepted&&good.nanoseconds==20,"fully qualified duration");
  std::printf("%d/%d checks passed\n",n-f,n);return f?1:0;}

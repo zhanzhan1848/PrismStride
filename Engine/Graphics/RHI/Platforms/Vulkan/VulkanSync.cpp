@@ -70,16 +70,17 @@ bool VulkanSync::WaitFence(u64 timeoutNs) const {
     return false;
 }
 
-void VulkanSync::ResetFence() {
-    if (fence_ == VK_NULL_HANDLE) return;
+bool VulkanSync::ResetFence() {
+    if (fence_ == VK_NULL_HANDLE) return false;
     // T4.6.5 part 30.6 (Bug B): call vkResetFences unconditionally. Spec
     // allows calling on an unsignaled fence (no-op). The prior `if (signaled_)`
     // guard was broken: WaitFence() returned true without flipping
     // signaled_, so the next ResetFence skipped vkResetFences — but the
     // actual VkFence was in fact signaled from the prior vkQueueSubmit.
     // vkQueueSubmit then fired VUID-vkQueueSubmit-fence-00063 every frame.
-    vkResetFences(device_, 1, &fence_);
+    if (vkResetFences(device_, 1, &fence_) != VK_SUCCESS) return false;
     signaled_ = false;
+    return true;
 }
 
 void VulkanSync::DetachNatives(VkFence* outFence, VkSemaphore* outSem) {

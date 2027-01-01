@@ -137,6 +137,9 @@ EDITOR_INTERFACE u32 PlayerVulkanSurfaceOpen(void* nativeWindow, u32 width, u32 
     }
     const auto count = window.chain->GetBackBufferCount();
     if (pacing) {
+        const auto* deadline = std::getenv("PRIMAL_VK_PRESENT_DEADLINE");
+        if (pacing == 1 && deadline && std::strcmp(deadline, "1") == 0)
+            window.chain->EnablePresentDeadline();
         // The implementation may expose more images than requested. Only
         // prepare submission resources here, never acquire or wait for an image.
         window.images.resize(count);
@@ -182,7 +185,7 @@ EDITOR_INTERFACE u32 PlayerVulkanSurfacePresent(u64 target) {
     // stage (COLOR_ATTACHMENT_OUTPUT). Acquire by fence and wait before blitting.
     auto* acquireFence = device->GetSync(window.acquire);
     if (!acquireFence || !acquireFence->GetFence()) return 0;
-    acquireFence->ResetFence();
+    if (!acquireFence->ResetFence()) return 0;
     u32 index = 0;
     using Clock = std::chrono::steady_clock;
     const bool audit = graphics::CommandGpuTiming::WholeFrameRequested();

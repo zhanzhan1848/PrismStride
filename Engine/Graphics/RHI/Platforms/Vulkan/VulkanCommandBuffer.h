@@ -162,6 +162,11 @@ private:
     // IsFrameRecording()(帧内上传走 staging 队列的分流依据)。
     bool            isRecording_{false};
     bool            copyFailed_{false};
+    // A private Nanite packet may keep recording storage after its fence
+    // retires. Its reset fence can be consumed once by the next submission.
+    bool            depthPacket_{false};
+    bool            recycledDepthFence_{false};
+    bool ConsumeDepthFenceReset();
     VulkanStagingAllocator::BlitBatch stagedBlits_;
     struct EditorLayoutRecording;
     std::unique_ptr<EditorLayoutRecording> editorLayouts_;

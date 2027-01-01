@@ -958,7 +958,7 @@ bool VulkanDevice::submitImpl(const QueueSubmitInfo& info) {
     if (info.cmdBuffer == handles::INVALID_COMMAND_BUFFER) return false;
 
     VulkanCommandBuffer* cmd = GetCommandBuffer(info.cmdBuffer);
-    if (!cmd || cmd->GetNativeCmdBuffer() == VK_NULL_HANDLE) return false;
+    if (!cmd || !cmd->CanSubmit() || cmd->GetNativeCmdBuffer() == VK_NULL_HANDLE) return false;
 
     VkSemaphore waitSem = VK_NULL_HANDLE;
     VkSemaphore signalSem = VK_NULL_HANDLE;
@@ -970,12 +970,13 @@ bool VulkanDevice::submitImpl(const QueueSubmitInfo& info) {
     if (info.signalSemaphore != handles::INVALID_SYNC) {
         if (auto* s = GetSync(info.signalSemaphore)) signalSem = s->GetSemaphore();
     }
-    if (info.signalFence != handles::INVALID_SYNC) {
-        if (auto* s = GetSync(info.signalFence)) {
-            signalFence = s->GetFence();
-            { prism::graphics::cpu_stall_audit::Scope cpuScope("vulkan.submit.reset_fence");
-                s->ResetFence(); }  // 提交前 reset,后续可 WaitForFences
-        }
+    const bool external = info.signalFence != handles::INVALID_SYNC;
+    if (external) {
+        auto* sync = GetSync(info.signalFence);
+        if (!sync || !sync->GetFence()) return false;
+        signalFence = sync->GetFence();
+        prism::graphics::cpu_stall_audit::Scope cpuScope("vulkan.submit.reset_fence");
+        if (!sync->ResetFence()) return false;
     }
 
     // T4.6.5 part 24.6 (B8 fix): fall back to the cmd buffer's internal fence
@@ -990,15 +991,12 @@ bool VulkanDevice::submitImpl(const QueueSubmitInfo& info) {
     // vkWaitForFences call (would 5s-timeout on the unused fence).
     if (signalFence == VK_NULL_HANDLE) {
         signalFence = cmd->GetSubmitFence();
-        if (signalFence != VK_NULL_HANDLE) {
-            { prism::graphics::cpu_stall_audit::Scope cpuScope("vulkan.submit.reset_fence");
-                vkResetFences(device_, 1, &signalFence); }
+        if (signalFence != VK_NULL_HANDLE && !cmd->ConsumeDepthFenceReset()) {
+            prism::graphics::cpu_stall_audit::Scope cpuScope("vulkan.submit.reset_fence");
+            if (vkResetFences(device_, 1, &signalFence) != VK_SUCCESS) return false;
         }
-        cmd->externalFenceSignaled_ = false;
-        cmd->externalFence_ = VK_NULL_HANDLE;
     } else {
-        cmd->externalFenceSignaled_ = true;
-        cmd->externalFence_ = signalFence;  // P0.1: 供 WaitForCompletion 兜底等待
+        cmd->recycledDepthFence_ = false;
     }
 
     VkPipelineStageFlags waitStage = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
@@ -1019,6 +1017,8 @@ bool VulkanDevice::submitImpl(const QueueSubmitInfo& info) {
         PRIMAL_LOG_STREAM(Error, "RHI") << "[VulkanDevice] submitImpl vkQueueSubmit failed" << std::endl;
         return false;
     }
+    cmd->externalFenceSignaled_ = external;
+    cmd->externalFence_ = external ? signalFence : VK_NULL_HANDLE;
     // T4.6.5 part 24.7 (B8 root cause): mark cmd buffer state as Submitted so
     // the base class WaitForCompletion() gate (RHICommand.h:362) lets
     // waitForCompletionImpl actually fire. Without this, state_ stays at
@@ -1937,7 +1937,12 @@ bool VulkanDevice::createLogicalDevice() {
         display_timing_enabled_ = false;
         audit_present_id_ = 0;
         const char* displayTiming = std::getenv("PRIMAL_VK_PRESENT_TIMING");
-        if (displayTiming && std::strcmp(displayTiming,"1")==0) {
+        bool requestTiming = displayTiming && std::strcmp(displayTiming, "1") == 0;
+#if defined(__APPLE__)
+        const auto* deadline = std::getenv("PRIMAL_VK_PRESENT_DEADLINE");
+        requestTiming |= deadline && std::strcmp(deadline, "1") == 0;
+#endif
+        if (requestTiming) {
             const auto advertised = [&avail](const char* name) {
                 return std::any_of(avail.begin(), avail.end(), [name](const auto& e) {
                     return std::strcmp(e.extensionName, name) == 0;

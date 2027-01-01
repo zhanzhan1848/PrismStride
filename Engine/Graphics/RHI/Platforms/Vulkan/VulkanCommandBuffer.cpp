@@ -106,6 +106,8 @@ VulkanCommandBuffer::VulkanCommandBuffer(VulkanCommandBuffer&& other) noexcept
       externalFenceSignaled_(other.externalFenceSignaled_),
       externalFence_(other.externalFence_),
       isRecording_(std::exchange(other.isRecording_, false)),
+      depthPacket_(std::exchange(other.depthPacket_, false)),
+      recycledDepthFence_(std::exchange(other.recycledDepthFence_, false)),
       stagedBlits_(std::move(other.stagedBlits_)),
       editorLayouts_(std::move(other.editorLayouts_)),
       scope_(other.scope_),
@@ -131,6 +133,8 @@ VulkanCommandBuffer& VulkanCommandBuffer::operator=(VulkanCommandBuffer&& other)
         externalFenceSignaled_ = other.externalFenceSignaled_;
         externalFence_ = other.externalFence_;
         isRecording_ = std::exchange(other.isRecording_, false);
+        depthPacket_ = std::exchange(other.depthPacket_, false);
+        recycledDepthFence_ = std::exchange(other.recycledDepthFence_, false);
         stagedBlits_ = std::move(other.stagedBlits_);
         editorLayouts_ = std::move(other.editorLayouts_);
         scope_ = other.scope_;
@@ -257,8 +261,14 @@ bool VulkanCommandBuffer::resetImpl() {
         static_cast<VulkanDevice&>(device_).DecrementRecording();
     }
 
-    // Reset command buffer (commands cleared, ready to begin)
-    VkResult res = vkResetCommandBuffer(cmdBuffer_, VK_COMMAND_BUFFER_RESET_RELEASE_RESOURCES_BIT);
+    // Each command owns its pool. A retired internal-fence Nanite packet
+    // can keep the driver's recording storage. This still drops every
+    // command, including old timestamps, layouts and descriptor bindings.
+    const bool recycle = depthPacket_ && state_ == CommandBufferState::Executed &&
+                         !externalFenceSignaled_ && submitFence_ != VK_NULL_HANDLE;
+    recycledDepthFence_ = false;
+    const VkCommandBufferResetFlags flags = recycle ? 0 : VK_COMMAND_BUFFER_RESET_RELEASE_RESOURCES_BIT;
+    VkResult res = vkResetCommandBuffer(cmdBuffer_, flags);
     if (res != VK_SUCCESS) {
         PRIMAL_LOG_STREAM(Error, "RHI") << "[VulkanCommandBuffer] vkResetCommandBuffer failed: " << res << std::endl;
         return false;
@@ -267,10 +277,11 @@ bool VulkanCommandBuffer::resetImpl() {
     if (!stagedBlits_.empty())
         static_cast<VulkanDevice&>(device_).GetStagingAllocator().FinishBlits(
             stagedBlits_, state_ == CommandBufferState::Submitted || state_ == CommandBufferState::Executed);
-    // Reset fence too (so next Submit can ping it)
-    if (submitFence_ != VK_NULL_HANDLE) {
-        vkResetFences(dev, 1, &submitFence_);
-    }
+    // Preserve the public post-Reset fence state. Only a successful reset
+    // of this private fence can elide the next submit-time reset.
+    const bool fenceReady = !submitFence_ || vkResetFences(dev, 1, &submitFence_) == VK_SUCCESS;
+    recycledDepthFence_ = recycle && fenceReady;
+    depthPacket_ = false;
     // T4.6.5 part 30.6 (X7 fix): clear external-fence flag — fresh submit.
     externalFenceSignaled_ = false;
     externalFence_ = VK_NULL_HANDLE;  // P0.1: 同步清空,避免等待已失效的旧句柄
@@ -278,11 +289,26 @@ bool VulkanCommandBuffer::resetImpl() {
     pendingSecondaryMode_ = false;
     rasterAuditPipeline_ = VK_NULL_HANDLE;
     rasterAuditSerial_ = 0;
+    if (!fenceReady) {
+        // Native commands have already been discarded. Never expose the
+        // old recording or its completion ticket on a failed fence reset.
+        state_ = CommandBufferState::Reset;
+        stats_ = {};
+        return false;
+    }
     return true;
 }
 
+bool VulkanCommandBuffer::ConsumeDepthFenceReset() {
+    return std::exchange(recycledDepthFence_, false) && depthPacket_;
+}
+
 bool VulkanCommandBuffer::beginImpl() {
-    if (state_ == CommandBufferState::Executed) editorLayouts_.reset();
+    if (state_ == CommandBufferState::Executed) {
+        editorLayouts_.reset();
+        recycledDepthFence_ = false; // Executed → Begin bypasses Reset.
+    }
+    depthPacket_ = false;
     VkCommandBufferBeginInfo bi{};
     bi.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
     bi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
@@ -387,7 +413,7 @@ bool VulkanCommandBuffer::submitImpl(u32 /*waitFlags*/) {
     // 此处 fence 必不 pending——到达 RecordingEnded 的前驱只有 Reset（已
     // reset）或 Executed（已等到完成）；对未 signaled 的 fence，vkResetFences
     // 按 spec 为 no-op。
-    if (submitFence_ != VK_NULL_HANDLE) {
+    if (submitFence_ != VK_NULL_HANDLE && !ConsumeDepthFenceReset()) {
         const auto resetResult = vkResetFences(vk.GetNativeDevice(), 1, &submitFence_);
         if (upload_audit::active && upload_audit::active->command && resetResult != VK_SUCCESS)
             ++upload_audit::active->errors;
@@ -1291,6 +1317,14 @@ void VulkanCommandBuffer::BeginRenderPassImpl(const RenderPassDesc& desc, bool r
     pendingAttachments_.clear();
 
     const u32 colorCount = static_cast<u32>(desc.colorAttachments.size());
+    // The private depth pass only needs one element for each Vulkan
+    // array. Keep these live through vkCmdBeginRenderPass without allocating
+    // three temporary vectors on every frame (including cache hits).
+    const char* encoder = reuseDepth ? std::getenv("PRIMAL_VK_ENCODER_P0") : nullptr;
+    const bool inlineDepth = reuseDepth && !colorCount && (!encoder || std::strcmp(encoder, "1") == 0);
+    VkAttachmentDescription depthDescription{};
+    VkClearValue depthClear{};
+    VkImageView depthView = VK_NULL_HANDLE;
     // P4c-F5: layered 渲染(renderTargetArrayLength > 1)时 attachment 改绑
     // 2D_ARRAY 全层视图 + framebuffer layers 对齐;shader 内 gl_Layer 选层。
     // Metal 等价物:setRenderTargetArrayLength(desc.renderTargetArrayLength)。
@@ -1382,7 +1416,6 @@ void VulkanCommandBuffer::BeginRenderPassImpl(const RenderPassDesc& desc, bool r
             d.stencilStoreOp = d.storeOp;
             d.initialLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
             d.finalLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
-            attachments.push_back(d);
             depthRef.attachment = colorCount;
             depthRef.layout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
             pendingAttachments_.push_back({tex, VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL});
@@ -1390,9 +1423,16 @@ void VulkanCommandBuffer::BeginRenderPassImpl(const RenderPassDesc& desc, bool r
             VkClearValue cv{};
             cv.depthStencil.depth = a.clearValue.depth;
             cv.depthStencil.stencil = a.clearValue.stencil;
-            clears.push_back(cv);
             // P4c-F5: depth attachment 同样走 array 视图(layered CSM 深度)。
-            fbAttachments.push_back(layered ? tex->GetArrayView() : tex->GetLayerView(a.arrayLayer));
+            depthView = layered ? tex->GetArrayView() : tex->GetLayerView(a.arrayLayer);
+            if (inlineDepth) {
+                depthDescription = d;
+                depthClear = cv;
+            } else {
+                attachments.push_back(d);
+                clears.push_back(cv);
+                fbAttachments.push_back(depthView);
+            }
         }
     }
 
@@ -1414,8 +1454,9 @@ void VulkanCommandBuffer::BeginRenderPassImpl(const RenderPassDesc& desc, bool r
 
     VkRenderPassCreateInfo rpci{};
     rpci.sType = VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO;
-    rpci.attachmentCount = static_cast<u32>(attachments.size());
-    rpci.pAttachments = attachments.data();
+    const bool singleDepth = inlineDepth && !pendingAttachments_.empty();
+    rpci.attachmentCount = singleDepth ? 1u : static_cast<u32>(attachments.size());
+    rpci.pAttachments = singleDepth ? &depthDescription : attachments.data();
     rpci.subpassCount = 1;
     rpci.pSubpasses = &subpass;
     // ForwardRenderer doesn't set desc.viewport/scissor on passDesc (relies on
@@ -1445,10 +1486,10 @@ void VulkanCommandBuffer::BeginRenderPassImpl(const RenderPassDesc& desc, bool r
     if (reuseDepth && colorCount == 0 && hasDepth && desc.renderTargetArrayLength == 1 &&
         desc.stencilAttachment.texture == handles::INVALID_RESOURCE && !desc.enableTimestamp &&
         depth.format == DataFormat::D32_Float && depth.sampleCount == 1 && !depth.arrayLayer && !depth.mipLevel &&
-        depth.loadOp == LoadAction::Clear && depth.storeOp == StoreAction::Store && fbAttachments.size() == 1) {
+        depth.loadOp == LoadAction::Clear && depth.storeOp == StoreAction::Store && rpci.attachmentCount == 1) {
         auto* tex = pendingAttachments_.front().tex;
         const auto& td = tex->GetTextureDesc();
-        if (tex->OwnsImage() && !tex->IsView() && tex->GetNativeView() == fbAttachments[0] &&
+        if (tex->OwnsImage() && !tex->IsView() && tex->GetNativeView() == depthView &&
             td.type == TextureType::Texture2D && td.format == depth.format && td.size.x == fbW &&
             td.size.y == fbH && td.size.z == 1 && td.mipLevels == 1 && td.arraySize == 1) owner = tex;
     }
@@ -1463,8 +1504,8 @@ void VulkanCommandBuffer::BeginRenderPassImpl(const RenderPassDesc& desc, bool r
     VkFramebufferCreateInfo fbci{};
     fbci.sType = VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO;
     fbci.renderPass = rp;
-    fbci.attachmentCount = static_cast<u32>(fbAttachments.size());
-    fbci.pAttachments = fbAttachments.data();
+    fbci.attachmentCount = singleDepth ? 1u : static_cast<u32>(fbAttachments.size());
+    fbci.pAttachments = singleDepth ? &depthView : fbAttachments.data();
     fbci.width  = fbW;
     fbci.height = fbH;
     // P4c-F5: layered 模式 framebuffer layers = renderTargetArrayLength
@@ -1501,8 +1542,8 @@ void VulkanCommandBuffer::BeginRenderPassImpl(const RenderPassDesc& desc, bool r
     bi.renderArea.offset.y = desc.scissor.offset.y;
     bi.renderArea.extent.width = areaW;
     bi.renderArea.extent.height = areaH;
-    bi.clearValueCount = static_cast<u32>(clears.size());
-    bi.pClearValues = clears.data();
+    bi.clearValueCount = singleDepth ? 1u : static_cast<u32>(clears.size());
+    bi.pClearValues = singleDepth ? &depthClear : clears.data();
 
     // P4c-F7: 本 cmdbuf 创建过 secondary(BeginSecondaryCommandBuffer)时,
     // pass 以 SECONDARY_COMMAND_BUFFERS 模式开始 — Vulkan 每个 subpass 只
@@ -1523,10 +1564,12 @@ void VulkanCommandBuffer::BeginRenderPassImpl(const RenderPassDesc& desc, bool r
     pendingRenderPass_ = owner ? VK_NULL_HANDLE : rp;
     pendingFramebuffer_ = owner ? VK_NULL_HANDLE : fb;
     if (reuseDepth) {
+        depthPacket_ = singleDepth && owner;
         const char* stats = std::getenv("PRIMAL_NANITE_RASTER_STATS");
         if (stats && *stats == '1')
             PRIMAL_LOG_STREAM(Info, "RHI") << "[NaniteDepthP0] texture=" << depth.texture
-                << " cacheable=" << (owner != nullptr) << " reused=" << reused;
+                << " cacheable=" << (owner != nullptr) << " reused=" << reused
+                << " encoder_p0=" << depthPacket_ << " recycled_fence=" << (depthPacket_ && recycledDepthFence_);
     }
 
     // 自动设置 viewport/scissor(pipeline 用 dynamic state)

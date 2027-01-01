@@ -129,6 +129,9 @@ layout(set = 0, binding = 18, std140) uniform FlatVolumeCB {
                                //     sER=1 = 旧整探针分类）
                                // w = 无可见性低频旁路混合比；-1 保留后端默认。
     vec4 ambientScale;        // xyz = scene multiplier for the legacy ambient floors
+#ifdef PRIMAL_SURFACE_TRANSPORT
+    vec4 rasterJitter;         // xy = raster NDC jitter, z = valid for this frame
+#endif
 };
 // 2026-09-17 P0（probe-selection-density-audit §5.1 末段）：近场 volume 的
 // 重定位后有效起点（DDGITraceSDF 本帧/近期 trace 时发布，w = 1.0 有效）。
@@ -181,29 +184,31 @@ uint auditIndex(uvec2 pixel) {
 #include "GeometryFirstHitPair.glsl"
 #endif
 layout(set=0,binding=27,std140) uniform ConnectionPolicy { uvec4 connectionPolicy; vec4 connectionJitter; };
+#endif
+#if defined(DDGI_GEOMETRY_CONNECTIONS) || defined(PRIMAL_SURFACE_TRANSPORT)
 // Exact sampled full-resolution texel center, with the actual raster clip
 // jitter removed. The interpolation/moment path keeps its legacy receiver;
 // geometry must not reuse its 0.05*spacing shading-normal bias.
-bool connectionSurfacePoint(ivec2 pixel,out vec3 p) {
+bool connectionSurfacePoint(ivec2 pixel,vec2 jitter,out vec3 p) {
     ivec2 size=textureSize(gbuffer_depth,0);
     if(any(lessThan(pixel,ivec2(0)))||any(greaterThanEqual(pixel,size)))return false;
     float z=texelFetch(gbuffer_depth,pixel,0).r;
     if(isnan(z)||isinf(z)||z<0.||z>=.999999)return false;
     vec2 uv=(vec2(pixel)+.5)/vec2(size);
-    vec2 ndc=vec2(2.*uv.x-1.,1.-2.*uv.y)-connectionJitter.xy;
+    vec2 ndc=vec2(2.*uv.x-1.,1.-2.*uv.y)-jitter;
     mat4 invVP=mat4(viewRows[0],viewRows[1],viewRows[2],viewRows[3]);
     vec4 h=invVP*vec4(ndc,z,1.);
     if(any(isnan(h))||any(isinf(h))||abs(h.w)<1e-8)return false;
     p=h.xyz/h.w;return !any(isnan(p))&&!any(isinf(p));
 }
-bool connectionSurfaceOrigin(ivec2 pixel,out vec3 origin) {
-    if(connectionPolicy.x!=1u || any(isnan(connectionJitter.xy))||any(isinf(connectionJitter.xy)))return false;
-    vec3 p;if(!connectionSurfacePoint(pixel,p))return false;
+bool receiverPlane(ivec2 pixel,vec2 jitter,out vec3 p,out vec3 ng) {
+    if(any(isnan(jitter))||any(isinf(jitter)))return false;
+    if(!connectionSurfacePoint(pixel,jitter,p))return false;
     vec3 v=cameraPos.xyz-p;
     if(any(isnan(v))||any(isinf(v))||dot(v,v)<1e-10)return false;
     vec3 a,b,c,d;
-    bool ax=connectionSurfacePoint(pixel-ivec2(1,0),a),bx=connectionSurfacePoint(pixel+ivec2(1,0),b);
-    bool cy=connectionSurfacePoint(pixel-ivec2(0,1),c),dy=connectionSurfacePoint(pixel+ivec2(0,1),d);
+    bool ax=connectionSurfacePoint(pixel-ivec2(1,0),jitter,a),bx=connectionSurfacePoint(pixel+ivec2(1,0),jitter,b);
+    bool cy=connectionSurfacePoint(pixel-ivec2(0,1),jitter,c),dy=connectionSurfacePoint(pixel+ivec2(0,1),jitter,d);
     if((!ax&&!bx)||(!cy&&!dy))return false;
     vec3 dx=(ax&&(!bx||distance(a,p)<distance(b,p)))?p-a:b-p;
     vec3 ddy=(cy&&(!dy||distance(c,p)<distance(d,p)))?p-c:d-p;
@@ -211,7 +216,14 @@ bool connectionSurfaceOrigin(ivec2 pixel,out vec3 origin) {
     if(length(dx)>limit||length(ddy)>limit)return false;
     vec3 crossN=cross(dx,ddy);float scale=max(abs(crossN.x),max(abs(crossN.y),abs(crossN.z)));
     if(any(isnan(crossN))||any(isinf(crossN))||scale<1e-16)return false;
-    vec3 ng=normalize(crossN/scale);if(dot(ng,v)<0.)ng=-ng;
+    ng=normalize(crossN/scale);if(dot(ng,v)<0.)ng=-ng;
+    return true;
+}
+#endif
+#ifdef DDGI_GEOMETRY_CONNECTIONS
+bool connectionSurfaceOrigin(ivec2 pixel,out vec3 origin) {
+    vec3 p,ng;
+    if(connectionPolicy.x!=1u || !receiverPlane(pixel,connectionJitter.xy,p,ng))return false;
     origin=p+ng*.002;
     return !any(isnan(origin))&&!any(isinf(origin));
 }
@@ -593,6 +605,10 @@ void ddgi_gi_gather() {
 #endif
     float depth = 0.0;
     vec2 uv = vec2(0.0);
+#ifdef PRIMAL_SURFACE_TRANSPORT
+    bool planeValid = false;
+    vec3 planePoint = vec3(0.0), planeNormal = vec3(0.0);
+#endif
     vec3 worldPos = vec3(0.0);
     vec3 normal = vec3(0.0, 1.0, 0.0);
     vec3 gp = vec3(0.0);
@@ -647,6 +663,10 @@ void ddgi_gi_gather() {
 #endif
 
         if (depth < 1.0) {
+#ifdef PRIMAL_SURFACE_TRANSPORT
+            if (exactVisibility && rasterJitter.z > 0.5)
+                planeValid = receiverPlane(fullTexel, rasterJitter.xy, planePoint, planeNormal);
+#endif
             // Reconstruct invViewProj from 4 vec4 rows (column-major)
             mat4 invVP = mat4(viewRows[0], viewRows[1], viewRows[2], viewRows[3]);
             vec2 ndc = vec2(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0);
@@ -946,6 +966,11 @@ void ddgi_gi_gather() {
                 vec3 lowFrequencyGI = vec3(0.0);
                 float lowFrequencyW = 0.0;
                 float confidenceBaseW = 0.0;
+#ifdef PRIMAL_SURFACE_TRANSPORT
+                float skyWeight = 0.0, bounceWeight = 0.0;
+                float directionalEnergy = 0.0, skyEnergyEstimate = 0.0;
+                const vec3 transportLuma = vec3(0.2126, 0.7152, 0.0722);
+#endif
 #ifdef DDGI_SDF_BORROWED_SUPPORT
                 float supportedScore = 0.0;
                 float borrowed = 0.0;
@@ -1152,6 +1177,13 @@ void ddgi_gi_gather() {
                         if (measuredVisibility) {
                             vw = originState > 0.25
                                 ? measuredConnectionVisibility(distToProbe, depthMV, sdfVisibility) : 0.0;
+#ifdef PRIMAL_SURFACE_TRANSPORT
+                            // Depth moments can span both sides of a thin arch. Reject
+                            // from the physical plane, before either interpolation path.
+                            // Keep the rejected mass in the confidence denominator.
+                            if (planeValid && dot(planeNormal, probePos - planePoint) <= 0.0)
+                                vw = 0.0;
+#endif
                             if (vw == 0.0) lowGate = 0.0;
                         } else {
                             vw = visibilityWeight(distToProbe, depthMV.x, depthMV.y, selSpacing);
@@ -1275,6 +1307,25 @@ void ddgi_gi_gather() {
                         bestBaseWeight = tw[p];
                         bestIrr = irr;
                     }
+#ifdef PRIMAL_SURFACE_TRANSPORT
+                    if (planeValid && classifyEnable && openSkyV2 && w > 0.0) {
+                        // The integrated sky fraction is only a proxy for the
+                        // directional lobe. Track both the support and its energy.
+                        float sky = clamp(flatProbeOpenSky[(volOff + pIdx) * 2u + 1u], 0.0, 1.0);
+                        float y = max(dot(irr * PROBE_SH_RAD_TO_IRRAD, transportLuma), 0.0);
+                        skyWeight += w * sky;
+                        bounceWeight += w * (1.0 - smoothstep(0.05, 0.25, sky));
+                        directionalEnergy += w * y;
+                        skyEnergyEstimate += w * y * sky;
+
+                        // Damp ringing in weak, geometry-lit SH lobes using only
+                        // this donor's DC coefficient. Preserve black and never
+                        // pull from a rejected neighbour or from the sky atlas.
+                        float weak = smoothstep(0.0, 0.025, y) * (1.0 - smoothstep(0.08, 0.15, y));
+                        float diffuse = weak * (1.0 - smoothstep(0.02, 0.25, sky));
+                        irr = mix(irr, max(sh[0] * 0.28209479, vec3(0.0)), 0.90 * diffuse);
+                    }
+#endif
                     result += irr * w;
                     totalW += w;
 
@@ -1415,6 +1466,17 @@ void ddgi_gi_gather() {
                     float sparse = 1.0 - smoothstep(0.8, 1.0, visibilityConfidence);
                     float indoors = 1.0 - smoothstep(0.35, 0.5, pixOpen);
                     float strength = energy * enclosure * indoors * sparse / indoorShoulder;
+                    if (planeValid && openSkyV2 && totalW > 0.0) {
+                        float skyFraction = skyEnergyEstimate / max(directionalEnergy, 1e-6);
+                        float bounceSupport = smoothstep(0.18, 0.48, bounceWeight)
+                            * (1.0 - smoothstep(0.10, 0.35, skyFraction));
+                        float skyDominance = smoothstep(0.48, 0.57, skyWeight / totalW)
+                            * smoothstep(0.32, 0.46, totalW);
+                        float outlier = smoothstep(0.40, 0.55, skyFraction)
+                            * max(smoothstep(0.45, 1.60, energy), skyDominance);
+                        float closed = 1.0 - smoothstep(0.05, 0.25, pixOpen);
+                        strength *= 1.0 + closed * (1.70 * outlier - bounceSupport);
+                    }
                     diffOut *= inversesqrt(1.0 + strength * strength);
                 }
 #endif

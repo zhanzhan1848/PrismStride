@@ -3740,7 +3740,31 @@ LumenDDGIOutput LumenDDGIPass::AddPass(
             auto segmentStart=cpu_stall_audit::state.active && cpu_stall_audit::Timing()?cpu_stall_audit::Clock::now():cpu_stall_audit::Clock::time_point{};
             auto segment=[&](const char* name) {if(cpu_stall_audit::state.active && cpu_stall_audit::Timing()) {auto now=cpu_stall_audit::Clock::now();cpu_stall_audit::Add(name,std::chrono::duration<double,std::milli>(now-segmentStart).count());segmentStart=now;}};
             if(cpuHistory)cpuHistory->ready=ringReady;
-            const bool varianceScheduled = canRank && !isFirstFrame && (ringReady || !isWasm);
+            // KeepInputIfFull consumes the original ID order on Vulkan. The full
+            // near grid therefore needs neither the variance map nor the scores.
+            // Keep the GPU ring copies live for a subsequent partial budget.
+            static const bool allowGridOrder = [] {
+                const char* value = std::getenv("PRIMAL_DDGI_FULL_NO_SORT");
+                return (!value || std::strcmp(value, "1") == 0) &&
+                    !std::getenv("PRIMAL_F350_GI_BINDINGS") && !std::getenv("DDGI_DUMP");
+            }();
+            static const bool allowDirectGrid = [] {
+                const char* value = std::getenv("PRIMAL_DDGI_FULL_NO_SCORE");
+                return (!value || std::strcmp(value, "1") == 0) &&
+                    !std::getenv("PRIMAL_DDGI_INDIRECT") && !std::getenv("DDGI_AGE_STATS") &&
+                    !std::getenv("DDGI_OPENSKY_STATS") && !std::getenv("DDGI_SELECT_DIGEST_FRAME") &&
+                    !std::getenv("DDGI_HISTORY_PROBES") && !std::getenv("PRIMAL_DDGI_TRANSPORT_FULL_FIELD");
+            }();
+            // A warm-up UBO can still hold zero before the legacy scheduler
+            // patches it. Only reuse it when it already advertises a full grid.
+            const bool directGrid = allowGridOrder && allowDirectGrid && canRank && !isFirstFrame &&
+                volumeUploaded && probeCountTotal && updateCount == probeCountTotal &&
+                volume_data_.ProbeUpdateCount == probeCountTotal && rg_name_prefix_.empty() &&
+                UsesMeasuredVisibility() && UseSurfaceTransport(device_->GetPlatform()) &&
+                !VarianceFenceEnabled(device_) && !VarianceFenceAuditEnabled() &&
+                !cpu_stall_audit::History() && !lumencompare::enabled &&
+                !ray_source_audit_enabled_ && !depth_provenance_enabled_ && !DDGIShProducerAudit::Requested();
+            const bool varianceScheduled = canRank && !isFirstFrame && !directGrid && (ringReady || !isWasm);
             if(varianceFenced && VarianceFenceAuditEnabled() && !varianceScheduled)++variance_audit_.skip_counts[5];
             if (varianceScheduled) {
                 const bool exactAge = varianceFenced && GetVarianceReadbackMode() == VarianceReadbackMode::SourceFrame;
@@ -3921,14 +3945,6 @@ LumenDDGIOutput LumenDDGIPass::AddPass(
 
                 if(cpuHistory)cpuHistory->scores_valid=true;
                 segment("ddgi.priority");
-                // Vulkan trace and finalize share the same update slots. History
-                // and radiance are addressed by absolute probe ID, so a full
-                // grid can stay in ID order. Preserve ranked diagnostic captures.
-                static const bool allowGridOrder = [] {
-                    const char* value = std::getenv("PRIMAL_DDGI_FULL_NO_SORT");
-                    return (!value || std::strcmp(value, "1") == 0) &&
-                        !std::getenv("PRIMAL_F350_GI_BINDINGS") && !std::getenv("DDGI_DUMP");
-                }();
                 const auto order = allowGridOrder && device_->GetPlatform() == RHIPlatform::Vulkan
                     ? DDGIProbeOrder::KeepInputIfFull : DDGIProbeOrder::Priority;
                 // Early history can suppress updates while the world warms up.
@@ -4089,19 +4105,24 @@ LumenDDGIOutput LumenDDGIPass::AddPass(
                 }
             }
 
-            // Full-grid and legacy startup use sequential probe indices.
-            if (!farPolicy && isFirstFrame && !rankInitial && probe_update_list_buffers_[frameIdx] != handles::INVALID_RESOURCE) {
+            // Both paths publish sequential probe IDs to the current slot.
+            // Only the steady-state scheduler advances the per-probe age stamps.
+            if (directGrid || (!farPolicy && isFirstFrame && !rankInitial &&
+                               probe_update_list_buffers_[frameIdx] != handles::INVALID_RESOURCE)) {
                 segmentStart=cpu_stall_audit::state.active && cpu_stall_audit::Timing()?cpu_stall_audit::Clock::now():cpu_stall_audit::Clock::time_point{};
                 u32* updateList = static_cast<u32*>(device_->MapBuffer(probe_update_list_buffers_[frameIdx]));
                 segment("ddgi.list_map");
                 if(cpuHistory){cpuHistory->list_ok=updateList!=nullptr;cpuHistory->updates=updateCount;}
                 if (!updateList) {
                     volume_data_.ProbeUpdateCount = 0;
-                    PRIMAL_LOG_STREAM(Error, "Render") << "DDGI initial probe selection upload is unavailable";
+                    PRIMAL_LOG_STREAM(Error, "Render") << (directGrid
+                        ? "DDGI probe selection upload is unavailable"
+                        : "DDGI initial probe selection upload is unavailable");
                     return;
                 }
                 for (u32 i = 0; i < updateCount; ++i) {
                     updateList[i] = i;
+                    if (directGrid) probe_states_[i].last_update_frame = current_frame_index;
                     if(cpuHistory)cpu_stall_audit::Selection(*cpuHistory,updateList[i]);
                 }
                 segment("ddgi.list_fill");

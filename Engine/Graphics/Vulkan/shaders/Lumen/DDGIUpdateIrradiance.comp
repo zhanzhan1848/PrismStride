@@ -171,6 +171,9 @@ void ddgi_update_irradiance() {
         uint rayIdx = rayOffset + r;
         vec3 radiance = ray_buffer[rayIdx].radiance_and_dist.xyz;
         float hitDist = ray_buffer[rayIdx].radiance_and_dist.w;
+        // An unknown, black measurement contributes neither SH nor sky.
+        // Keep N in the PDF and run all per-probe history updates below.
+        if (hitDist == -1.0 && all(equal(radiance, vec3(0.0)))) continue;
 
         if (volume.RaySampleMode == 7 ? hitDist == -2.0 : hitDist <= -1.5) {
             // 逃逸→沿用 Finalize 写入的 EvaluateSkyBase × SkyColor.xyz

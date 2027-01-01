@@ -2418,6 +2418,13 @@ EnvironmentVisibilityOutputs StandardRenderPipeline::AddEnvironmentVisibility(
 }
 
 void StandardRenderPipeline::ConfigureGatherGeometry(GIGatherInputs& inputs,u32 slot) {
+    if (lumen::UseSurfaceTransport(device_->GetPlatform()) ||
+        (gi_gather_module_ && gi_gather_module_->RequiresGeometryConnections())) {
+        auto& gpuDraw = nanite::GPUDrivenDrawPipeline::Get();
+        inputs.raster_jitter_provider = [&gpuDraw, frame=inputs.frame_index](math::v2& jitter) {
+            return gpuDraw.GetLastRasterJitterNDC(frame, jitter);
+        };
+    }
     if(!gi_gather_module_ || !gi_gather_module_->RequiresGeometryConnections() || !surface_cache_pass_)return;
     surface_cache_pass_->PrepareGeometryConsumer(slot);
     const char* equalBox=std::getenv("PRIMAL_DDGI_GEOMETRY_EQUAL_BOX");
@@ -2427,8 +2434,6 @@ void StandardRenderPipeline::ConfigureGatherGeometry(GIGatherInputs& inputs,u32 
     if(const char* cache=std::getenv("PRIMAL_DDGI_INSTANCE_NORMAL_CACHE");cache && std::strcmp(cache,"1")==0)
         inputs.geometry_normal_owners=surface_cache_pass_->GetInstanceNormalOwners();
     for(u32 i=0;i<4;++i){inputs.geometry[i]=view.buffers[i];inputs.geometry_sizes[i]=view.sizes[i];}
-    auto& gpuDraw=nanite::GPUDrivenDrawPipeline::Get();
-    inputs.raster_jitter_provider=[&gpuDraw,frame=inputs.frame_index](math::v2& jitter){return gpuDraw.GetLastRasterJitterNDC(frame,jitter);};
     auto* sc=surface_cache_pass_.get();auto* ddgi=inputs.ddgi_pass;
     inputs.equal_box_buffer=view.equal_box_buffer;inputs.equal_box_size=view.equal_box_size;
     inputs.equal_box_flags_hash=view.equal_box_flags_hash;inputs.equal_box_payload_hash=view.equal_box_payload_hash;inputs.equal_box_serial=view.equal_box_serial;
@@ -3213,12 +3218,37 @@ bool StandardRenderPipeline::NeedsWorldRadianceCache() const {
 }
 
 bool StandardRenderPipeline::NeedsFarProbeUpdates() const {
-    // World bounce replaces the diffuse gather. In measured mode only volume zero
-    // supplies glossy irradiance. Keep the far volume for explicit field consumers.
-    return !world_bounce_reference_.ReusesStaticInputs() || std::getenv("PRIMAL_VK_BOUNCE_KEEP_PRODUCERS") ||
+    if (!lumen::GIDebug().ddgi_far_volume) return false;
+    // Measured gather has origins and depth moments only for volume zero.
+    // A finer secondary volume could still win the selection test, so keep
+    // custom layouts and explicit diagnostic/field consumers on the full path.
+    const bool nearOnly = ddgi_pass_ && lumen::UseSurfaceTransport(device_->GetPlatform()) &&
+        settings_.lumen.volume_overrides.empty() && ddgi_volume_count_ == 2 && ddgi_volumes_[1] &&
+        ddgi_volumes_[1]->GetParams().probe_spacing >= ddgi_pass_->GetParams().probe_spacing &&
+        lumen::GIDebug().probe_vis == lumen::GIDebugParams::ProbeVisMode::Off &&
+        !std::getenv("PRIMAL_DDGI_TRANSPORT_FULL_FIELD") &&
+        !std::getenv("PRIMAL_DDGI_FAR_UPDATE_BUDGET") && !std::getenv("DDGI_DUMP") &&
+        !std::getenv("PRIMAL_F350_GI_BINDINGS");
+    return (!nearOnly && !world_bounce_reference_.ReusesStaticInputs()) ||
+           std::getenv("PRIMAL_VK_BOUNCE_KEEP_PRODUCERS") ||
            !ddgi_pass_ || !ddgi_pass_->UsesMeasuredVisibility() ||
            debug_view_ || IsProbeSphereDebugEnabled() || neural_capture_module_ || neural_denoise_module_ ||
            neural_nr_module_ || (std::getenv("LUMEN_COMPARE_DIR") && lumencompare::Selected("LumenDDGI_Far"));
+}
+
+void StandardRenderPipeline::ConfigureGatherVolumes(GIGatherInputs& inputs) const {
+    inputs.ddgi_pass = ddgi_pass_.get();
+    // GIGather also accepts a legacy far pointer. Leave both aliases empty
+    // when there was no producer, or it will silently copy a stale volume.
+    inputs.volume_count = NeedsFarProbeUpdates() ? ddgi_volume_count_ : std::min(1u, ddgi_volume_count_);
+    for (u32 vi = 0; vi < inputs.volume_count && vi < GIGatherInputs::kMaxVolumes; ++vi) {
+        if (ddgi_volumes_[vi])
+            inputs.volume_views[vi] = ddgi_volumes_[vi]->GetVolumeView(static_cast<u32>(frameCount_));
+    }
+    if (inputs.volume_count > 1) {
+        inputs.ddgi_far_pass = ddgi_volumes_[1].get();
+        inputs.far_volume_view = inputs.volume_views[1];
+    }
 }
 
 bool StandardRenderPipeline::NeedsGlossyProbeIrradiance() const {
@@ -7264,7 +7294,7 @@ bool StandardRenderPipeline::BuildRenderGraph(ResourceHandle backBuffer, u32 cbI
                                        static_cast<u32>(frameCount_), scLightingRG);
 
         // T5.5: secondary volumes (no SC atlas — card data is near-field).
-        if (lumen::GIDebug().ddgi_far_volume && NeedsFarProbeUpdates()) {
+        if (NeedsFarProbeUpdates()) {
             for (u32 vi = 1; vi < ddgi_volume_count_; ++vi) {
                 if (ddgi_volumes_[vi] && ddgi_volumes_[vi]->IsInitialized()) {
                     ddgi_volumes_[vi]->AddPass(graph, prevColor, camData,
@@ -7531,17 +7561,7 @@ bool StandardRenderPipeline::BuildRenderGraph(ResourceHandle backBuffer, u32 cbI
         auto gbufferDepthGI = gbufferInRG ? gbufferDepthRG : graph.ImportResource("GBufferDepthGI", gpuDraw.GetGBufferDepthSampleable());
         auto gbufferNormalGI = gbufferInRG ? gbufferNormalRG : graph.ImportResource("GBufferNormalGI", gpuDraw.GetGBufferNormal());
         GIGatherInputs giIn;
-        giIn.ddgi_pass = ddgi_pass_.get();
-        giIn.ddgi_far_pass = (ddgi_volume_count_ > 1) ? ddgi_volumes_[1].get() : nullptr;
-        // X2/A3: 远场 volume 走 Cache View 直传（槽位与模块内 ddgiReadIdx 一致）。
-        // Phase 1d: GetVolumeView(frame) 内部派生 currentIndex（本帧完成槽）。
-        giIn.far_volume_view = (ddgi_volume_count_ > 1 && ddgi_volumes_[1])
-            ? ddgi_volumes_[1]->GetVolumeView(static_cast<u32>(frameCount_)) : lumen::DDGIVolumeView{};
-        // T6.3 sub-B: 全 volume 视图直传（模块内按 descriptor indexing 能力位
-        // 门控 N-volume 路径；能力不可用/有效 volume < 2 时零行为变化）。
-        giIn.volume_count = ddgi_volume_count_;
-        for (u32 vi = 0; vi < ddgi_volume_count_ && vi < GIGatherInputs::kMaxVolumes; ++vi)
-            if (ddgi_volumes_[vi]) giIn.volume_views[vi] = ddgi_volumes_[vi]->GetVolumeView(static_cast<u32>(frameCount_));
+        ConfigureGatherVolumes(giIn);
         giIn.static_probe_volume = static_probe_volume_.get();
         giIn.gbuffer_depth = gpuDraw.GetGBufferDepthSampleable();
         giIn.gbuffer_normal = gpuDraw.GetGBufferNormal();
@@ -10537,7 +10557,7 @@ void StandardRenderPipeline::RenderWithCommandBuffer(
         ddgiOut = ddgi_pass_->AddPass(graph, prevColor, camData, static_cast<u32>(frameCount_), scLightingRG);
 
             // T5.5: secondary volumes (no SC atlas — near-field data only).
-            if (lumen::GIDebug().ddgi_far_volume && NeedsFarProbeUpdates()) {
+            if (NeedsFarProbeUpdates()) {
                 for (u32 vi = 1; vi < ddgi_volume_count_; ++vi) {
                     if (ddgi_volumes_[vi] && ddgi_volumes_[vi]->IsInitialized()) {
                         ddgi_volumes_[vi]->AddPass(graph, prevColor, camData,
@@ -10600,15 +10620,7 @@ void StandardRenderPipeline::RenderWithCommandBuffer(
                 giIn.probe_sample_offset = ddgiSampleOffset;
                 giIn.probe_sample_mask = &ddgi_sample_mask_;
             }
-            giIn.ddgi_pass = ddgi_pass_.get();
-            giIn.ddgi_far_pass = (ddgi_volume_count_ > 1) ? ddgi_volumes_[1].get() : nullptr;
-            // X2/A3: 远场 volume 走 Cache View 直传（槽位与模块内 ddgiReadIdx 一致）
-            giIn.far_volume_view = (ddgi_volume_count_ > 1 && ddgi_volumes_[1])
-                ? ddgi_volumes_[1]->GetVolumeView(static_cast<u32>(frameCount_)) : lumen::DDGIVolumeView{};
-            // T6.3 sub-B: 全 volume 视图直传（同 Render 路径；能力门控在模块内）。
-            giIn.volume_count = ddgi_volume_count_;
-            for (u32 vi = 0; vi < ddgi_volume_count_ && vi < GIGatherInputs::kMaxVolumes; ++vi)
-                if (ddgi_volumes_[vi]) giIn.volume_views[vi] = ddgi_volumes_[vi]->GetVolumeView(static_cast<u32>(frameCount_));
+            ConfigureGatherVolumes(giIn);
             giIn.static_probe_volume = static_probe_volume_.get();
             giIn.gbuffer_depth = gpuDraw.GetGBufferDepthSampleable();
             giIn.gbuffer_normal = gpuDraw.GetGBufferNormal();

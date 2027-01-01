@@ -97,7 +97,14 @@ vec3 cosineHemisphereSample(vec3 N, vec2 seed, int sampleIndex, uint frameIndex,
     // different ray sets each frame → temporal noise → moving stripe
     // artifacts. With fixed per-pixel rays, the spatial pattern is stable;
     // temporal accumulation converges smoothly without flicker.
+#ifdef PRIMAL_SURFACE_TRANSPORT
+    // Vary azimuth across neighbouring receivers, never across frames.
+    vec2 pixel = vec2(gl_GlobalInvocationID.xy);
+    float rotation = fract(52.982 * fract(dot(pixel, vec2(0.06711056, 0.00583715))));
+    float xi1 = fract((float(sampleIndex) + 0.5 + rotation) / float(rayCount));
+#else
     float xi1 = fract((float(sampleIndex) + 0.5) / float(rayCount));
+#endif
     float xi2 = fract(hash(seed + vec2(float(sampleIndex) * 0.13, float(sampleIndex) * 0.91)));
     float phi = 2.0 * PI_VAL * xi1;
     float cosTheta = sqrt(max(xi2, 0.001));
@@ -120,6 +127,12 @@ bool traceRayHZB(vec2 origin_uv, vec3 ray_origin_view, vec3 ray_dir_view,
     if (params.hzb_mip_levels < 2u) return false;
     uint mip = 1;
     ivec2 levelZero = textureSize(hzb_texture, 0);
+#ifdef PRIMAL_SURFACE_TRANSPORT
+    // Only a real advance in front of the surface can bracket a crossing.
+    float previousGap = 0.0;
+    ivec2 normalSize = textureSize(gbuffer_normal, 0);
+    ivec2 receiver = clamp(ivec2(origin_uv * vec2(normalSize)), ivec2(0), normalSize - 1);
+#endif
 
     for (uint step = 0u; step < MAX_STEPS; ++step) {
         float mipScale = float(1u << mip);
@@ -127,12 +140,19 @@ bool traceRayHZB(vec2 origin_uv, vec3 ray_origin_view, vec3 ray_dir_view,
         if (t > params.max_trace_distance) break;
 
         vec3 ray_pos = ray_origin_view + ray_dir_view * t;
+#ifdef PRIMAL_SURFACE_TRANSPORT
+        if (!(ray_pos.z <= -viewDepth(0.0))) break;
+#endif
         vec3 screen = viewToScreen(ray_pos);
         vec2 sample_uv = screen.xy;
 
+#ifdef PRIMAL_SURFACE_TRANSPORT
+        if (!(all(greaterThanEqual(sample_uv, vec2(0))) && all(lessThan(sample_uv, vec2(1))))) break;
+#else
         if (sample_uv.x < 0.0 || sample_uv.x > 1.0 ||
             sample_uv.y < 0.0 || sample_uv.y > 1.0) break;
         if (ray_pos.z > -viewDepth(0.0)) continue;
+#endif
 
         // Sample HZB at current mip
         ivec2 mipSize = max(levelZero >> int(mip), ivec2(1));
@@ -146,21 +166,52 @@ bool traceRayHZB(vec2 origin_uv, vec3 ray_origin_view, vec3 ray_dir_view,
 
         if (rayDepthLinear > sceneDepthLinear) {
             if (mip == 0u) {
+#ifdef PRIMAL_SURFACE_TRANSPORT
+                float gap = rayDepthLinear - sceneDepthLinear;
+                float nearGap = previousGap;
+                previousGap = 0.0;
+                if (!(sceneDepthNDC >= 0.0 && sceneDepthNDC < 1.0)) continue;
+                float candidateT = t;
+                vec2 candidateUV = sample_uv;
+                if (gap > params.thickness) {
+                    // One secant step for a bracketed overshoot. Re-test the
+                    // actual full-resolution surface to reject discontinuities.
+                    if (!(nearGap < 0.0)) continue;
+                    candidateT = t - baseStep * (gap / (gap - nearGap));
+                    vec3 p = ray_origin_view + candidateT * ray_dir_view;
+                    if (!(candidateT > 0.0 && p.z <= -viewDepth(0.0))) continue;
+                    candidateUV = viewToScreen(p).xy;
+                    if (!(all(greaterThanEqual(candidateUV, vec2(0))) &&
+                          all(lessThan(candidateUV, vec2(1))))) continue;
+                    ivec2 pixel = min(ivec2(candidateUV * vec2(levelZero)), levelZero - 1);
+                    float z = texelFetch(hzb_texture, pixel, 0).r;
+                    if (!(z >= 0.0 && z < 1.0 &&
+                          abs(-p.z - viewDepth(z)) <= params.thickness * 0.5)) continue;
+                }
+                // The visible side of a donor cannot light its back. Do not
+                // continue through an accepted but back-facing surface.
+                ivec2 donor = min(ivec2(candidateUV * vec2(normalSize)), normalSize - 1);
+                if (all(equal(donor, receiver))) return false;
+                vec3 n = texelFetch(gbuffer_normal, donor, 0).xyz * 2.0 - 1.0;
+                if (!(dot(mat3(gd.View) * n, -ray_dir_view) > 0.0)) return false;
+                hit_uv = candidateUV;
+                hit_depth = candidateT;
+                return true;
+#else
                 if (rayDepthLinear <= sceneDepthLinear + params.thickness) {
                     hit_uv = sample_uv;
-#ifdef PRIMAL_SURFACE_TRANSPORT
-                    // A short bounce on a distant wall still travels only t.
-                    hit_depth = t;
-#else
                     hit_depth = sceneDepthLinear;
-#endif
                     return true;
                 }
+#endif
             } else {
                 t -= baseStep * mipScale;
                 mip--;
             }
         } else {
+#ifdef PRIMAL_SURFACE_TRANSPORT
+            previousGap = sceneDepthNDC < 1.0 ? rayDepthLinear - sceneDepthLinear : 0.0;
+#endif
             mip = min(mip + 1u, params.hzb_mip_levels - 1u);
         }
     }

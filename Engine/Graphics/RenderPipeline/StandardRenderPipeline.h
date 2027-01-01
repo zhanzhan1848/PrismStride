@@ -798,6 +798,7 @@ private:
     void RejectNaniteRecording(u32 slot);
     void RefreshCandidateReceipt();
     bool NeedsFarProbeUpdates() const;
+    void ConfigureGatherVolumes(GIGatherInputs&) const;
     bool NeedsGlossyProbeIrradiance() const;
     bool NeedsScreenSpaceAO(bool synchronous = false) const;
     WorldBounceReference world_bounce_reference_;

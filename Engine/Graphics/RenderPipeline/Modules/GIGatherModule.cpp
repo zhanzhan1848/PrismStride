@@ -1,5 +1,6 @@
 #include "GIGatherModule.h"
 #include "Graphics/Lumen/DDGI/LumenDDGIPass.h"
+#include "Graphics/Lumen/SurfaceTransport.h"
 #include "Graphics/Lumen/PassResourceRelease.h"
 #include "Graphics/Lumen/StaticProbe/StaticProbeVolume.h"
 #include "Graphics/RHI/Core/RHIMath.h"
@@ -109,6 +110,12 @@ struct FlatVolumeCB {
 };
 static_assert(offsetof(FlatVolumeCB, ambient_scale) == 144);
 static_assert(sizeof(FlatVolumeCB) == 160);
+struct TransportVolumeCB {
+    FlatVolumeCB volumes;
+    math::v4 raster_jitter; // xy = current raster NDC offset, z = valid
+};
+static_assert(offsetof(TransportVolumeCB, raster_jitter) == 160);
+static_assert(sizeof(TransportVolumeCB) == 176);
 
 struct GPUStaticProbeData {
     math::v4 ProbeOrigin;
@@ -714,7 +721,7 @@ bool GIGatherModule::CreateConstantBuffers() {
         probe_cb_[i] = device->CreateBuffer(probeCbDesc);
         // T4.4: far-volume params (origin+spacing, counts).
         far_cb_[i] = device->CreateBuffer(cbDesc);
-        // T6.3 sub-B: N-volume params (160B used in a 256B slot).
+        // N-volume params (160B plus optional receiver jitter in a 256B slot).
         nvolumes_cb_[i] = device->CreateBuffer(cbDesc);
         if(geometry_connections_enabled_) connection_cb_[i]=device->CreateBuffer(cbDesc);
     }
@@ -1135,6 +1142,8 @@ GIGatherOutputs GIGatherModule::AddPasses(rendergraph::RenderGraph& graph, const
             const ResourceHandle probeCB = probe_cb_[bindingIdx];
             const ResourceHandle staticProbeCB = static_probe_cb_[bindingIdx];
             const ResourceHandle nvolumesCB = nvolumes_cb_[bindingIdx];
+            const bool transport = lumen::UseSurfaceTransport(device_->GetPlatform());
+            const auto volumeBytes = transport ? sizeof(TransportVolumeCB) : sizeof(FlatVolumeCB);
             const char* gatherPrefix = std::getenv("DDGI_GATHER_AUDIT");
             const u32 auditFrame = std::getenv("DDGI_GATHER_FRAME")
                 ? u32(std::max(0, std::atoi(std::getenv("DDGI_GATHER_FRAME"))))
@@ -1363,9 +1372,15 @@ GIGatherOutputs GIGatherModule::AddPasses(rendergraph::RenderGraph& graph, const
             // （meta.x=0 → shader 输出 dim ambient 防御路径）。无效中段槽位
             // （spacing=0）被 shader 选择器跳过。
             {
-                auto* nv = static_cast<FlatVolumeCB*>(device_->MapBuffer(nvolumesCB));
+                auto* mapped = static_cast<TransportVolumeCB*>(device_->MapBuffer(nvolumesCB));
+                auto* nv = mapped ? &mapped->volumes : nullptr;
                 if (nv) {
                     memset(nv, 0, sizeof(FlatVolumeCB));
+                    if (transport) {
+                        math::v2 jitter{};
+                        const bool valid = inputs.raster_jitter_provider && inputs.raster_jitter_provider(jitter);
+                        mapped->raster_jitter = math::v4{jitter.x, jitter.y, valid ? 1.f : 0.f, 0.f};
+                    }
                     nv->ambient_scale = math::make_v4(ddgi->ProceduralSkyScale(), 0.f);
                     if (flatActive) {
                         for (u32 vi = 0; vi < nvolCount; ++vi) {
@@ -1594,7 +1609,7 @@ GIGatherOutputs GIGatherModule::AddPasses(rendergraph::RenderGraph& graph, const
                 flatWrites[1].imageInfo = nullptr;
                 flatWrites[1].bufferInfo = &flatInfos[1];
                 flatInfos[1].buffer = nvolumesCB; flatInfos[1].offset = 0;
-                flatInfos[1].range = sizeof(FlatVolumeCB);
+                flatInfos[1].range = volumeBytes;
                 // 2026-09-17 P0：binding 19 = 近场重定位有效起点（INVALID 时绑
                 // dummy，shader 侧 w=0 回退逻辑格点）。
                 flatWrites[2].dstSet = descriptorSet;
@@ -1750,7 +1765,7 @@ GIGatherOutputs GIGatherModule::AddPasses(rendergraph::RenderGraph& graph, const
                     fvWrite.imageInfo = nullptr;
                     fvWrite.bufferInfo = &fvInfo;
                     fvInfo.buffer = nvolumesCB; fvInfo.offset = 0;
-                    fvInfo.range = sizeof(FlatVolumeCB);
+                    fvInfo.range = volumeBytes;
                     updateDescriptors(1, &fvWrite);
                     // 2026-09-17 P0：Metal buffer(12) = 近场重定位有效起点。
                     WriteDescriptorSet roWrite{};
@@ -2184,7 +2199,7 @@ GIGatherOutputs GIGatherModule::AddPasses(rendergraph::RenderGraph& graph, const
                 };
                 addSource("view", probeCB, sizeof(GIGatherCB), 0, "f32", 6,
                           "GIGather probe/camera/debug CB", "uniform_buffer");
-                addSource("volumes", nvolumesCB, sizeof(FlatVolumeCB), 0, "f32", 18,
+                addSource("volumes", nvolumesCB, volumeBytes, 0, "f32", 18,
                           "GIGather FlatVolumeCB", "uniform_buffer");
                 addSource("irradiance", flatBuf, 256ull + u64(fvTotalProbes) * 144ull, 0, "f32", 17,
                           "GIGather flat irradiance", "storage_buffer");

@@ -511,6 +511,15 @@ void ddgi_trace_finalize() {
     for (uint rayId = tid; rayId < volume.RaysPerProbe; rayId += 64u) {
     uint globalRayIdx = group_id * volume.RaysPerProbe + rayId;
     float hitDistance = hd.hit_distance[globalRayIdx];
+#if defined(PRIMAL_SURFACE_TRANSPORT) && !defined(DDGI_PATH_DEBUG) && !defined(DDGI_ANALYTIC_FIRST_RHO_VARIANT)
+    // Trace writes -1 for excluded cells. Publish the same unknown sentinel
+    // at the absolute probe ID without generating a direction or loading HN.
+    if (measuredGeometry && hitDistance == -1.0 && volume.Albedo.w <= 0.5 &&
+        volume.SdfVoxelSizes[0].w <= 0.5 && volume.SdfExtents[2].w <= 0.5) {
+        rb.ray_buffer[probeIdx * volume.RaysPerProbe + rayId] = vec4(0.0, 0.0, 0.0, -1.0);
+        continue;
+    }
+#endif
 #ifdef DDGI_MEASURED_GEOMETRY
     const vec4 geometryHN = hnb.hit_normal[globalRayIdx];
     const bool geometryOwnerTagKnown = measuredGeometry && !isnan(geometryHN.w) && !isinf(geometryHN.w) &&

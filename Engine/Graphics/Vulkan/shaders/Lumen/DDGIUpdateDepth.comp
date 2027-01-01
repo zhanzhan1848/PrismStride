@@ -192,7 +192,11 @@ void ddgi_update_depth() {
         // Production skips negative rays for moments; diagnostic counts them
         // independently, preserving escape vs exhausted/unknown semantics.
 #ifndef DDGI_DEPTH_PROVENANCE
-        if (!stratifiedDepth && ray.radiance_and_dist.w < 0.0) {
+        // Unknown measurements never reach a moment bin. Avoid reconstructing
+        // their direction, especially for whole inactive probe rows. The audit
+        // variant still bins every observation, including unknown ones.
+        if (ray.radiance_and_dist.w == -1.0 ||
+            (!stratifiedDepth && ray.radiance_and_dist.w < 0.0)) {
             continue;
         }
 #endif

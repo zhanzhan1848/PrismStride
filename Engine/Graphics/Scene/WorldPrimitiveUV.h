@@ -30,6 +30,24 @@ public:
         // A failed build may already have overwritten part of the table.
         if (!valid_) ranges_.clear();
         changed_ = !valid_ || ranges_.size() != instances;
+        if (valid_ && changed_ && instances && !ranges_.empty()) {
+            // The packed UV interval follows the variable-length TLAS header.
+            // Slide it before the caller clears that header. Emitter records
+            // begin at words[3] and are always regenerated from the new pose.
+            const size_t oldStart = 4 + 4 * ranges_.size();
+            const size_t newStart = 4 + 4 * instances;
+            const size_t end = words.size() >= 4 ? words[3] : 0;
+            if (end < oldStart || end > words.size() ||
+                newStart + (end - oldStart) > (128ull << 20) / sizeof(u32)) {
+                ranges_.clear();
+            } else {
+                const size_t count = end - oldStart;
+                if (words.size() < newStart + count) words.resize(newStart + count);
+                std::memmove(words.data() + newStart, words.data() + oldStart, count * sizeof(u32));
+                for (auto& range : ranges_)
+                    if (range.first) range.first = u32(newStart + (range.first - oldStart));
+            }
+        }
         valid_ = false;
         ranges_.resize(instances);
         hits = misses = 0;

@@ -11,6 +11,7 @@
 #include "StandardRenderPipeline.h"
 #include "Graphics/Utilities/GeometryFirstHit.h"
 #include <atomic>
+#include <cmath>
 #include <exception>
 #include "Graphics/Fluid/OceanMesh.h"
 #include "Graphics/Lumen/DDGIFitGrid.h"
@@ -177,6 +178,29 @@ void StandardRenderPipeline::CaptureWorldLights(const RenderScene& scene) {
         world_light_records_ = std::move(records);
         gi_history_dirty_ = true;
     }
+}
+
+// Limit reuse to a continuous, layout-preserving edit. PreviousTransforms
+// rejects missed uploads, activation of reserved instances and stale poses.
+// Large movers and teleports still need the global convergence boost.
+static bool LocalProbeMotion(const RenderSceneSnapshot& scene,
+                             const std::array<u64, 4>& previousPose, float spacing) {
+    const auto previous = scene.PreviousTransforms(previousPose);
+    if (previous.empty() || !(spacing > 0.f) || !std::isfinite(spacing)) return false;
+    const auto instances = scene.ActiveInstances();
+    size_t index = 0;
+    for (const auto& range : scene.ChangedInstances()) {
+        if (range.count > previous.size() - index) return false;
+        for (u32 i = 0; i < range.count; ++i) {
+            const auto& before = previous[index++];
+            const auto& after = instances[range.first + i];
+            if (!(before.bounds_radius > 0.f && before.bounds_radius <= spacing &&
+                  after.bounds_radius > 0.f && after.bounds_radius <= spacing &&
+                  rhi::math::LengthSquared(after.bounds_center - before.bounds_center) <= spacing * spacing))
+                return false;
+        }
+    }
+    return index == previous.size();
 }
 
 void StandardRenderPipeline::ResetScreenSpaceGIHistory() {
@@ -5010,14 +5034,22 @@ bool StandardRenderPipeline::UpdatePerFrame(RenderScene& scene, RenderView& view
                 if (!scene_snapshot_->LastUpdateWasPartial()) gi_history_dirty_ = true;
                 else if (reuseBounce) world_bounce_reference_.SetMotionEpoch(surface_scene_epoch_);
                 else if (!gi_history_dirty_ && !scene_snapshot_->ChangedInstances().empty()) {
-                    // The probe path has no per-ray motion bounds. Its screen
-                    // traces use the previous colour and can see a moved blocker
-                    // anywhere along the path. Keep the DDGI field, but restore
-                    // its rapid convergence window and reject those traces.
-                    for (u32 vi = 0; vi < ddgi_volume_count_; ++vi)
-                        if (ddgi_volumes_[vi]) ddgi_volumes_[vi]->NotifyLightingChanged(static_cast<u32>(frameCount_));
-                    ResetScreenSpaceGIHistory();
-                    PRIMAL_LOG_STREAM(Info, "Render") << "[ProbeMotion] unbounded visibility at frame " << frameCount_;
+                    // Surface transport traces current deferred lighting. Let
+                    // SSGI reproject and clip its history, and leave DDGI's
+                    // existing convergence window intact during local motion.
+                    // Lighting edits, camera cuts and submission gaps still
+                    // invalidate history independently. SPGI uses prior colour.
+                    if (ddgi_pass_ && ddgi_pass_->UsesMeasuredVisibility() &&
+                        lumen::UseSurfaceTransport(device_->GetPlatform()) &&
+                        LocalProbeMotion(*scene_snapshot_, previousPose, ddgi_pass_->GetParams().probe_spacing)) {
+                        if (screen_probe_pass_ && screen_probe_pass_->IsInitialized())
+                            screen_probe_pass_->RequestTemporalReset();
+                    } else {
+                        for (u32 vi = 0; vi < ddgi_volume_count_; ++vi)
+                            if (ddgi_volumes_[vi]) ddgi_volumes_[vi]->NotifyLightingChanged(static_cast<u32>(frameCount_));
+                        ResetScreenSpaceGIHistory();
+                        PRIMAL_LOG_STREAM(Info, "Render") << "[ProbeMotion] unbounded visibility at frame " << frameCount_;
+                    }
                 }
             }
             // A persisted scene has no live mesh owners. Start the motion path
@@ -5849,6 +5881,15 @@ void StandardRenderPipeline::ReserveTransientMesh(id::id_type geometry, u32 slot
     if (!nanite::GPUDrivenDrawPipeline::Get().IsBatchingEnabled() ||
         (force && *force == '1') || std::getenv("PRIMAL_SHADOW_NO_CULL")) slots = 0;
     scene_snapshot_->ReserveTransientMesh(geometry, slots);
+    // Warm the same read-only BLAS as the moving geometry path. Reserved
+    // meshes have no active instance and must stay out of the scene TLAS.
+    if (slots && product_world_gi_ && RenderSceneSnapshot::TransientUpdatesEnabled() &&
+        geometry != id::invalid_id && lumen::UseSurfaceTransport(device_->GetPlatform())) {
+        const auto mesh = content::get_rhi_mesh_id(geometry);
+        const char* sah = std::getenv("PRIMAL_SC_SAH12");
+        if (mesh != id::invalid_id)
+            (void)content::get_rhi_mesh_blas(mesh, sah && std::strcmp(sah, "1") == 0);
+    }
     if (forward_renderer_)
         forward_renderer_->ReserveTransientMeshes(geometry, RenderSceneSnapshot::TransientUpdatesEnabled() ? slots : 0);
 }

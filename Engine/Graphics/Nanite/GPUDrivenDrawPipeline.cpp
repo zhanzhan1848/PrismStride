@@ -5706,7 +5706,7 @@ void GPUDrivenDrawPipeline::VisitViewClusters(const RenderSceneSnapshot& scene_s
                 math::v4{localCenter.x, localCenter.y, localCenter.z, 1.0f};
             if (!sphereVsFrustum(math::v3{worldCenter4.x, worldCenter4.y, worldCenter4.z},
                                  meshlet.radius * instScale)) continue;
-            visit(globalIdx, instIdx, inst.material_id);
+            visit(globalIdx, instIdx, inst.material_id, meshlet.triangle_count);
         }
     }
 }
@@ -5893,7 +5893,7 @@ bool GPUDrivenDrawPipeline::ExecuteReflectionPass(rhi::RHICommandBuffer* cmd_buf
             texture_sampler_ == rhi::handles::INVALID_SAMPLER) return false;
         visible.reserve(std::min(scene_snapshot.GetClusterRefCount(), reflection_max_clusters_));
         VisitViewClusters(scene_snapshot, reflected_view_projection, 0, false,
-            [&](u32 cluster, u32 instance, u32 material) {
+            [&](u32 cluster, u32 instance, u32 material, u32) {
                 visible.push_back({cpu_cluster_meshlets_[cluster], instance, material, cluster});
             });
     }
@@ -6437,7 +6437,7 @@ GPUDrivenDrawPipeline::CardCaptureReceipt GPUDrivenDrawPipeline::MeasureCardCapt
     if (!paged) result.capacity = capacity;
     CardPages pages;
     const u32 first = (frame % kCardCaptureFrameCopies) * kCardCaptureSlots;
-    VisitViewClusters(snapshot, viewProjection, owner, ownerOnly, [&](u32 cluster, u32, u32 material) {
+    VisitViewClusters(snapshot, viewProjection, owner, ownerOnly, [&](u32 cluster, u32, u32 material, u32) {
         if (paged) AppendCardCluster(pages, result, first, kCardCaptureSlots, cluster, material);
         else if (result.requiredClusters++ == capacity) result.firstMissingCluster = cluster;
     });
@@ -6524,10 +6524,21 @@ bool GPUDrivenDrawPipeline::ExecuteCardCapturePass(rhi::RHICommandBuffer* cmd_bu
     bool visibleSurface = false;
     utl::vector<u32> visibleClusters;
     visibleClusters.reserve(std::min(card_capture_max_clusters_, scene_snapshot.GetClusterRefCount()));
+    // Vulkan CardCapture.vert uses gl_VertexIndex relative to each instance.
+    // Only the degenerate tail above the largest meshlet on a page can be
+    // dropped. Preserve the original indirect commands for audit replays.
+    const bool captureOrder = lumencompare::enabled && lumencompare::Selected("Card.Order", true);
+    const bool trimPages = owner_only && !writer && !geometry && !captureOrder &&
+                           cpu_cluster_meshlets_valid_ && device_->GetPlatform() == rhi::RHIPlatform::Vulkan;
+    u32 pageTriangles[kCardCaptureSlots]{};
     u32 lastMaterial = 0;
     VisitViewClusters(scene_snapshot, proj * view, owning_instance_id, owner_only,
-                      [&](u32 globalIdx, u32, u32 material) {
+                      [&](u32 globalIdx, u32, u32 material, u32 triangles) {
         if (!AppendCardCluster(pages, receipt, first, available_slots, globalIdx, material)) return;
+        if (trimPages) {
+            auto& largest = pageTriangles[pages.count - 1];
+            largest = std::max(largest, triangles);
+        }
         if (surface && !visibleSurface && (visibleClusters.empty() || material != lastMaterial)) {
             visibleSurface = bool(GetWorldSurfaceSource(material));
             lastMaterial = material;
@@ -6597,10 +6608,18 @@ bool GPUDrivenDrawPipeline::ExecuteCardCapturePass(rhi::RHICommandBuffer* cmd_bu
 
         auto* args = static_cast<u32*>(device_->MapBuffer(card_capture_indirect_buffer_[slot], 0, sizeof(u32) * 4));
         if (!args) return false;
-        args[0] = kMeshletMaxTriangles * 3;
+        const u32 largest = pageTriangles[page];
+        const u32 vertices = (largest && largest <= kMeshletMaxTriangles ? largest : kMeshletMaxTriangles) * 3;
+        args[0] = vertices;
         args[1] = totalVisible;  // instanceCount = visible clusters
         args[2] = args[3] = 0;
         device_->UnmapBuffer(card_capture_indirect_buffer_[slot]);
+        if (const auto* stats = std::getenv("PRIMAL_NANITE_RASTER_STATS"); stats && *stats == '1')
+            PRIMAL_LOG_STREAM(Info, "Render") << "[CardCapture.Page] frame=" << frame_index
+                << " owner=" << owning_instance_id << " slot=" << first_slot + page
+                << " clusters=" << totalVisible << " vertices=" << vertices
+                << " slots=" << u64(totalVisible) * vertices
+                << " legacy_slots=" << u64(totalVisible) * kMeshletMaxTriangles * 3;
 
         void* cbMem = device_->MapBuffer(card_capture_params_buffer_[slot], 0,
                                          sizeof(CardCaptureParamsCB));
@@ -6639,7 +6658,7 @@ bool GPUDrivenDrawPipeline::ExecuteCardCapturePass(rhi::RHICommandBuffer* cmd_bu
         offset += totalVisible;
     }
 
-    if (lumencompare::enabled && lumencompare::Selected("Card.Order", true)) {
+    if (captureOrder) {
         cmd_buffer->MemoryBarrier(rhi::PipelineStage::Host, rhi::PipelineStage::Transfer,
                                   rhi::AccessFlag::HostWrite, rhi::AccessFlag::TransferRead);
         const auto face = "s" + std::to_string(first_slot) + "-b";

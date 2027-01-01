@@ -63,7 +63,14 @@ vec2 depthGradient(ivec2 pixel) {
     ivec2 last = textureSize(gbuffer_depth, 0) - 1;
     float dR = texelFetch(gbuffer_depth, min(pixel + ivec2(1, 0), last), 0).r;
     float dD = texelFetch(gbuffer_depth, min(pixel + ivec2(0, 1), last), 0).r;
+#ifdef PRIMAL_SURFACE_TRANSPORT
+    vec2 forward = vec2(dR - dC, dD - dC);
+    vec2 backward = dC - vec2(texelFetch(gbuffer_depth, max(pixel - ivec2(1, 0), ivec2(0)), 0).r,
+                              texelFetch(gbuffer_depth, max(pixel - ivec2(0, 1), ivec2(0)), 0).r);
+    return mix(forward, backward, lessThan(abs(backward), abs(forward)));
+#else
     return vec2(dR - dC, dD - dC);
+#endif
 }
 
 // 16x8 output pixels with a four-pixel halo, all at full precision.
@@ -91,8 +98,14 @@ void main() {
     for (int i = int(gl_LocalInvocationIndex); i < tileArea; i += groupSize.x * groupSize.y) {
         ivec2 pos = origin + ivec2(i % pitch, i / pitch);
         if (any(lessThan(pos, ivec2(0))) || any(greaterThanEqual(pos, outDims))) continue;
+#ifdef PRIMAL_SURFACE_TRANSPORT
+        // Trace samples full-res pixel 2*i. Do not bilerp across unrelated
+        // receivers before depth rejection. Keep a valid fallback for odd sizes.
+        radiance[i] = texelFetch(ssgi_input, min(pos / 2, inputDims - 1), 0);
+#else
         vec2 uv = (vec2(pos) + 0.5) * invRes;
         radiance[i] = sampleBilinear(ssgi_input, uv, inputDims);
+#endif
         vec2 gradient = depthGradient(pos);
         surface[i] = vec4(gradient, length(gradient), texelFetch(gbuffer_depth, pos, 0).r);
     }
@@ -121,13 +134,36 @@ void main() {
     float filtered_hit_dist  = 0.0;
     float total_weight       = 0.0;
 
-    for (int dy = first.y; dy <= last.y; dy++) {
-        for (int dx = first.x; dx <= last.x; dx++) {
+#ifdef PRIMAL_SURFACE_TRANSPORT
+    first += (pixel_pos + first) & 1;
+    last = min(last, 2 * (inputDims - 1) - pixel_pos);
+    const int stride = 2;
+#else
+    const int stride = 1;
+#endif
+    for (int dy = first.y; dy <= last.y; dy += stride) {
+        for (int dx = first.x; dx <= last.x; dx += stride) {
             int index = center + dy * pitch + dx;
             vec4 sample_ssgi = radiance[index];
             float sample_depth = surface[index].w;
             vec2 sample_grad = surface[index].xy;
 
+#ifdef PRIMAL_SURFACE_TRANSPORT
+            // Compare the two receiver planes in NDC. Products of ordinary
+            // depth gradients can be far below 1e-8, even for identical planes.
+            vec2 offset = vec2(dx, dy);
+            float delta = sample_depth - center_depth;
+            float error = max(abs(delta - dot(center_grad, offset)), abs(delta - dot(sample_grad, offset)));
+            float slope = max(gLenC, surface[index].z);
+            float w_depth = exp(-error * params.sigma_depth / (0.0005 + 2.0 * slope));
+            vec2 slopeDiff = center_grad - sample_grad;
+            float w_normal = 1.0 / (1.0 + params.sigma_normal * dot(slopeDiff, slopeDiff) /
+                                    (1e-10 + slope * slope));
+            // Hit distance includes misses. Use relative disagreement so
+            // distant diffuse neighbours do not collapse to one noisy ray.
+            float w_dist = exp(-params.sigma_hit_dist * abs(center_hit_dist - sample_ssgi.a)
+                               / max(1.0, center_hit_dist + sample_ssgi.a));
+#else
             // Depth weight
             float depth_diff = abs(center_depth - sample_depth);
             float w_depth = exp(-depth_diff * params.sigma_depth);
@@ -148,6 +184,7 @@ void main() {
             // Hit distance weight
             float dist_diff = abs(center_hit_dist - sample_ssgi.a);
             float w_dist = exp(-dist_diff * params.sigma_hit_dist);
+#endif
 
             // Adaptive spatial weight (close = small kernel, far = large kernel)
             float spatial_dist2 = float(dx * dx + dy * dy);

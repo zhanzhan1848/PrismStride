@@ -486,18 +486,20 @@ bool SCDDGIIntegrationModule::BuildCardProbeAssignment(lumen::LumenDDGIPass* ddg
     // A moving suffix may contain winners. Reusing the final winners would
     // lose earlier replacements (including equal-weight ties). Checkpoint the
     // exact slot order *before* that suffix instead. Only shrink the boundary
-    // while the layout lives, and discard every checkpoint if it moves.
+    // while the layout lives. On shrink, a checkpoint with no winners
+    // from the removed suffix is still exact: the final insertion into
+    // the top slots would necessarily have survived in one of them.
     u32 stableEnd = 0;
     if (track && remapProjections) {
         const u32 first = static_cast<u32>(std::find(dirtyMask.begin(), dirtyMask.end(), u8{1}) - dirtyMask.begin());
         stableEnd = std::min(first, cardCount) / blockSize * blockSize;
         if (reuse && prefix_end_) stableEnd = std::min(stableEnd, prefix_end_);
     }
-    if (!reuse || stableEnd != prefix_end_) {
+    if (!reuse || !stableEnd || !prefix_end_) {
         prefix_end_ = stableEnd;
         prefix_rankings_.clear();
         if (stableEnd) prefix_rankings_.resize(total_probes_);
-    }
+    } else prefix_end_ = stableEnd;
 
     struct Batch {
         std::vector<SCProbeCardContrib> entries;
@@ -593,6 +595,10 @@ bool SCDDGIIntegrationModule::BuildCardProbeAssignment(lumen::LumenDDGIPass* ddg
         };
         if (sameSlots && additions.OutsideSphere(probePos, maxDist) && retainVisibility()) return;
         auto* prefix = !rankReuse && stableEnd ? &prefix_rankings_[probeIdx] : nullptr;
+        // Validate lazily, including probes skipped over multiple shrinks.
+        if (prefix && prefix->count != invalidCard &&
+            std::any_of(prefix->slots, prefix->slots + prefix->count, [stableEnd](u32 c) { return c >= stableEnd; }))
+            prefix->count = invalidCard;
         const bool replay = prefix && prefix->count != invalidCard;
         const u32 skip = replay ? stableEnd - prefix->count : 0u;
         const u32 iterations = rankReuse ? priorCount + static_cast<u32>(changedCards.size()) : cardCount - skip;

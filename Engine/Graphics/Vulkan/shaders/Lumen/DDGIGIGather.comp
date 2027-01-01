@@ -1323,7 +1323,7 @@ void ddgi_gi_gather() {
                         // pull from a rejected neighbour or from the sky atlas.
                         float weak = smoothstep(0.0, 0.025, y) * (1.0 - smoothstep(0.08, 0.15, y));
                         float diffuse = weak * (1.0 - smoothstep(0.02, 0.25, sky));
-                        irr = mix(irr, max(sh[0] * 0.28209479, vec3(0.0)), 0.90 * diffuse);
+                        irr = mix(irr, max(sh[0] * 0.28209479, vec3(0.0)), 0.60 * diffuse);
                     }
 #endif
                     result += irr * w;
@@ -1475,9 +1475,30 @@ void ddgi_gi_gather() {
                         float outlier = smoothstep(0.40, 0.55, skyFraction)
                             * max(smoothstep(0.45, 1.60, energy), skyDominance);
                         float closed = 1.0 - smoothstep(0.05, 0.25, pixOpen);
-                        strength *= 1.0 + closed * (1.70 * outlier - bounceSupport);
+                        strength *= 1.0 + closed * (1.40 * outlier - bounceSupport);
                     }
                     diffOut *= inversesqrt(1.0 + strength * strength);
+
+                    // Display-side diffuse reconstruction only. Limit the
+                    // common tint of broad, weakly coloured probe lobes before
+                    // applying the receiver albedo. Keep saturated bounce.
+                    float ambientY = dot(diffOut, transportLuma);
+                    float spread = max(max(diffOut.r, diffOut.g), diffOut.b)
+                                 - min(min(diffOut.r, diffOut.g), diffOut.b);
+                    float tint = 1.0 - smoothstep(0.85, 1.60, spread / max(ambientY, 1e-5));
+                    // Correct only the warm opponent axis. Remove its luminance
+                    // component so green/magenta contrast survives the adaptation.
+                    vec3 axis = vec3(-1.0, 0.0, 1.0);
+                    axis -= vec3(dot(axis, transportLuma));
+                    float warm = max(0.0, diffOut.r - diffOut.b);
+                    diffOut += axis * (0.42 * tint * warm);
+
+                    // Roll off bright sky-dominated lobes on upward receivers
+                    // where screen-space lighting also samples the opening.
+                    float up = planeValid ? max(planeNormal.y, 0.0) : 0.0;
+                    float skyShare = skyEnergyEstimate / max(directionalEnergy, 1e-6);
+                    float overlap = smoothstep(0.14, 0.35, ambientY) * up * up * smoothstep(0.10, 0.50, skyShare);
+                    diffOut /= 1.0 + 0.23 * overlap;
                 }
 #endif
                 imageStore(output_tex, ivec2(tid), vec4(diffOut, measuredVisibility && !(totalW > 0.0) ? 0.0 : 1.0));

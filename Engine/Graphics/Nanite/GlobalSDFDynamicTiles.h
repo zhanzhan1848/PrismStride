@@ -169,28 +169,37 @@ struct DynamicTiles {
     bool Build(const MotionGrid& grid, const MotionBounds& input, std::span<const Word> movedMask,
                MotionStats& stats) {
         if (!grid.axis || grid.axis > 32 || !(grid.voxel > 0) || input.entries.empty() ||
-            input.entries.size() > maxBounds) return false;
+            input.entries.size() > maxBounds) return Fail();
         const Word cells = grid.axis * grid.axis * grid.axis;
         const Word count = Word(input.entries.size());
         const Word blocks = (count + 63u) / 64u;
         // Bound even the case where every cell needs a bitset.
-        if (blocks * cells > maxWords / 2) return false;
-        const bool reset = grid_ != grid || intervals_.size() != count;
+        if (blocks * cells > maxWords / 2) return Fail();
+        // An appended owner can use the zero tail of the last membership
+        // word. Shrinking would leave stale ranks, and changing the stride
+        // would require resizing every populated tile's bitset.
+        const Word priorCount = Word(intervals_.size());
+        const bool reset = grid_ != grid || count < priorCount || (priorCount + 63u) / 64u != blocks;
         if (reset) {
             tiles_.clear();
             tiles_.resize(cells);
             intervals_.assign(count, {});
             grid_ = grid;
-        }
-        bool same = !reset && !table.empty() &&
+        } else if (count != priorCount) intervals_.resize(count);
+        bool same = !reset && count == priorCount && !table.empty() &&
             std::equal(mask_.begin(), mask_.end(), movedMask.begin(), movedMask.end());
+        Word cursor = 0;
         for (const auto& owner : input.owners) {
+            if (owner.first != cursor || owner.count > count - cursor) return Fail();
+            cursor += owner.count;
             const bool shared = owner.previous == owner.current;
             for (Word i = owner.first; i < owner.first + owner.count; ++i) {
                 const auto& item = input.entries[i];
+                if (!item.version) return Fail();
                 auto& span = intervals_[i];
-                const bool newOwner = !reset && (bounds_[2*i] != owner.index || span.changed != owner.changed);
-                if (!reset && (newOwner || bounds_[2*i+1] != item.id)) same = false;
+                const bool retained = !reset && i < priorCount;
+                const bool newOwner = retained && (bounds_[2*i] != owner.index || span.changed != owner.changed);
+                if (retained && (newOwner || bounds_[2*i+1] != item.id)) same = false;
                 if (span.version == item.version && !newOwner) continue;
                 MotionBox now, old;
                 if (!item.current.Project(owner.current, grid, now) || now.Empty()) return Fail();
@@ -225,6 +234,7 @@ struct DynamicTiles {
                 span = {old, now, item.version, owner.changed};
             }
         }
+        if (cursor != count) return Fail();
         if (same) {
             stats.reused = tileCount;
             return true;

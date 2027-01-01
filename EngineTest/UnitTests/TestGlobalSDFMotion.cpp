@@ -77,6 +77,49 @@ bool CheckTable(const MotionGrid& grid, const MotionBounds& source, std::span<co
     return expected == cache.table;
 }
 
+int CheckAppendedRanks() {
+    MotionBounds source;
+    DynamicTiles cache;
+    const MotionGrid grid{{-4,-4,-4}, .25f, 10};
+    const MotionTransform pose{{{1,0,0}, {0,1,0}, {0,0,1}, {0,0,0}}};
+    std::vector<MotionBounds::Owner> owners{{1,0,63,pose,pose}};
+    std::vector<Word> mask;
+    const auto verify = [&](Word count, Word projections) {
+        MotionStats stats;
+        source.Update(owners, count, [](Word owner, Word j, MotionSphere& sphere) {
+            sphere = {{float(j % 3),0,0},.1f};
+            return owner * 100 + j;
+        }, stats);
+        return cache.Build(grid, source, mask, stats) && stats.projections == projections &&
+               CheckTable(grid, source, mask, cache);
+    };
+    CHECK(verify(63, 63));
+    owners.push_back({33,63,1,pose,pose});
+    mask = {2,2};
+    CHECK(verify(64, 1)); // bit 63 in an existing word
+    CHECK(verify(64, 0));
+    owners.push_back({34,64,1,pose,pose});
+    mask.back() = 6;
+    CHECK(verify(65, 65)); // first bit of a second word requires fresh bitsets
+    owners.back().index = 35;
+    owners[1].changed = false;
+    owners.push_back({36,65,1,pose,pose});
+    mask.back() = 26;
+    CHECK(verify(66, 3)); // retained ordinal and changed flags must still be checked
+    owners.pop_back();
+    mask.back() = 10;
+    CHECK(verify(65, 65)); // shrink within the same word
+    owners.push_back({36,65,1,pose,pose});
+    mask.back() = 26;
+    CHECK(verify(66, 1));
+    MotionStats stats;
+    source.owners.back().count = 2;
+    CHECK(!cache.Build(grid, source, mask, stats)); // reject invalid rank ranges before access
+    CHECK(cache.table.empty());
+    CHECK(verify(66, 66));
+    return 0;
+}
+
 int CheckDynamicTiles() {
     MotionBounds source;
     std::array<DynamicTiles, 3> cascades;
@@ -167,6 +210,7 @@ int CheckDynamicTiles() {
 } // namespace
 
 int main() {
+    CHECK(CheckAppendedRanks() == 0);
     CHECK(CheckDynamicTiles() == 0);
     // The ball occupies appended ordinal 133. Its old footprint must still
     // be repaired as Multi before the post-dispatch transition below.

@@ -108,6 +108,15 @@ void Test() {
     verify(2);
     Require(current.words != beforeMotion && current.words[2] == 1, "stale skinned emitter");
     Require(slots[0].Upload(current) == 112, "expected header and emitter bytes");
+    scene.Add(2, 0);
+    verify(2);
+    Require(current.misses == 1 && current.reused_bytes == 48 && current.words[2] == 1,
+            "appending should only rebuild the new mesh");
+    Require(slots[0].Upload(current) == 200, "rebased payload needs a full upload");
+    scene.instances.pop_back();
+    verify(2);
+    Require(current.misses == 0 && slots[0].Upload(current) == 160, "shrinking with emitter");
+    Require(slots[0].Upload(current) == 112, "rebased slot not resident");
     scene.skin.positions[7] = 4;
     verify(2);
     Require(current.words[2] == 0 && current.words[11] == 0, "emitter area limit");
@@ -127,8 +136,8 @@ void Test() {
     Require(slots[0].Upload(current) == 96, "slot reallocation");
 
     scene.Add(2, 99); // An instance with no surface source still shifts the UV payload.
-    verify(0);
-    slots[2].Upload(current);
+    verify(2);
+    Require(current.misses == 0 && slots[2].Upload(current) == 112, "skipped append");
     scene.instances[2].material_id = 0;
     verify(2);
     slots[2].Upload(current);
@@ -159,6 +168,18 @@ void Test() {
     scene.instances.clear();
     verify(0);
     Require(current.words.size() == 4 && slots[2].Upload(current) == 16, "empty scene");
+    scene.Add(0, 0);
+    verify(0);
+    scene.Add(1, 0);
+    scene.Add(2, 0);
+    verify(1);
+    Require(current.rebuilt_bytes == 48, "grow past the previous payload");
+    scene.instances.resize(1);
+    verify(1);
+    scene.Add(1, 0);
+    std::swap(scene.instances[0], scene.instances[1]);
+    verify(0); // Rebase must not bypass immutable mesh checks.
+    slots[2].Upload(current);
 }
 }
 

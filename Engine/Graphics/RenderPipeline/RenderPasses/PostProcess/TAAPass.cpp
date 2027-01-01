@@ -6,6 +6,7 @@
 #include "Graphics/Utils/ComputeViewAccess.h"
 #include "Graphics/Utils/ShaderRegistry.h"
 #include "Graphics/Lumen/LumenShaderBytecode.h"
+#include "Graphics/Lumen/SurfaceTransport.h"
 #include "Graphics/Dawn/ShaderLoader.h"
 #include "Graphics/RenderGraph/LumenCompareCapture.h"
 #include <fstream>
@@ -111,7 +112,7 @@ static std::vector<u8> LoadShaderBytes(RHIPlatform platform, bool* outIsBinary) 
     *outIsBinary = (platform == RHIPlatform::Vulkan || platform == RHIPlatform::D3D12);
 
     if (platform == RHIPlatform::Vulkan || platform == RHIPlatform::D3D12) {
-        return lumen::LoadLumenComputeBytecode(platform, "TAA");
+        return lumen::LoadLumenComputeBytecode(platform, lumen::UseSurfaceTransport(platform) ? "TAA_transport" : "TAA");
     }
 
     // Metal / Dawn: source text

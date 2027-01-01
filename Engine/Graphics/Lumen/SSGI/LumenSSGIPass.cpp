@@ -306,6 +306,7 @@ void LumenSSGIPass::Shutdown() {
 // ============================================================================
 
 void LumenSSGIPass::CreateDescriptorSetLayouts() {
+    surface_transport_ = UseSurfaceTransport(device_->GetPlatform());
     // --- Descriptor layouts: platform-branched ---
     // Metal: overlapping texture/buffer namespaces.
     // Vulkan/Dawn: flat sequential bindings matching WGSL @binding(N).
@@ -390,13 +391,13 @@ void LumenSSGIPass::CreateDescriptorSetLayouts() {
 
     // --- Half-res Denoise ---
     if (isVk) {
-        // WGSL SSGIHalfResDenoise: 0=input, 1=output(storage), 2=params
         DescriptorSetLayoutBinding b[] = {
             {0, DescriptorType::SampledImage,  1, ShaderStage::Compute, nullptr},
             {1, DescriptorType::StorageImage,  1, ShaderStage::Compute, nullptr},
             {2, DescriptorType::UniformBuffer, 1, ShaderStage::Compute, nullptr},
+            {3, DescriptorType::SampledDepthImage, 1, ShaderStage::Compute, nullptr},
         };
-        halfres_denoise_set_layout_ = device_->CreateDescriptorSetLayout({3, b});
+        halfres_denoise_set_layout_ = device_->CreateDescriptorSetLayout({surface_transport_ ? 4u : 3u, b});
     } else {
         DescriptorSetLayoutBinding denoiseBindings[] = {
             {0, DescriptorType::SampledImage,  1, ShaderStage::Compute, nullptr},
@@ -417,11 +418,12 @@ void LumenSSGIPass::CreatePipelines() {
     };
 
     // Compile shaders
-    auto traceShader = CompileShader(UseSurfaceTransport(device_->GetPlatform())
-        ? "SSGITrace_transport" : "SSGITrace", "ssgi_trace");
-    auto temporalShader = CompileShader("SSGITemporal", "ssgi_temporal");
-    auto filterShader = CompileShader("SSGIFilter", "ssgi_filter");
-    auto halfresDenoiseShader = CompileShader("SSGIHalfResDenoise", "ssgi_halfres_denoise");
+    const bool transport = surface_transport_;
+    auto traceShader = CompileShader(transport ? "SSGITrace_transport" : "SSGITrace", "ssgi_trace");
+    auto temporalShader = CompileShader(transport ? "SSGITemporal_transport" : "SSGITemporal", "ssgi_temporal");
+    auto filterShader = CompileShader(transport ? "SSGIFilter_transport" : "SSGIFilter", "ssgi_filter");
+    auto halfresDenoiseShader = CompileShader(transport ? "SSGIHalfResDenoise_transport" : "SSGIHalfResDenoise",
+                                               "ssgi_halfres_denoise");
 
     if (traceShader == handles::INVALID_SHADER ||
         temporalShader == handles::INVALID_SHADER ||
@@ -883,8 +885,9 @@ LumenSSGIOutput LumenSSGIPass::AddPass(
                         {0, DescriptorType::SampledImage,  trace_texture_},
                         {1, DescriptorType::StorageImage,  trace_denoised_texture_},
                         {2, DescriptorType::UniformBuffer, halfres_denoise_cb_[frameIdx]},
+                        {3, DescriptorType::SampledDepthImage, depthTex},
                     };
-                    UpdateDescriptorSet(device_, halfres_denoise_ds_[frameIdx], d, 3);
+                    UpdateDescriptorSet(device_, halfres_denoise_ds_[frameIdx], d, surface_transport_ ? 4 : 3);
                 } else {
                     DescriptorData denoiseParamsDesc[] = {
                         {0, DescriptorType::SampledImage,  trace_texture_},

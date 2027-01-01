@@ -17,6 +17,10 @@ def build_surface_transport(out, compiler='glslangValidator'):
          [transport, 'PRIMAL_WORLD_SHADOW_ATLAS', 'PRIMAL_WORLD_SHADOW_MAP']),
         ('DDGIGIGather', 'ddgi_gi_gather', 'transport', [transport]),
         ('SSGITrace', 'ssgi_trace', 'transport', [transport]),
+        ('SSGIFilter', 'ssgi_filter', 'transport', [transport]),
+        ('SSGIHalfResDenoise', 'ssgi_halfres_denoise', 'transport', [transport]),
+        ('SSGITemporal', 'ssgi_temporal', 'transport', [transport]),
+        ('TAA', 'taa_main', 'transport', [transport]),
     )
     for name, entry, suffix, defines in variants:
         subprocess.run([compiler, '--quiet', '-V', '--source-entrypoint', 'main', '-e', entry,

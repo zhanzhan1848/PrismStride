@@ -17,6 +17,9 @@
 layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
 
 layout(set = 0, binding = 0) uniform texture2D trace_input;
+#ifdef PRIMAL_SURFACE_TRANSPORT
+layout(set = 0, binding = 3) uniform texture2D receiver_depth;
+#endif
 layout(set = 0, binding = 1, rgba16f) writeonly uniform image2D trace_output;
 
 layout(set = 0, binding = 2, std140) uniform HalfResDenoiseParams {
@@ -35,6 +38,12 @@ void main() {
     if (gid.x >= params.width || gid.y >= params.height) return;
 
     float invTwoSigmaSq = 1.0 / (2.0 * params.sigma * params.sigma);
+#ifdef PRIMAL_SURFACE_TRANSPORT
+    // Match the actual full-resolution receiver traced at 2*i. Reject
+    // foreground/background mixing before the full-res reconstruction.
+    float z = texelFetch(receiver_depth, ivec2(gid) * 2, 0).r;
+    float depthScale = 1.0 / max(1e-5, 0.035 * (1.0 - z));
+#endif
 
     vec3 filteredIrr  = vec3(0.0);
     float filteredDist = 0.0;
@@ -52,6 +61,10 @@ void main() {
 
             float spatial2 = float(dx * dx + dy * dy);
             float w = exp(-spatial2 * invTwoSigmaSq);
+#ifdef PRIMAL_SURFACE_TRANSPORT
+            float dz = (texelFetch(receiver_depth, pos * 2, 0).r - z) * depthScale;
+            w /= 1.0 + dz * dz;
+#endif
 
             filteredIrr   += s.rgb * w;
             filteredDist  += s.a   * w;

@@ -108,7 +108,10 @@ def play_environment(project, gi, follow=False, *, surface_transport=True):
                 PRIMAL_GI_SKY_INTENSITY="2", PRIMAL_VK_WORLD_SKY_SAMPLES="0",
                 DDGI_RAY_SAMPLE="7" if measured else "8", DDGI_LOWER_ENV_SCALE="0.1",
                 PRIMAL_DDGI_SURFACE_TRANSPORT=str(int(measured)),
-                **({"DDGI_MEASURED_GEOMETRY": "1"} if measured else {}),
+                # Half-resolution gather and a settled EMA for local animation.
+                # True light changes still trigger the rapid convergence window.
+                **({"DDGI_MEASURED_GEOMETRY": "1", "PRIMAL_DDGI_GATHER_BASE_DIV": "1",
+                    "PRIMAL_DDGI_TEMPORAL_ALPHA": "0.045"} if measured else {}),
                 PRIMAL_NANITE_SKINNED_63="1", PRIMAL_NANITE_BATCH_OPAQUE="1",
                 PRIMAL_NANITE_EARLY_MIXED="1", PRIMAL_SC_REMAP_PROJECTIONS="1",
                 PRIMAL_NANITE_MIXED_STATIC="1", PRIMAL_NANITE_ORDERED_63="1",

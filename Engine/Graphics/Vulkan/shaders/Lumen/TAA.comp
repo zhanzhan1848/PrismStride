@@ -192,12 +192,21 @@ void taa_main() {
     }
 
     // The clamped halo only repeats edge samples, leaving the min/max unchanged.
+#ifdef PRIMAL_SURFACE_TRANSPORT
+    // Co and Cg have signed RGB coefficients. Transforming the two RGB
+    // extrema can invert the chroma bounds and reject valid history.
+    vec3 neighborMin = rgbToYCoCg(currColor);
+#else
     vec3 neighborMin = currColor;
-    vec3 neighborMax = currColor;
+#endif
+    vec3 neighborMax = neighborMin;
     for (int dy = -1; dy <= 1; dy++) {
         for (int dx = -1; dx <= 1; dx++) {
             if (dx == 0 && dy == 0) continue;
             vec3 ncolor = tileColor[local.y + dy][local.x + dx];
+#ifdef PRIMAL_SURFACE_TRANSPORT
+            ncolor = rgbToYCoCg(ncolor);
+#endif
             neighborMin = min(neighborMin, ncolor);
             neighborMax = max(neighborMax, ncolor);
         }
@@ -215,8 +224,13 @@ void taa_main() {
     // high-frequency geometry (grilles, foliage) otherwise flickers when
     // sub-pixel jitter moves coverage between frames and the history gets
     // hard-clipped to the exact neighborhood min/max.
+#ifdef PRIMAL_SURFACE_TRANSPORT
+    vec3 aabbMinYC   = neighborMin;
+    vec3 aabbMaxYC   = neighborMax;
+#else
     vec3 aabbMinYC   = rgbToYCoCg(neighborMin);
     vec3 aabbMaxYC   = rgbToYCoCg(neighborMax);
+#endif
     vec3 aabbCenter  = 0.5 * (aabbMinYC + aabbMaxYC);
     vec3 aabbExtents = 0.5 * (aabbMaxYC - aabbMinYC) * 1.25;
     aabbMinYC = aabbCenter - aabbExtents;
@@ -231,6 +245,10 @@ void taa_main() {
         alpha = 1.0;
     }
     vec3 result = mix(historyClipped, currColor, alpha);
+#ifdef PRIMAL_SURFACE_TRANSPORT
+    // The YCoCg box encloses colours outside the positive RGB octant.
+    result = max(result, vec3(0.0));
+#endif
 
     imageStore(outputTex, pixel, vec4(result, 1.0));
 }

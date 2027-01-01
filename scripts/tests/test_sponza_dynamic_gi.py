@@ -67,6 +67,8 @@ class SponzaPreset(unittest.TestCase):
             self.assertNotIn("DDGI_MEASURED_GEOMETRY", b)
             self.assertEqual(a.pop("DDGI_RAY_SAMPLE"), "7")
             self.assertEqual(a.pop("DDGI_MEASURED_GEOMETRY"), "1")
+            self.assertEqual(a.pop("PRIMAL_DDGI_GATHER_BASE_DIV"), "1")
+            self.assertEqual(a.pop("PRIMAL_DDGI_TEMPORAL_ALPHA"), "0.045")
             self.assertEqual(a.pop("PRIMAL_DDGI_SURFACE_TRANSPORT"), "1")
             self.assertEqual(a.pop("PRIMAL_WORLD_BOUNCE_SAMPLES"), "0")
             self.assertEqual(b.pop("PRIMAL_WORLD_BOUNCE_SAMPLES"), "256")

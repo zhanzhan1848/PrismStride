@@ -117,6 +117,7 @@ private:
     rhi::PipelineHandle    temporal_pipeline_{ rhi::handles::INVALID_PIPELINE };
     rhi::PipelineHandle    filter_pipeline_{ rhi::handles::INVALID_PIPELINE };
     rhi::PipelineHandle    halfres_denoise_pipeline_{ rhi::handles::INVALID_PIPELINE };
+    bool surface_transport_{};
 
     // Pipeline layouts
     rhi::PipelineLayoutHandle trace_layout_{ rhi::handles::INVALID_PIPELINE_LAYOUT };

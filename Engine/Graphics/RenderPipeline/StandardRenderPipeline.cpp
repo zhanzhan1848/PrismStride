@@ -2798,6 +2798,9 @@ bool StandardRenderPipeline::ResolveOffscreenSubmission(u32 slot, CommandBufferH
                                                          bool submitted, bool completed) {
     if (shadow_module_) shadow_module_->CompleteAfterWait(slot, submitted && completed);
     if (completed) {
+        if (submitted && !track_resource_submissions_ && !borrowed_light_slots_ && !editor_mode_ &&
+            surface_cache_pass_ && device_->GetPlatform() == RHIPlatform::Vulkan)
+            surface_cache_pass_->CompleteGeometryRead(slot);
         if (recorded_nanite_draw_) {
             const auto producer = nanite_prefix_ != handles::INVALID_COMMAND_BUFFER ? nanite_prefix_ : handle;
             nanite::GPUDrivenDrawPipeline::Get().CompleteStage3Slot(slot, rhi::GetCommandBuffer(producer));
@@ -4829,6 +4832,14 @@ bool StandardRenderPipeline::BeginMainCommand(FrameCommand& command, CommandGpuT
 
 bool StandardRenderPipeline::UpdatePerFrame(RenderScene& scene, RenderView& view, bool lightingGraph, u32 slot,
                                             FrameCommand* command) {
+    if (surface_cache_pass_) {
+        // Consume the previous synchronous wait once, even if this view
+        // cannot reuse it. Never transfer a host-owned recording.
+        const bool synchronous = command && !command->cmd && !track_resource_submissions_ &&
+            !borrowed_light_slots_ && !uncertain_submission_ && !editor_mode_ &&
+            device_->GetPlatform() == RHIPlatform::Vulkan;
+        surface_cache_pass_->BeginGeometryView(slot, synchronous);
+    }
     // === Phase 3: ECS Camera → RenderView 同步 ===
     // 在读 view.GetViewMatrix() 之前先让 ECS Camera 组件覆盖 RenderView 的矩阵。
     // 如果场景里没有 Camera entity，SyncCamerasFromECS no-op，view 保留上游 caller

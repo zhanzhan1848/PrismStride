@@ -1449,6 +1449,7 @@ void SurfaceCachePass::Shutdown() {
         *resource = handles::INVALID_RESOURCE;
     }
     triangle_support_word_count_=0u;
+    completed_geometry_slot_ = ~u32(0);
     for(auto& slot:geometry_buffers_) {
         for(auto& b:slot.buffers) { if(b!=handles::INVALID_RESOURCE) device_->DestroyBuffer(b); b=handles::INVALID_RESOURCE; }
         if(slot.upper_buffer!=handles::INVALID_RESOURCE)device_->DestroyBuffer(slot.upper_buffer);
@@ -1459,7 +1460,7 @@ void SurfaceCachePass::Shutdown() {
         std::vector<ray_geometry::Node>().swap(slot.sparse_top);
         std::vector<ray_geometry::Instance>().swap(slot.sparse_instances);
         std::vector<u64>().swap(slot.pose_digests);
-        slot.sparse_serial=0;
+        slot.sparse_serial=0; slot.transferred=false;
     }
     hybrid_certified_=false;hybrid_field_.clear();for(auto& b:hybrid_bindings_)b={};
     geometry_scene_={}; geometry_equal_box_.reset(); geometry_compact_={}; geometry_upper_nodes_.clear();geometry_upper_stats_={};
@@ -1925,15 +1926,53 @@ environment_hybrid::Binding SurfaceCachePass::GetHybridBinding(u32 frame) const 
     for(u32 i=0;i<4;++i)b.ready=b.ready && b.handles[i]==s.buffers[i] && b.allocated[i]==s.capacity[i];return b;
 }
 
+void SurfaceCachePass::CompleteGeometryRead(u32 frame)
+{
+    completed_geometry_slot_ = ~u32(0);
+    if (frame >= 3 || hybrid_certified_ || geometry_scene_.PoseRanges().empty()) return;
+    const auto& src = geometry_buffers_[frame];
+    if (src.ready && src.epoch == geometry_epoch_ && src.sparse_serial &&
+        src.sparse_serial == device_->FrameSlotCompletions().Serial(frame))
+        completed_geometry_slot_ = frame;
+}
+
+void SurfaceCachePass::BeginGeometryView(u32 frame, bool synchronous)
+{
+    const u32 previous = completed_geometry_slot_;
+    completed_geometry_slot_ = ~u32(0);
+    if (!synchronous || previous >= 3 || frame >= 3 || frame == previous || hybrid_certified_) return;
+    const auto& completion = device_->FrameSlotCompletions();
+    auto& src = geometry_buffers_[previous];
+    auto& dst = geometry_buffers_[frame];
+    if (!completion.CanReuse(frame, 0) || !src.ready || !src.sparse_serial ||
+        src.sparse_serial != completion.Serial(previous) || src.epoch != geometry_epoch_ ||
+        src.packed_mesh_epoch != packed_mesh_epoch_ || dst.ready) return;
+    // Sidecar certificates belong to their original physical slots.
+    for (const auto* slot : {&src, &dst})
+        if (slot->compact_epoch != ~u64(0) || slot->upper_buffer != handles::INVALID_RESOURCE ||
+            slot->equal_box_buffer != handles::INVALID_RESOURCE) return;
+    for (auto handle : dst.buffers)
+        if (handle != handles::INVALID_RESOURCE) return;
+    // Transfer exclusive ownership and the corresponding sparse mirrors.
+    // The previous slot's serial cannot certify a read in this slot.
+    std::swap(dst, src);
+    dst.sparse_serial = 0;
+    dst.transferred = true;
+    hybrid_bindings_[previous] = {};
+}
+
 bool SurfaceCachePass::UploadGeometryScene(u32 frame)
 {
     auto& slot=geometry_buffers_[frame];
+    const bool transferred = slot.transferred;
+    slot.transferred = false;
+    if (transferred && !device_->FrameSlotCompletions().CanReuse(frame, 0)) return false;
     if(slot.epoch==geometry_epoch_) {
         // If the ordinary path uploaded before completion was witnessed, H may
         // establish its own proof only by re-uploading after a real slot fence.
         const bool retryHybrid=slot.ready && hybrid_certified_ && hybrid_owner_id_ && !hybrid_bindings_[frame].ready && device_->FrameSlotCompletions().CanReuse(frame,0);
         if (!retryHybrid) {
-            if (slot.sparse_serial && device_->FrameSlotCompletions().CanReuse(frame, slot.sparse_serial))
+            if (transferred || (slot.sparse_serial && device_->FrameSlotCompletions().CanReuse(frame, slot.sparse_serial)))
                 slot.sparse_serial = device_->FrameSlotCompletions().Serial(frame);
             return slot.ready;
         }
@@ -1967,7 +2006,7 @@ bool SurfaceCachePass::UploadGeometryScene(u32 frame)
     // The three fenced slots may have skipped different layout changes. Only
     // the direct predecessor of this layout can share its static prefix.
     const bool expandable = sparseEnabled && device_->GetPlatform() == RHIPlatform::Vulkan && !poses.empty();
-    const bool predecessor = expandable && slot.ready && slot.sparse_serial &&
+    const bool predecessor = expandable && slot.ready && (slot.sparse_serial || transferred) &&
         slot.packed_mesh_epoch == previous_packed_mesh_epoch_;
     // A spawn changes the sorted TLAS and the live instance count. Compare
     // every record against this completed slot, retaining its backing buffers
@@ -2076,7 +2115,7 @@ bool SurfaceCachePass::UploadGeometryScene(u32 frame)
             slot.sparse_instances = geometry_scene_.instances;
         }
         slot.sparse_serial = completion.Serial(frame);
-    } else if (slot.sparse_serial) {
+    } else if (slot.sparse_serial || transferred) {
         // A partial failure or hybrid upload cannot certify the previous copy.
         std::vector<ray_geometry::Node>().swap(slot.sparse_top);
         std::vector<ray_geometry::Instance>().swap(slot.sparse_instances);

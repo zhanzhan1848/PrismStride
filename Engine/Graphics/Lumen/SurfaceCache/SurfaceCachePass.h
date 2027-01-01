@@ -146,6 +146,10 @@ public:
     }
     void OnFrameSlotCompleted(u64 completedTicket, u64 frame);
     void InvalidateAtlasCompletionProof() { optional_atlases_.InvalidateCompletionProof(); }
+    // A successful synchronous command wait covers the geometry read by
+    // that view. The next view consumes this proof before recording.
+    void CompleteGeometryRead(u32 frame);
+    void BeginGeometryView(u32 frame, bool synchronous);
     void OnConfirmedDeviceIdle() { optional_atlases_.OnConfirmedDeviceIdle(); }
     u32 GetAtlasLedgerLiveCount() const { return optional_atlases_.LiveCount(); }
 
@@ -450,6 +454,7 @@ private:
         std::vector<ray_geometry::Instance> sparse_instances;
         std::vector<u64> pose_digests;
         u64 sparse_serial = 0;
+        bool transferred = false;
         rhi::ResourceHandle equal_box_buffer{rhi::handles::INVALID_RESOURCE};
         u64 equal_box_size=0,equal_box_epoch=~u64(0),equal_box_digest=0,equal_box_flags_hash=0,equal_box_payload_hash=0,equal_box_serial=0;
         u64 equal_box_sources[4]{},equal_box_source_sizes[4]{};u32 equal_box_slot=~u32(0);bool equal_box_ready=false;
@@ -463,6 +468,7 @@ private:
         u32 upper_slot{~u32(0)}; bool upper_ready=false;
         rhi::ResourceHandle upper_source_buffers[4]{}; u64 upper_source_sizes[4]{};
     } geometry_buffers_[3];
+    u32 completed_geometry_slot_ = ~u32(0);
     bool UploadGeometryScene(u32 frame);
     rhi::ResourceHandle triangle_support_buffer_{rhi::handles::INVALID_RESOURCE};
     u32 triangle_support_word_count_{0};

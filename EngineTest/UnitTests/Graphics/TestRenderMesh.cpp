@@ -154,8 +154,11 @@ public:
     RenderPassHandle CreateRenderPass(const RenderPassDesc& /*desc*/) override { return handles::INVALID_RENDER_PASS; }
     void DestroyRenderPass(RenderPassHandle /*handle*/) override {}
 
+    RHIPlatform platform = RHIPlatform::Unknown;
+    GPUMemoryUsage vertexMemory = GPUMemoryUsage::Immutable;
     Engine::Test::MockBufferStorage buffers;
     ResourceHandle CreateBuffer(const BufferDesc& desc) override {
+        if (desc.type == BufferType::Vertex) vertexMemory = desc.memoryUsage;
         return buffers.Create(desc.size);
     }
     bool UpdateBufferData(ResourceHandle handle, const void* data, u64 size, u64 offset) override {
@@ -188,7 +191,7 @@ public:
     // stale-test port: pure virtuals added to RHIDeviceBase after the Dawn era
     ResourceHandle CreateTextureView(const TextureViewDesc&) override { return handles::INVALID_RESOURCE; }
     void SetBufferDirtySize(ResourceHandle, u64) override {}
-    RHIPlatform GetPlatform() const override { return RHIPlatform::Unknown; }
+    RHIPlatform GetPlatform() const override { return platform; }
 
     // Helper for test (overrides RHIDeviceBase)
     CommandBufferHandle CreateCommandBuffer(CommandQueueType type = CommandQueueType::Graphics) override { return reinterpret_cast<CommandBufferHandle>(new MockCommandBuffer(*this)); }
@@ -223,6 +226,27 @@ TestResult TestRenderMeshCreation() {
     device.UnmapBuffer(mesh.GetVertexBuffer());
     
     mesh.Destroy(&device);
+    return TestResult::Passed;
+}
+
+TestResult TestRenderMeshVertexMemory() {
+    for (const auto api : {RHIPlatform::Metal, RHIPlatform::Vulkan, RHIPlatform::Unknown}) {
+        MockDevice device;
+        device.platform = api;
+        RenderMesh mesh;
+        const float vertices[3][3]{{0,0,0}, {1,0,0}, {0,1,0}};
+        TEST_ASSERT(mesh.Create(&device, 1200, vertices, 3, sizeof(vertices[0])), "Create fresh mesh");
+        bool mapped = api == RHIPlatform::Metal;
+#if defined(__APPLE__) && defined(__aarch64__)
+        mapped = mapped || api == RHIPlatform::Vulkan;
+#endif
+        TEST_ASSERT(device.vertexMemory == (mapped ? GPUMemoryUsage::Dynamic : GPUMemoryUsage::Static),
+                    "Fresh vertex buffer must use the platform upload path");
+        const void* data = device.MapBuffer(mesh.GetVertexBuffer(), 0, sizeof(vertices));
+        TEST_ASSERT(data && !std::memcmp(data, vertices, sizeof(vertices)), "Vertex bytes preserved");
+        device.UnmapBuffer(mesh.GetVertexBuffer());
+        mesh.Destroy(&device);
+    }
     return TestResult::Passed;
 }
 
@@ -341,6 +365,7 @@ int main() {
     auto suite = std::make_shared<TestSuite>("RenderMesh Tests");
     
     TEST_CASE((*suite), "RenderMesh Creation", TestRenderMeshCreation);
+    TEST_CASE((*suite), "RenderMesh Vertex Memory", TestRenderMeshVertexMemory);
     TEST_CASE((*suite), "RenderMesh Draw", TestRenderMeshDraw);
     TEST_CASE((*suite), "RenderMesh Indexed Draw", TestRenderMeshIndexedDraw);
     TEST_CASE((*suite), "RenderMesh Registry", TestRenderMeshRegistry);

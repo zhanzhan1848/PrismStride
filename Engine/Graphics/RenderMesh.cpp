@@ -417,9 +417,14 @@ void RenderMesh::Draw(rhi::RHICommandBuffer* cmdBuffer, u32 instanceCount, u32 s
 }
 
 rhi::ResourceHandle RenderMesh::CreateBuffer(rhi::RHIDeviceBase* device, const void* data, u64 size, rhi::BufferType type) {
-    // On Metal, asset registration can run between frames. Shared buffers keep
-    // these uploads independent of the per-frame staging ring.
-    const auto memory = device->GetPlatform() == rhi::RHIPlatform::Metal
+    // Fresh mesh vertices can be initialized between frames, before the
+    // per-frame staging ring exists. On Apple silicon the Vulkan static
+    // upload would submit and drain the graphics queue for each new mesh.
+    bool mapped = device->GetPlatform() == rhi::RHIPlatform::Metal;
+#if defined(__APPLE__) && defined(__aarch64__)
+    mapped = mapped || device->GetPlatform() == rhi::RHIPlatform::Vulkan;
+#endif
+    const auto memory = mapped
         ? rhi::GPUMemoryUsage::Dynamic : rhi::GPUMemoryUsage::Static;
     rhi::BufferDesc desc{
         .size = size,

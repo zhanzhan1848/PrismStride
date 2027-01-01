@@ -17,6 +17,7 @@
 #include <iterator>
 #include <limits>
 #include <sstream>
+#include <unordered_map>
 #include <vector>
 #include "Engine/Common/CoreLogStream.h"
 
@@ -235,17 +236,18 @@ bool SCDDGIIntegrationModule::EnsureResources(lumen::LumenDDGIPass* ddgi, lumen:
     const bool exactCards = exactOption && std::strcmp(exactOption, "1") == 0;
     const u32 stride = exactCards ? 1u : kCardBlockSize;
     std::vector<u8> dirtyMask;
+    std::vector<u32> relocated;
     ProjectionBounds changes;
     const float maxDist = ProjectionDistance(ddgi->GetParams().probe_spacing);
+    const auto sameProjection = [](const auto& a, const auto& b) {
+        return (a.resolution != 0) == (b.resolution != 0) && a.axis_direction == b.axis_direction &&
+               a.center.x == b.center.x && a.center.y == b.center.y && a.center.z == b.center.z &&
+               a.extent.x == b.extent.x && a.extent.y == b.extent.y && a.extent.z == b.extent.z;
+    };
     if (!assignment_cards_.empty() &&
         assignment_origin_.x == origin.x && assignment_origin_.y == origin.y && assignment_origin_.z == origin.z) {
         // Re-registering a moving entity can reupload the very same projection.
         // Block weights depend on the ordered rectangles, not their atlas offsets.
-        const auto sameProjection = [](const auto& a, const auto& b) {
-            return (a.resolution != 0) == (b.resolution != 0) && a.axis_direction == b.axis_direction &&
-                   a.center.x == b.center.x && a.center.y == b.center.y && a.center.z == b.center.z &&
-                   a.extent.x == b.extent.x && a.extent.y == b.extent.y && a.extent.z == b.extent.z;
-        };
         if (assignment_epoch_ == generator.GetAllocationEpoch() && assignment_cards_.size() == cards.size())
             return true;
         // Old blockers can refer to a removed tail block. Keep it dirty even
@@ -263,6 +265,32 @@ bool SCDDGIIntegrationModule::EnsureResources(lumen::LumenDDGIPass* ddgi, lumen:
         if (dirtyMask.empty()) {
             assignment_epoch_ = generator.GetAllocationEpoch();
             return true;
+        }
+    }
+
+    // Moving one box through the volume-sorted lookup can renumber hundreds
+    // of unchanged rectangles. Keep the real draw/atlas order. An owner and
+    // face only locate a possible match: require exact projection equality
+    // and a one-to-one pairing. A mesh can own several cards per face.
+    const auto* remap = std::getenv("PRIMAL_SC_REMAP_PROJECTIONS");
+    const bool remapProjections = fixedSlots && exactCards && remap && std::strcmp(remap, "1") == 0;
+    if (remapProjections &&
+        !dirtyMask.empty() && std::count(dirtyMask.begin(), dirtyMask.end(), u8{1}) > 6) {
+        auto key = [](const auto& card) {
+            return (u64(card.mesh_instance_id) << 32) | card.axis_direction;
+        };
+        std::unordered_multimap<u64, u32> byFace;
+        byFace.reserve(assignment_cards_.size());
+        for (u32 i = 0; i < assignment_cards_.size(); ++i)
+            if (dirtyMask[i]) byFace.emplace(key(assignment_cards_[i]), i);
+        for (u32 i = 0; i < cards.size(); ++i) {
+            if (!dirtyMask[i]) continue;
+            auto [it, end] = byFace.equal_range(key(cards[i]));
+            while (it != end && !sameProjection(assignment_cards_[it->second], cards[i])) ++it;
+            if (it == end) continue;
+            if (relocated.empty()) relocated.resize(assignment_cards_.size(), ~0u);
+            relocated[it->second] = i;
+            byFace.erase(it);
         }
     }
 
@@ -356,7 +384,7 @@ bool SCDDGIIntegrationModule::EnsureResources(lumen::LumenDDGIPass* ddgi, lumen:
         }
     }
 
-    if (!BuildCardProbeAssignment(ddgi, sc, dirtyMask, exactCards, changes)) return false;
+    if (!BuildCardProbeAssignment(ddgi, sc, dirtyMask, exactCards, changes, remapProjections, relocated)) return false;
     assignment_cards_ = cards;
     assignment_origin_ = {origin.x, origin.y, origin.z};
     assignment_epoch_ = generator.GetAllocationEpoch();
@@ -373,7 +401,8 @@ bool SCDDGIIntegrationModule::EnsureResources(lumen::LumenDDGIPass* ddgi, lumen:
 
 bool SCDDGIIntegrationModule::BuildCardProbeAssignment(lumen::LumenDDGIPass* ddgi, lumen::SurfaceCachePass* sc,
                                                        const std::vector<u8>& dirtyMask, bool exactCards,
-                                                       const ProjectionBounds& changes) {
+                                                       const ProjectionBounds& changes, bool remapProjections,
+                                                       const std::vector<u32>& relocated) {
     const auto& cards = sc->GetCardGenerator().GetCards();
     const u32 cardCount = sc->GetCardGenerator().GetCardCount();
 
@@ -425,9 +454,49 @@ bool SCDDGIIntegrationModule::BuildCardProbeAssignment(lumen::LumenDDGIPass* ddg
         return card >= cardCount || dirtyMask[exactCards ? card : card / blockSize] != 0;
     };
     std::vector<u32> changedCards;
+    constexpr u32 invalidCard = ~0u;
+    u32 unchangedPrefix = cardCount;
+    u32 moved = 0;
+    ProjectionBounds additions;
     if (reuse) {
-        for (u32 c = 0; c < cardCount; ++c)
-            if (changed(c)) changedCards.push_back(c);
+        std::vector<u8> matched;
+        if (!relocated.empty()) {
+            matched.resize(cardCount);
+            for (u32 n : relocated) {
+                if (n == invalidCard) continue;
+                matched[n] = 1;
+                ++moved;
+            }
+        }
+        for (u32 c = 0; c < cardCount; ++c) {
+            if (!changed(c)) continue;
+            unchangedPrefix = std::min(unchangedPrefix, c);
+            if (!matched.empty() && matched[c]) continue;
+            changedCards.push_back(c);
+            if (exactCards) additions.Include(cards[c], maxDist);
+        }
+    }
+    // Indexed by the previous frame. Never silently reinterpret a removed
+    // blocker as a clear ray or as a different rectangle at its former index.
+    const auto currentCard = [&](u32 before) {
+        if (!changed(before)) return before;
+        return before < relocated.size() ? relocated[before] : invalidCard;
+    };
+
+    // A moving suffix may contain winners. Reusing the final winners would
+    // lose earlier replacements (including equal-weight ties). Checkpoint the
+    // exact slot order *before* that suffix instead. Only shrink the boundary
+    // while the layout lives, and discard every checkpoint if it moves.
+    u32 stableEnd = 0;
+    if (track && remapProjections) {
+        const u32 first = static_cast<u32>(std::find(dirtyMask.begin(), dirtyMask.end(), u8{1}) - dirtyMask.begin());
+        stableEnd = std::min(first, cardCount) / blockSize * blockSize;
+        if (reuse && prefix_end_) stableEnd = std::min(stableEnd, prefix_end_);
+    }
+    if (!reuse || stableEnd != prefix_end_) {
+        prefix_end_ = stableEnd;
+        prefix_rankings_.clear();
+        if (stableEnd) prefix_rankings_.resize(total_probes_);
     }
 
     struct Batch {
@@ -498,19 +567,51 @@ bool SCDDGIIntegrationModule::BuildCardProbeAssignment(lumen::LumenDDGIPass* ddg
         // Going from block to sparse changes must not admit a changed or
         // removed slot into the retained prefix. Every unchanged card after
         // it was previously rejected and the acceptance threshold only rises.
-        const u32 unchangedPrefix = changedCards.empty() ? cardCount : changedCards.front();
         const bool rankReuse = reuse && trace &&
             (trace->rankedCount == 0 ||
              *std::max_element(trace->ranked, trace->ranked + trace->rankedCount) < unchangedPrefix);
         const u32 priorCount = rankReuse ? trace->rankedCount : 0u;
         bool sameSlots = exactCards && rankReuse && trace->boundsValid;
-        const u32 iterations = rankReuse ? priorCount + static_cast<u32>(changedCards.size()) : cardCount;
+        // If all winning slots precede the first change, no later rectangle
+        // could have entered the old list: the last such insertion would have
+        // survived. Moving rejected rectangles within that suffix cannot change
+        // a tie or the monotonically increasing admission threshold.
+        const auto retainVisibility = [&] {
+            for (u32 i = 0; i < trace->count; ++i) {
+                u32 blocker = trace->rays[i].blocker;
+                if (blocker != invalidCard && currentCard(blocker) == invalidCard) return false;
+            }
+            if (moved) {
+                for (u32 i = 0; i < trace->count; ++i) {
+                    auto& blocker = trace->rays[i].blocker;
+                    if (blocker != invalidCard) blocker = currentCard(blocker);
+                }
+            }
+            retainRow();
+            ++batch.proven;
+            return true;
+        };
+        if (sameSlots && additions.OutsideSphere(probePos, maxDist) && retainVisibility()) return;
+        auto* prefix = !rankReuse && stableEnd ? &prefix_rankings_[probeIdx] : nullptr;
+        const bool replay = prefix && prefix->count != invalidCard;
+        const u32 skip = replay ? stableEnd - prefix->count : 0u;
+        const u32 iterations = rankReuse ? priorCount + static_cast<u32>(changedCards.size()) : cardCount - skip;
         for (u32 ordinal = 0; ordinal < iterations; ++ordinal) {
-            const u32 c = rankReuse ? (ordinal < priorCount ? trace->ranked[ordinal] :
-                                      changedCards[ordinal - priorCount]) : ordinal;
-            if (!rankReuse && c % blockSize == 0 && blocks[c / blockSize].Outside(low, high)) {
-                ordinal += blockSize - 1;
-                continue;
+            u32 c = ordinal;
+            if (rankReuse) {
+                c = ordinal < priorCount ? trace->ranked[ordinal] : changedCards[ordinal - priorCount];
+            } else if (replay && ordinal < prefix->count) {
+                c = prefix->slots[ordinal];
+            } else {
+                c += skip;
+                if (prefix && !replay && c == stableEnd) {
+                    prefix->count = static_cast<u32>(candidates.size());
+                    for (u32 i = 0; i < prefix->count; ++i) prefix->slots[i] = candidates[i].card;
+                }
+                if (c % blockSize == 0 && blocks[c / blockSize].Outside(low, high)) {
+                    ordinal += blockSize - 1;
+                    continue;
+                }
             }
             const auto& card = cards[c];
             if (card.resolution == 0) continue;
@@ -650,20 +751,8 @@ bool SCDDGIIntegrationModule::BuildCardProbeAssignment(lumen::LumenDDGIPass* ddg
         // gain a blocker outside its bounds and an unchanged blocker suffices
         // even if a nearer one appears. Otherwise rerun ordinary selection.
         constexpr u32 clear = ~0u;
-        if (sameSlots && candidates.size() == priorCount && changes.Outside(trace->clearLow, trace->clearHigh)) {
-            for (u32 i = 0; i < trace->count; ++i) {
-                const u32 blocker = trace->rays[i].blocker;
-                if (blocker != clear && changed(blocker)) {
-                    sameSlots = false;
-                    break;
-                }
-            }
-            if (sameSlots) {
-                retainRow();
-                ++batch.proven;
-                return;
-            }
-        }
+        if (sameSlots && candidates.size() == priorCount &&
+            additions.Outside(trace->clearLow, trace->clearHigh) && retainVisibility()) return;
         // An unchanged prefix ends at its last retained insertion. All
         // subsequent unchanged rejected cards still fail the increasing
         // minimum weight. Preserve slot order for equal-weight sort ties.
@@ -696,7 +785,7 @@ bool SCDDGIIntegrationModule::BuildCardProbeAssignment(lumen::LumenDDGIPass* ddg
                                  std::min(probePos.z, candidate.target_z)};
             const math::v3 end{std::max(probePos.x, candidate.target_x), std::max(probePos.y, candidate.target_y),
                                std::max(probePos.z, candidate.target_z)};
-            if (changedOnly && exactCards && changes.Outside(start, end)) return clear;
+            if (changedOnly && exactCards && additions.Outside(start, end)) return clear;
             const u32 count = changedOnly ? static_cast<u32>(changedCards.size()) : cardCount;
             for (u32 i = 0; i < count; ++i) {
                 const u32 blockerIndex = changedOnly ? changedCards[i] : i;
@@ -754,15 +843,18 @@ bool SCDDGIIntegrationModule::BuildCardProbeAssignment(lumen::LumenDDGIPass* ddg
         auto isOccluded = [&](const Candidate& candidate) {
             const auto target = candidate.contribution.card_index;
             const u32 index = trace ? trace->count++ : 0;
-            if (index < previous && trace->rays[index].target == target &&
-                !changed(candidate.card)) {
+            if (index < previous &&
+                currentCard(trace->rays[index].target / SC_CARD_BLOCK_COUNT) == candidate.card &&
+                trace->rays[index].target % SC_CARD_BLOCK_COUNT == target % SC_CARD_BLOCK_COUNT) {
+                trace->rays[index].target = target;
                 auto& blocker = trace->rays[index].blocker;
                 if (blocker == clear) {
                     ++batch.retested;
                     blocker = firstBlocker(candidate, true);
                     return blocker != clear;
                 }
-                if (!changed(blocker)) {
+                if (const u32 now = currentCard(blocker); now != invalidCard) {
+                    blocker = now;
                     ++batch.reused;
                     return true;
                 }
@@ -934,6 +1026,8 @@ bool SCDDGIIntegrationModule::BuildCardProbeAssignment(lumen::LumenDDGIPass* ddg
                   << ", attenuation=0.15) reused=" << reused << " retested=" << retested
                   << " full=" << full << " retained_probes=" << retained
                   << " proven_rows=" << proven << " exact_cards=" << exactCards << " retest_cards=" << changedCards.size()
+                  << " moved_cards=" << moved
+                  << " prefix_cards=" << stableEnd
                   << " stride=" << (fixedSlots ? SC_MAX_CONTRIBS_PER_PROBE : 0)
                   << " written=" << (fixedSlots ? written : contributionCount) << std::endl;
     }

@@ -90,7 +90,8 @@ private:
     struct ProjectionBounds;
     bool BuildCardProbeAssignment(lumen::LumenDDGIPass* ddgi, lumen::SurfaceCachePass* sc,
                                   const std::vector<u8>& dirtyMask, bool exactCards,
-                                  const ProjectionBounds& changes);
+                                  const ProjectionBounds& changes, bool remapProjections,
+                                  const std::vector<u32>& relocated);
 
     rhi::RHIDeviceBase* device_ = nullptr;
 
@@ -151,6 +152,14 @@ private:
         u32 entryCount{}, visible{};
     };
     std::vector<ProbeVisibility> visibility_;
+    // Unsorted top slots at the end of a stable, block-aligned prefix.
+    // Replay just those slots, then apply the current suffix in card order.
+    struct PrefixRanking {
+        u32 slots[SC_MAX_CONTRIBS_PER_PROBE * 3];
+        u32 count = ~0u;
+    };
+    std::vector<PrefixRanking> prefix_rankings_;
+    u32 prefix_end_ = 0;
 
     // Phase 3（GI 能量所有权修复）: confidence 零 stand-in——PRIMAL_SC_
     // INJECT_SETTLED=0 或 DDGI confidence 无效时绑定（settled=0 = 旧式注入）。

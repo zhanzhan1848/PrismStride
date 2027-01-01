@@ -12060,12 +12060,18 @@ void StandardRenderPipeline::Render(RenderScene& scene, RenderView& view,
 
     auto& gpuDraw = nanite::GPUDrivenDrawPipeline::Get();
     const char* early = std::getenv("PRIMAL_NANITE_EARLY_SUBMIT");
+    // A mixed single-batch view binds all material pages up front. Leave
+    // masked coverage in the original draw and only change the queue boundary.
+    const char* mixedOpt = std::getenv("PRIMAL_NANITE_EARLY_MIXED");
+    const bool mixedPrefix = mixedOpt && std::strcmp(mixedOpt, "1") == 0 &&
+        !main.cmd && culling_pipeline_ && scene_snapshot_ && AllowOrderedSegments() &&
+        culling_pipeline_->PreferMixedStatic(*scene_snapshot_);
     const bool canSplit = (!early || std::strcmp(early, "1") == 0) && !editor_mode_ && UsesWorldSurfaceMaterials() &&
         device_->GetPlatform() == RHIPlatform::Vulkan && batch_main_view_ && !meshlet_page_draw_ &&
-        gpuDraw.HasOpaqueWorldCoverage();
+        (gpuDraw.HasOpaqueWorldCoverage() || mixedPrefix);
     const char* p0 = std::getenv("PRIMAL_NANITE_SUBMIT_P0");
     const bool reuseNanite = canSplit && (!p0 || std::strcmp(p0, "1") == 0) &&
-        !main.cmd && culling_pipeline_ && culling_pipeline_->HasStaticOccluders() &&
+        !main.cmd && culling_pipeline_ && (culling_pipeline_->HasStaticOccluders() || mixedPrefix) &&
         AllowOrderedSegments() && nanite::GlobalSDF::Get().IsInitialized();
     PointCellBuild pointBuild;
     const auto prepare = [&] {
@@ -12135,13 +12141,16 @@ void StandardRenderPipeline::Render(RenderScene& scene, RenderView& view,
     }
     RecordWorldLightingInputs(main.cmd);
     renderGraph_->SetTrackedRecordingSlot(cbIdx);
-    // Only split the known opaque Player graph. Borrowed commands, editor
-    // batches, streaming pages and masked materials keep their recording path.
+    // Small mixed scenes may not amortize the static HZB. In either case
+    // submit only after the complete scene draw, before global SDF work.
     const auto& passes = renderGraph_->GetPasses();
-    const bool split = canSplit && passes.size() > 4 &&
-        passes[0]->GetName() == "NaniteStaticDepth" && passes[1]->GetName() == "NaniteStaticHZB" &&
-        passes[2]->GetName() == "NaniteCulling" && passes[3]->GetName() == "NaniteSceneRender" &&
-        passes[4]->GetName() == "GlobalSDF_Voxelization";
+    const bool hasDepthPrefix = canSplit && passes.size() > 4 &&
+        passes[0]->GetName() == "NaniteStaticDepth" && passes[1]->GetName() == "NaniteStaticHZB";
+    const u32 prefixPasses = hasDepthPrefix ? 4u : 2u;
+    const bool split = canSplit && (hasDepthPrefix || mixedPrefix) && passes.size() > prefixPasses &&
+        passes[prefixPasses-2]->GetName() == "NaniteCulling" &&
+        passes[prefixPasses-1]->GetName() == "NaniteSceneRender" &&
+        passes[prefixPasses]->GetName() == "GlobalSDF_Voxelization";
     if (const auto* stats = std::getenv("PRIMAL_P0_STATS"); stats && *stats == '1' && frameCount_ < 8) {
         std::string prefix;
         for (size_t i = 0; i < std::min<size_t>(passes.size(), 7); ++i)
@@ -12176,7 +12185,7 @@ void StandardRenderPipeline::Render(RenderScene& scene, RenderView& view,
             AccessFlag::MemoryRead | AccessFlag::MemoryWrite);
         return continuation.cmd;
     };
-    const bool executed = split ? renderGraph_->ExecuteChecked(main.cmd, 4, submitNanite)
+    const bool executed = split ? renderGraph_->ExecuteChecked(main.cmd, prefixPasses, submitNanite)
                                 : renderGraph_->ExecuteChecked(main.cmd);
     auto& finalCommand = split ? continuation : main;
     auto* cmd = finalCommand.cmd;

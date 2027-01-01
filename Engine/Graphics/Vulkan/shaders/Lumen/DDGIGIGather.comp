@@ -950,6 +950,10 @@ void ddgi_gi_gather() {
                 float supportedScore = 0.0;
                 float borrowed = 0.0;
                 float skySupport = 0.0;
+                vec3 suspectIrr = vec3(0.0);
+                float suspectW = 0.0;
+                float bounce = 0.0;
+                const vec3 lumaRGB = vec3(0.2126, 0.7152, 0.0722);
 #endif
                 vec3 reflResult = vec3(0.0);
                 vec3 bestIrr = vec3(0.0);
@@ -1053,6 +1057,10 @@ void ddgi_gi_gather() {
                     //   主导探针（sER≈1）在封闭像素处仍压到 0.15。
                     //   V2 关闭（PRIMAL_GI_OPENSKY_V2=0）：sER=1 → atten=
                     //   classify = 旧整探针衰减（逐位回滚）。
+#ifdef DDGI_SDF_BORROWED_SUPPORT
+                    float suspectSky = 0.0;
+                    float geomFraction = 0.0;
+#endif
                     float atten = 1.0;
                     if (classifyEnable) {
                         float pOpen = flatProbeOpenSky[(volOff + pIdx) * 2u];
@@ -1066,7 +1074,14 @@ void ddgi_gi_gather() {
                             atten = mix(1.0, classify, skyEnergy);
                             // Use the original neighbourhood before visibility rejection.
                             // Even a few escaped rays can carry substantial sky energy.
-                            if (sdfVisibility) skySupport += tw[p] * skyEnergy;
+                            if (sdfVisibility) {
+                                skySupport += tw[p] * skyEnergy;
+                                geomFraction = 1.0 - skyEnergy;
+                                // Only question an isolated sky-dominated measurement
+                                // inside a neighbourhood that is otherwise enclosed.
+                                suspectSky = skyEnergy * smoothstep(0.60, 0.90, skyEnergy)
+                                    * (1.0 - smoothstep(0.14, 0.26, pixOpen));
+                            }
                         }
 #else
                         atten = openSkyV2
@@ -1196,8 +1211,18 @@ void ddgi_gi_gather() {
                         float connection = nwSoft * vw * insidePenalty;
                         w *= connection;
                         if (sdfVisibility) {
-                            // Borrowed cells duplicate another probe. They count towards
-                            // missing support, but cannot certify their own replacement.
+                            // A coarse SDF can trace through a thin floor to a distant
+                            // surface (or sky). A long mean alone is valid outdoors.
+                            // Apply the soft gate only to the enclosed, sky-heavy
+                            // diffuse component, in units of local probe spacing.
+                            float disagreement = smoothstep(0.5 * selSpacing, 1.25 * selSpacing,
+                                depthMV.x - distToProbe);
+                            float suspect = w * suspectSky * disagreement;
+                            suspectIrr += suspect * max(irr, vec3(0.0));
+                            suspectW += suspect;
+                            // Isotropic non-sky incident radiance for this donor.
+                            bounce += suspect * max(dot(sh[0], lumaRGB), 0.0) * geomFraction;
+                            // Borrowed cells cannot certify their own replacement.
                             if (originState > 0.75) supportedScore += w * connection;
                             if (originState > 0.25 && originState < 0.75)
                                 borrowed += tw[p] * burial * atten;
@@ -1342,7 +1367,17 @@ void ddgi_gi_gather() {
                     float trust = smoothstep(0.06, 0.30, borrowed / max(confidenceBaseW, 1e-4))
                         * smoothstep(0.20, 0.45, supportedScore * invW)
                         * smoothstep(0.04, 0.18, totalW) * enclosedBounce;
-                    result *= mix(confidence, 1.0, trust);
+                    float support = mix(confidence, 1.0, trust);
+                    result *= support;
+                    if (suspectW > 1e-5) {
+                        // Cap only excess contributions from isolated sky-dominated probes.
+                        // Keep the measured bounce and never add light to a dark lobe.
+                        const float bounceScale = 0.55; // Conservative fraction of the non-sky L0 estimate.
+                        float diffuseLimit = bounceScale * 0.282095 * bounce / suspectW;
+                        vec3 excessSky = suspectIrr * invW * support;
+                        float excess = max(dot(result, lumaRGB) - diffuseLimit, 0.0);
+                        result -= excessSky * min(1.0, excess / max(dot(excessSky, lumaRGB), 1e-5));
+                    }
                 } else {
                     result *= visibilityConfidence;
                 }

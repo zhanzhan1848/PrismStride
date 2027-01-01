@@ -1077,7 +1077,7 @@ void ddgi_gi_gather() {
                             if (sdfVisibility) {
                                 skySupport += tw[p] * skyEnergy;
                                 geomFraction = 1.0 - skyEnergy;
-                                // Only question an isolated sky-dominated measurement
+                                // Only question a sky-dominated measurement
                                 // inside a neighbourhood that is otherwise enclosed.
                                 suspectSky = skyEnergy * smoothstep(0.60, 0.90, skyEnergy)
                                     * (1.0 - smoothstep(0.14, 0.26, pixOpen));
@@ -1215,13 +1215,17 @@ void ddgi_gi_gather() {
                             // surface (or sky). A long mean alone is valid outdoors.
                             // Apply the soft gate only to the enclosed, sky-heavy
                             // diffuse component, in units of local probe spacing.
-                            float disagreement = smoothstep(0.5 * selSpacing, 1.25 * selSpacing,
-                                depthMV.x - distToProbe);
-                            float suspect = w * suspectSky * disagreement;
-                            suspectIrr += suspect * max(irr, vec3(0.0));
-                            suspectW += suspect;
-                            // Isotropic non-sky incident radiance for this donor.
-                            bounce += suspect * max(dot(sh[0], lumaRGB), 0.0) * geomFraction;
+                            // Invalid depth has zero visibility. Never feed its NaN
+                            // into the sum for the other donors, even at zero weight.
+                            if (w > 0.0 && suspectSky > 0.0) {
+                                float disagreement = smoothstep(0.5 * selSpacing, 1.25 * selSpacing,
+                                    depthMV.x - distToProbe);
+                                float suspect = w * suspectSky * disagreement;
+                                suspectIrr += suspect * max(irr, vec3(0.0));
+                                suspectW += suspect;
+                                // Isotropic non-sky incident radiance for this donor.
+                                bounce += suspect * max(dot(sh[0], lumaRGB), 0.0) * geomFraction;
+                            }
                             // Borrowed cells cannot certify their own replacement.
                             if (originState > 0.75) supportedScore += w * connection;
                             if (originState > 0.25 && originState < 0.75)
@@ -1370,7 +1374,7 @@ void ddgi_gi_gather() {
                     float support = mix(confidence, 1.0, trust);
                     result *= support;
                     if (suspectW > 1e-5) {
-                        // Cap only excess contributions from isolated sky-dominated probes.
+                        // Cap only excess contributions from sky-dominated probes.
                         // Keep the measured bounce and never add light to a dark lobe.
                         const float bounceScale = 0.55; // Conservative fraction of the non-sky L0 estimate.
                         float diffuseLimit = bounceScale * 0.282095 * bounce / suspectW;

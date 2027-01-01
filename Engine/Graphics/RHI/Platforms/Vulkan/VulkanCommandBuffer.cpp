@@ -1261,6 +1261,16 @@ void VulkanCommandBuffer::TransitionImageLayout(VulkanTexture* tex, VkImageLayou
 // ============================================================================
 
 void VulkanCommandBuffer::BeginRenderPass(const RenderPassDesc& desc) {
+    BeginRenderPassImpl(desc, false);
+}
+
+bool VulkanCommandBuffer::BeginReusableDepthPass(const RenderPassDesc& desc) {
+    if (isSecondary_ || pendingSecondaryMode_ || !IsRecordingOutsideRenderPass()) return false;
+    BeginRenderPassImpl(desc, true);
+    return scope_ == Scope::RenderPass;
+}
+
+void VulkanCommandBuffer::BeginRenderPassImpl(const RenderPassDesc& desc, bool reuseDepth) {
     VulkanDevice& vk = static_cast<VulkanDevice&>(device_);
     VkDevice dev = vk.GetNativeDevice();
 
@@ -1408,12 +1418,6 @@ void VulkanCommandBuffer::BeginRenderPass(const RenderPassDesc& desc) {
     rpci.pAttachments = attachments.data();
     rpci.subpassCount = 1;
     rpci.pSubpasses = &subpass;
-    VkRenderPass rp;
-    if (vkCreateRenderPass(dev, &rpci, nullptr, &rp) != VK_SUCCESS) {
-        PRIMAL_LOG_STREAM(Error, "RHI") << "[VulkanCommandBuffer] BeginRenderPass vkCreateRenderPass failed" << std::endl;
-        return;
-    }
-
     // ForwardRenderer doesn't set desc.viewport/scissor on passDesc (relies on
     // SetViewport/SetScissor after BeginRenderPass — Metal derives dimensions
     // from the drawable). Fall back through: explicit desc → texture dims.
@@ -1432,6 +1436,29 @@ void VulkanCommandBuffer::BeginRenderPass(const RenderPassDesc& desc) {
     }
     fbW = std::max<u32>(1u, fbW);
     fbH = std::max<u32>(1u, fbH);
+
+    // Reuse only the canonical D32 single-subpass definition above. The
+    // texture owns both native objects. No name lookup, cross-texture cache,
+    // or reuse of the prior frame's depth values or layout transitions.
+    VulkanTexture* owner = nullptr;
+    const auto& depth = desc.depthAttachment;
+    if (reuseDepth && colorCount == 0 && hasDepth && desc.renderTargetArrayLength == 1 &&
+        desc.stencilAttachment.texture == handles::INVALID_RESOURCE && !desc.enableTimestamp &&
+        depth.format == DataFormat::D32_Float && depth.sampleCount == 1 && !depth.arrayLayer && !depth.mipLevel &&
+        depth.loadOp == LoadAction::Clear && depth.storeOp == StoreAction::Store && fbAttachments.size() == 1) {
+        auto* tex = pendingAttachments_.front().tex;
+        const auto& td = tex->GetTextureDesc();
+        if (tex->OwnsImage() && !tex->IsView() && tex->GetNativeView() == fbAttachments[0] &&
+            td.type == TextureType::Texture2D && td.format == depth.format && td.size.x == fbW &&
+            td.size.y == fbH && td.size.z == 1 && td.mipLevels == 1 && td.arraySize == 1) owner = tex;
+    }
+    VkRenderPass rp = owner ? owner->clearDepthPass_ : VK_NULL_HANDLE;
+    VkFramebuffer fb = owner ? owner->clearDepthFramebuffer_ : VK_NULL_HANDLE;
+    const bool reused = fb != VK_NULL_HANDLE;
+    if (!reused && vkCreateRenderPass(dev, &rpci, nullptr, &rp) != VK_SUCCESS) {
+        PRIMAL_LOG_STREAM(Error, "RHI") << "[VulkanCommandBuffer] BeginRenderPass vkCreateRenderPass failed" << std::endl;
+        return;
+    }
 
     VkFramebufferCreateInfo fbci{};
     fbci.sType = VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO;
@@ -1458,8 +1485,7 @@ void VulkanCommandBuffer::BeginRenderPass(const RenderPassDesc& desc) {
         }
         fbci.layers = std::min(desc.renderTargetArrayLength, maxLayers);
     }
-    VkFramebuffer fb;
-    if (vkCreateFramebuffer(dev, &fbci, nullptr, &fb) != VK_SUCCESS) {
+    if (!reused && vkCreateFramebuffer(dev, &fbci, nullptr, &fb) != VK_SUCCESS) {
         PRIMAL_LOG_STREAM(Error, "RHI") << "[VulkanCommandBuffer] vkCreateFramebuffer failed" << std::endl;
         vkDestroyRenderPass(dev, rp, nullptr);
         return;
@@ -1488,9 +1514,20 @@ void VulkanCommandBuffer::BeginRenderPass(const RenderPassDesc& desc) {
     vkCmdBeginRenderPass(cmdBuffer_, &bi, contents);
     scope_ = Scope::RenderPass;
 
-    // 暂存 rp/fb 以便 EndRenderPass 销毁
-    pendingRenderPass_ = rp;
-    pendingFramebuffer_ = fb;
+    // Publish a pair only after both allocations succeeded. EndRenderPass
+    // must retire only transient objects, never the texture's pair.
+    if (owner && !reused) {
+        owner->clearDepthPass_ = rp;
+        owner->clearDepthFramebuffer_ = fb;
+    }
+    pendingRenderPass_ = owner ? VK_NULL_HANDLE : rp;
+    pendingFramebuffer_ = owner ? VK_NULL_HANDLE : fb;
+    if (reuseDepth) {
+        const char* stats = std::getenv("PRIMAL_NANITE_RASTER_STATS");
+        if (stats && *stats == '1')
+            PRIMAL_LOG_STREAM(Info, "RHI") << "[NaniteDepthP0] texture=" << depth.texture
+                << " cacheable=" << (owner != nullptr) << " reused=" << reused;
+    }
 
     // 自动设置 viewport/scissor(pipeline 用 dynamic state)
     // Apply the same fallback as renderArea: if caller left desc.viewport at {0,0},

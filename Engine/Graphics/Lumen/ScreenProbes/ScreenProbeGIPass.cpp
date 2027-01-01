@@ -2700,10 +2700,10 @@ ScreenProbeGIOutput ScreenProbeGIPass::AddPass(
                                 ? ddgi_depth_buffer_ : dummy_buffer_},
                             {25, DescriptorType::StorageBuffer, ddgi_relocated_origins_ != handles::INVALID_RESOURCE
                                 ? ddgi_relocated_origins_ : dummy_buffer_},
-                            {26, DescriptorType::StorageBuffer, firstGeometry[0]},
+                            {26, DescriptorType::StorageBuffer, firstGeometry[0], 1, splitIsVk && firstReady ? first_cache_->GeometryBufferRange(frameIdx,0) : ~0ull},
                             {27, DescriptorType::StorageBuffer, firstGeometry[1], 1, splitIsVk && firstReady ? first_cache_->GeometryBufferRange(frameIdx,1) : ~0ull},
                             {28, DescriptorType::StorageBuffer, firstGeometry[2], 1, splitIsVk && firstReady ? first_cache_->GeometryBufferRange(frameIdx,2) : ~0ull},
-                            {29, DescriptorType::StorageBuffer, firstGeometry[3]},
+                            {29, DescriptorType::StorageBuffer, firstGeometry[3], 1, splitIsVk && firstReady ? first_cache_->GeometryBufferRange(frameIdx,3) : ~0ull},
                             {30,DescriptorType::StorageBuffer,firstReady?first_owner_buffers_[frameIdx]:dummy_buffer_},
                             {31,DescriptorType::StorageBuffer,firstReady?first_materials_:dummy_buffer_},
                         };
@@ -3030,10 +3030,10 @@ ScreenProbeGIOutput ScreenProbeGIPass::AddPass(
                     {3, DescriptorType::UniformBuffer, spatial_cb_[frameIdx]},
                     {4, DescriptorType::StorageBuffer, probe_normals_buffer_[frameIdx] != handles::INVALID_RESOURCE
                         ? probe_normals_buffer_[frameIdx] : dummy_buffer_},
-                    {5, DescriptorType::StorageBuffer, spatialGeometry[0]},
+                    {5, DescriptorType::StorageBuffer, spatialGeometry[0], 1, splitIsVk && spatialGeometryReady ? first_cache_->GeometryBufferRange(frameIdx,0) : ~0ull},
                     {6, DescriptorType::StorageBuffer, spatialGeometry[1], 1, splitIsVk && spatialGeometryReady ? first_cache_->GeometryBufferRange(frameIdx,1) : ~0ull},
                     {7, DescriptorType::StorageBuffer, spatialGeometry[2], 1, splitIsVk && spatialGeometryReady ? first_cache_->GeometryBufferRange(frameIdx,2) : ~0ull},
-                    {8, DescriptorType::StorageBuffer, spatialGeometry[3]},
+                    {8, DescriptorType::StorageBuffer, spatialGeometry[3], 1, splitIsVk && spatialGeometryReady ? first_cache_->GeometryBufferRange(frameIdx,3) : ~0ull},
                 };
                 UpdateDescriptorSet(device_, spatial_ds_[frameIdx], params, (splitIsVk || splitIsMetal) ? 9 : 4);
 

@@ -169,6 +169,11 @@ private:
     VkImageView      vkView_{VK_NULL_HANDLE};
     VmaAllocation    allocation_{nullptr};
 
+    // Optional single-view D32 clear/store pass. Its framebuffer references
+    // this texture's default view and retires with that view, never by age.
+    VkRenderPass  clearDepthPass_{VK_NULL_HANDLE};
+    VkFramebuffer clearDepthFramebuffer_{VK_NULL_HANDLE};
+
     /// P4c-F3: Staging/Readback 内存用途的持久映射指针(VMA MAPPED)。
     void*            mappedPtr_{nullptr};
     /// P4c-F3: DEVICE_LOCAL map 拒绝只 warn 一次。

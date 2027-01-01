@@ -2,6 +2,9 @@
 #include "GPUDrivenDrawPipeline.h"
 #include "ShadowSegments.h"
 #include "../RHI/Core/RHICommand.h"
+#if defined(ENABLE_VULKAN) && ENABLE_VULKAN
+#include "../RHI/Platforms/Vulkan/VulkanCommandBuffer.h"
+#endif
 #include "../Utils/ShaderRegistry.h"
 
 #include <algorithm>
@@ -105,7 +108,7 @@ bool StaticOccluderDepth::EnsureImages(Frame& frame, u32 width, u32 height) {
 
 bool StaticOccluderDepth::Prepare(RHIDeviceBase* device, u32 width, u32 height, u32 slot,
                                    const rhi::math::m4x4& view, const rhi::math::m4x4& projection,
-                                   rhi::math::v2 jitter, std::span<const u32> segments) {
+                                   rhi::math::v2 jitter, std::span<const u32> segments, bool reuseResources) {
     if (slot >= frames_.size()) return false;
     auto& frame = frames_[slot];
     frame.count = 0;
@@ -133,6 +136,7 @@ bool StaticOccluderDepth::Prepare(RHIDeviceBase* device, u32 width, u32 height, 
         if (next == handles::INVALID_RESOURCE) return false;
         if (frame.ids != handles::INVALID_RESOURCE) device_->DestroyBuffer(frame.ids);
         frame.ids = next;
+        frame.uploaded.clear();
         frame.capacity = capacity;
     }
     const Camera camera{view, projection, jitter};
@@ -140,22 +144,39 @@ bool StaticOccluderDepth::Prepare(RHIDeviceBase* device, u32 width, u32 height, 
     if (!mapped) return false;
     std::memcpy(mapped, &camera, sizeof(camera));
     device_->UnmapBuffer(frame.camera);
-    mapped = device_->MapBuffer(frame.ids);
-    if (!mapped) return false;
-    std::memcpy(mapped, segments.data(), segments.size_bytes());
-    device_->UnmapBuffer(frame.ids);
-
-    DescriptorBufferInfo infos[8]{{frame.camera, 0, sizeof(camera)}, {frame.ids, 0, segments.size_bytes()}};
-    for (u32 i = 0; i < buffers.size(); ++i) infos[i + 2] = {buffers[i], 0, ~0ULL};
-    WriteDescriptorSet writes[8]{};
-    for (u32 i = 0; i < 8; ++i) {
-        writes[i].dstSet = frame.set;
-        writes[i].dstBinding = i;
-        writes[i].descriptorCount = 1;
-        writes[i].descriptorType = i == 0 ? DescriptorType::UniformBuffer : DescriptorType::StorageBuffer;
-        writes[i].bufferInfo = &infos[i];
+    // This slot has retired. Avoid a host write only for an exact match;
+    // the old bytes must still belong to this same segment buffer.
+    const bool remember = reuseResources && segments.size() <= 65536;
+    const bool sameSegments = remember && frame.uploaded.size() == segments.size() &&
+        std::equal(segments.begin(), segments.end(), frame.uploaded.begin());
+    if (!sameSegments) {
+        mapped = device_->MapBuffer(frame.ids);
+        if (!mapped) return false;
+        std::memcpy(mapped, segments.data(), segments.size_bytes());
+        device_->UnmapBuffer(frame.ids);
+        if (remember) frame.uploaded.assign(segments.begin(), segments.end());
+        else frame.uploaded.clear();
     }
-    device_->UpdateDescriptorSets(8, writes);
+
+    // The shader reads segments[instance_index], bounded by Draw's count.
+    // Binding the allocation once allows the visible subset to vary in place.
+    // All Vulkan buffer handles include their allocation generation.
+    frame.reuseResources = reuseResources;
+    if (!reuseResources || frame.boundIds != frame.ids || frame.geometry != buffers) {
+        const u64 range = reuseResources ? frame.capacity * sizeof(u32) : segments.size_bytes();
+        DescriptorBufferInfo infos[8]{{frame.camera, 0, sizeof(camera)}, {frame.ids, 0, range}};
+        for (u32 i = 0; i < buffers.size(); ++i) infos[i + 2] = {buffers[i], 0, ~0ULL};
+        WriteDescriptorSet writes[8]{};
+        for (u32 i = 0; i < 8; ++i) {
+            writes[i].dstSet = frame.set;
+            writes[i].dstBinding = i;
+            writes[i].descriptorCount = 1;
+            writes[i].descriptorType = i == 0 ? DescriptorType::UniformBuffer : DescriptorType::StorageBuffer;
+            writes[i].bufferInfo = &infos[i];
+        }
+        device_->UpdateDescriptorSets(8, writes);
+        frame.boundIds = reuseResources ? frame.ids : handles::INVALID_RESOURCE;
+    }
     frame.count = static_cast<u32>(segments.size());
     frame.geometry = buffers;
     mip_count_ = frame.pyramid.GetMipLevels();
@@ -175,9 +196,20 @@ bool StaticOccluderDepth::Raster(RHICommandBuffer* cmd, u32 slot) {
     pass.depthAttachment.loadOp = LoadAction::Clear;
     pass.depthAttachment.storeOp = StoreAction::Store;
     pass.depthAttachment.clearValue.depth = 1.f;
-    cmd->BeginRenderPass(pass);
-    cmd->SetViewport({{0, 0}, {float(config.max_width), float(config.max_height)}, 0, 1});
-    cmd->SetScissor({{0, 0}, {config.max_width, config.max_height}});
+#if defined(ENABLE_VULKAN) && ENABLE_VULKAN
+    if (frame.reuseResources) {
+        // Prepare already restricted this path to Vulkan. BeginRenderPass
+        // supplies dynamic viewport and scissor once from this exact extent.
+        pass.viewport = {{0, 0}, {float(config.max_width), float(config.max_height)}, 0, 1};
+        pass.scissor = {{0, 0}, {config.max_width, config.max_height}};
+        if (!static_cast<VulkanCommandBuffer*>(cmd)->BeginReusableDepthPass(pass)) return false;
+    } else
+#endif
+    {
+        cmd->BeginRenderPass(pass);
+        cmd->SetViewport({{0, 0}, {float(config.max_width), float(config.max_height)}, 0, 1});
+        cmd->SetScissor({{0, 0}, {config.max_width, config.max_height}});
+    }
     cmd->BindGraphicsPipeline(pipeline_);
     cmd->BindDescriptorSets(PipelineBindPoint::Graphics, layout_, 0, 1, &frame.set, 0, nullptr);
     cmd->Draw(shadow_segments::kVertices, 0, frame.count, 0);
@@ -210,6 +242,9 @@ void StaticOccluderDepth::Shutdown() {
         if (frame.ids != handles::INVALID_RESOURCE) device_->DestroyBuffer(frame.ids);
         frame.depth = frame.camera = frame.ids = handles::INVALID_RESOURCE;
         frame.count = frame.capacity = 0;
+        frame.boundIds = handles::INVALID_RESOURCE;
+        frame.uploaded.clear();
+        frame.reuseResources = false;
         frame.raster_command = nullptr;
     }
     if (pipeline_ != handles::INVALID_PIPELINE) device_->DestroyPipeline(pipeline_);

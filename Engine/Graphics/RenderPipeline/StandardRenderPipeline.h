@@ -750,7 +750,9 @@ private:
         rhi::CommandBufferHandle owned{rhi::handles::INVALID_COMMAND_BUFFER};
         bool batchesRecorded{};
     };
-    bool BeginMainCommand(FrameCommand& command, CommandGpuTiming& timing);
+    bool BeginMainCommand(FrameCommand& command, CommandGpuTiming& timing,
+                          rhi::CommandBufferHandle* spare = nullptr);
+    void RecycleVulkanCommand(rhi::CommandBufferHandle handle, rhi::CommandBufferHandle& spare);
     bool BeginMainCommand(FrameCommand& command) { return BeginMainCommand(command, main_command_timing_); }
     void RetireNanitePrefix();
     void AbortAfterNaniteSubmit(u32 slot);
@@ -764,7 +766,7 @@ private:
     struct PointCellBuild;
     bool FinishPointCells(PointCellBuild& build);
     bool BuildRenderGraph(rhi::ResourceHandle backBuffer, u32 currentBufferIndex, bool batchesRecorded,
-                          PointCellBuild& pointBuild);
+                          PointCellBuild& pointBuild, bool reuseNanite);
     bool PrepareWorldLighting(const WorldLightBinding& binding, u32 slot);
     void RecordWorldLightingInputs(rhi::RHICommandBuffer* cmd);
     void CaptureWorldLights(const RenderScene& scene);
@@ -902,6 +904,11 @@ private:
     CommandGpuTiming skin_command_timing_;
     CommandGpuTiming main_command_timing_;
     CommandGpuTiming continuation_timing_;
+    // Reset, unsubmitted command buffers only. Render waits before recycling;
+    // borrowed, failed and uncertain recordings never enter these slots.
+    rhi::CommandBufferHandle spare_skin_{rhi::handles::INVALID_COMMAND_BUFFER};
+    rhi::CommandBufferHandle spare_nanite_{rhi::handles::INVALID_COMMAND_BUFFER};
+    rhi::CommandBufferHandle spare_lighting_{rhi::handles::INVALID_COMMAND_BUFFER};
     // The continuation's fence covers both submissions on the graphics queue.
     rhi::CommandBufferHandle nanite_prefix_{rhi::handles::INVALID_COMMAND_BUFFER};
     std::unique_ptr<rhi::RHIGPUOptimizer> gpuOptimizer_;

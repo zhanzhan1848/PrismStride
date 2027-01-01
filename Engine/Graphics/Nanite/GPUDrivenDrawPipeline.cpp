@@ -2453,7 +2453,7 @@ bool GPUDrivenDrawPipeline::TryUpdateGeometryData(const RenderSceneSnapshot& sce
             if (drainedPose && *drainedPose == instance_pose_ &&
                 global_instance_data_buffer_ != rhi::handles::INVALID_RESOURCE) {
                 u64 bytes = 0;
-                for (const auto& range : scene_snapshot.ChangedInstances()) {
+                for (const auto& range : scene_snapshot.DrawChanges()) {
                     const u64 size = range.count * sizeof(InstanceData);
                     if (!device_->UpdateBufferData(global_instance_data_buffer_, instanceData.data() + range.first,
                                                    size, range.first * sizeof(InstanceData))) return failUpload();

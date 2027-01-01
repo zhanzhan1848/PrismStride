@@ -11,9 +11,13 @@
 #include "Engine/Graphics/RHI/Platforms/Vulkan/VulkanDevice.h"
 #include "Engine/Graphics/RHI/Platforms/Vulkan/VulkanSwapChain.h"
 
+#include <chrono>
 #include <cstdlib>
 #include <cstring>
 #include <vector>
+#if defined(__APPLE__)
+#include <objc/runtime.h>
+#endif
 
 using namespace prism;
 namespace rhi = prism::graphics::rhi;
@@ -35,6 +39,39 @@ struct WindowSurface {
     u64 presented = 0;
     bool presentOutOfDate = false;
 } window;
+
+#if defined(__APPLE__)
+u32 player_queue_policy(void* nativeWindow) {
+    const auto* pacing = std::getenv("PRIMAL_PRESENT_PACING");
+    // 0 = legacy lazy allocation; 1 = preallocate with the normal image
+    // count; 2 = low-latency two-image experiment (can increase jitter).
+    const bool twoImages = pacing && std::strcmp(pacing, "2") == 0;
+    if (pacing && !twoImages && std::strcmp(pacing, "1") != 0) return 0;
+    // The editor passes an embedded NSView through this same API. Leave its
+    // swap chain alone. The standalone Player can also use an NSPanel subclass.
+    const auto nsWindow = objc_lookUpClass("NSWindow");
+    for (auto cls = object_getClass(reinterpret_cast<::id>(nativeWindow)); cls; cls = class_getSuperclass(cls))
+        if (cls == nsWindow) return twoImages ? 2u : 1u;
+    return 0;
+}
+#endif
+
+bool prepare_image(ImageSubmission& image) {
+    auto* device = window.device;
+    const auto handle = device->CreateCommandBuffer(rhi::CommandQueueType::Graphics);
+    if (handle == rhi::handles::INVALID_COMMAND_BUFFER) return false;
+    const auto done = device->CreateSync();
+    auto* command = device->GetCommandBuffer(handle);
+    auto* sync = device->GetSync(done);
+    if (!command || !command->Initialize() || !sync || !sync->GetSemaphore()) {
+        if (done != rhi::handles::INVALID_SYNC) device->DestroySync(done);
+        device->DestroyCommandBuffer(handle);
+        return false;
+    }
+    image.command = handle;
+    image.renderDone = done;
+    return true;
+}
 
 const char* present_mode_name(VkPresentModeKHR mode) {
     switch (mode) {
@@ -80,12 +117,16 @@ EDITOR_INTERFACE u32 PlayerVulkanSurfaceOpen(void* nativeWindow, u32 width, u32 
     desc.format = rhi::DataFormat::BGRA8_UNorm;
     desc.presentMode = rhi::PresentMode::Immediate;
     desc.enableVsync = false;
+    u32 pacing = 0;
 #if defined(__APPLE__)
     // Compare display receipts under FIFO without changing the default
     // presentation contract or imposing a CPU frame-rate limit.
     if (const auto* fifo = std::getenv("PRIMAL_VK_PLAYER_FIFO"); fifo && std::strcmp(fifo, "1") == 0) {
         desc.presentMode = rhi::PresentMode::FIFO;
         desc.enableVsync = true;
+    } else {
+        pacing = player_queue_policy(nativeWindow);
+        if (pacing == 2) desc.bufferCount = 2;
     }
 #endif
     window.chain = static_cast<rhi::VulkanSwapChain*>(device->CreateSwapChain(desc));
@@ -94,9 +135,23 @@ EDITOR_INTERFACE u32 PlayerVulkanSurfaceOpen(void* nativeWindow, u32 width, u32 
         PlayerVulkanSurfaceClose();
         return 0;
     }
+    const auto count = window.chain->GetBackBufferCount();
+    if (pacing) {
+        // The implementation may expose more images than requested. Only
+        // prepare submission resources here, never acquire or wait for an image.
+        window.images.resize(count);
+        for (auto& image : window.images) {
+            if (!prepare_image(image)) {
+                PlayerVulkanSurfaceClose();
+                return 0;
+            }
+        }
+    }
     PRIMAL_LOG_STREAM(Info, "Engine") << "[PlayerVulkanSurface] vkCreateSwapchainKHR device="
                                       << device->GetDeviceInfo().deviceName << " mode="
-                                      << present_mode_name(window.chain->GetPresentMode()) << std::endl;
+                                      << present_mode_name(window.chain->GetPresentMode())
+                                      << " pacing=" << pacing << " requested=" << desc.bufferCount
+                                      << " images=" << count << std::endl;
     return 1;
 }
 
@@ -129,18 +184,20 @@ EDITOR_INTERFACE u32 PlayerVulkanSurfacePresent(u64 target) {
     if (!acquireFence || !acquireFence->GetFence()) return 0;
     acquireFence->ResetFence();
     u32 index = 0;
-    if (!window.chain->AcquireNextImage(&index, rhi::handles::INVALID_SYNC, window.acquire) ||
-        !device->WaitForSync(window.acquire, 10000)) return 0;
+    using Clock = std::chrono::steady_clock;
+    const bool audit = graphics::CommandGpuTiming::WholeFrameRequested();
+    const auto start = audit ? Clock::now() : Clock::time_point{};
+    if (!window.chain->AcquireNextImage(&index, rhi::handles::INVALID_SYNC, window.acquire)) return 0;
+    const auto acquired = audit ? Clock::now() : Clock::time_point{};
+    if (!device->WaitForSync(window.acquire, 10000)) return 0;
+    const auto ready = audit ? Clock::now() : Clock::time_point{};
     const auto destination = window.chain->GetBackBuffer(index);
     if (!device->GetTexture(destination)) return 0;
+    // Recreate can expose additional images. Only the reacquired image's
+    // resources are reused; the render frame number never selects this slot.
     if (index >= window.images.size()) window.images.resize(index + 1);
     auto& image = window.images[index];
-    if (image.command == rhi::handles::INVALID_COMMAND_BUFFER) {
-        image.command = device->CreateCommandBuffer(rhi::CommandQueueType::Graphics);
-        image.renderDone = device->CreateSync();
-        auto* command = device->GetCommandBuffer(image.command);
-        if (!command || image.renderDone == rhi::handles::INVALID_SYNC || !command->Initialize()) return 0;
-    }
+    if (image.command == rhi::handles::INVALID_COMMAND_BUFFER && !prepare_image(image)) return 0;
     auto* command = device->GetCommandBuffer(image.command);
     if (!command || !command->Reset()) return 0;
     image.timing.Resolve(*device);
@@ -165,10 +222,22 @@ EDITOR_INTERFACE u32 PlayerVulkanSurfacePresent(u64 target) {
     submit.signalSemaphore = image.renderDone;
     if (!device->Submit(submit)) return 0;
     device->SetDisplayAuditFrame(static_cast<u32>(window.presented));
+    const auto submitted = audit ? Clock::now() : Clock::time_point{};
     if (!engine_dll::PresentPlayerFrame(window.presented + 1, [&] {
         return window.chain->PresentChecked(image.renderDone, &window.presentOutOfDate);
     })) return 0;
     ++window.presented;
+    if (audit) {
+        const auto end = Clock::now();
+        using std::chrono::duration_cast;
+        using std::chrono::nanoseconds;
+        PRIMAL_LOG_STREAM(Info, "Player") << "[Player.PresentQueue] id=" << window.presented
+            << " image=" << index << " images=" << window.chain->GetBackBufferCount()
+            << " acquire_ns=" << duration_cast<nanoseconds>(acquired - start).count()
+            << " fence_ns=" << duration_cast<nanoseconds>(ready - acquired).count()
+            << " encode_submit_ns=" << duration_cast<nanoseconds>(submitted - ready).count()
+            << " present_call_ns=" << duration_cast<nanoseconds>(end - submitted).count();
+    }
     if (graphics::CommandGpuTiming::Requested()) {
         image.timing.presentId = window.presented;
         image.timing.ticket = command->GetStats().gpuSubmissionTicket;

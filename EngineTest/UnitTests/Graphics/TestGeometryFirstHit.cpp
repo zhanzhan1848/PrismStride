@@ -38,6 +38,22 @@ int main() {
         check(!lumen::UploadChangedRecords(source,mirror,[&](const void*,std::size_t,std::size_t) {
             return ++calls<2;
         }) && calls==2,"sparse upload reports partial failure");
+        mirror={1,2,3};
+        std::vector<u32> backing={1,2,3,99,99};
+        const auto upload=[&](const void* data,std::size_t bytes,std::size_t offset){
+            ++calls;
+            std::memcpy(reinterpret_cast<unsigned char*>(backing.data())+offset,data,bytes);
+            return true;
+        };
+        calls=0;
+        const std::vector<u32> grown={1,2,8,0,0},shrunk={1,2,8};
+        check(lumen::UploadChangedRecords(grown,mirror,upload) && calls==1 && mirror==grown && backing==grown,
+              "append zero rows to changed tail without reading past the mirror");
+        check(lumen::UploadChangedRecords(shrunk,mirror,upload) && calls==1 && mirror==shrunk,
+              "shrinking an unchanged prefix needs no GPU writes");
+        backing[3]=42;
+        check(lumen::UploadChangedRecords(grown,mirror,upload) && calls==2 && backing==grown,
+              "clear stale backing on reactivation");
     }
     check(!InstanceNormalCacheQueryReady(false,false),"cache request without query opt-in stays on original pipeline");
     check(!InstanceNormalCacheQueryReady(false,true),"created query pipeline alone cannot opt in cache");

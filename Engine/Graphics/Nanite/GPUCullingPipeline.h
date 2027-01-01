@@ -137,7 +137,8 @@ public:
                                     std::span<const WorldLightRecord> lights = {});
     bool HasStaticOccluders() const;
     bool RasterStaticOccluders(rhi::RHICommandBuffer* cmd, const RenderSceneSnapshot& snapshot,
-                                const math::m4x4& view, const math::m4x4& projection, u32 slot, math::v2 jitter);
+                                const math::m4x4& view, const math::m4x4& projection, u32 slot, math::v2 jitter,
+                                bool reuseDepthResources = false);
     bool ReduceStaticOccluders(rhi::RHICommandBuffer* cmd, u32 slot);
     bool ExecuteBatched(rhi::RHICommandBuffer* cmd, const RenderSceneSnapshot& snapshot,
                         const math::m4x4& view, const math::m4x4& projection, u32 bufferIndex,

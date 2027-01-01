@@ -716,6 +716,7 @@ void ForwardSceneRenderer::Shutdown() {
     // 先卸载场景(mesh/content 资产释放;此前 Shutdown 不调 UnloadScene,
     // 直连使用方Shutdown 即泄漏 rhi_mesh_assets 条目 — 退出时 free_list assert)
     if (scene_loaded_) UnloadScene();
+    else ReserveTransientMeshes(id::invalid_id, 0);
 
     // Geometry line renderer
     line_renderer_.Shutdown();
@@ -1878,6 +1879,7 @@ bool ForwardSceneRenderer::LoadScene(const std::string& model_path) {
 }
 
 void ForwardSceneRenderer::UnloadScene() {
+    ReserveTransientMeshes(id::invalid_id, 0);
     // VT mesh 路径资源
     for (const auto& sets : vt_material_ds_)
         for (auto ds : sets) device_->DestroyDescriptorSet(ds);
@@ -2367,6 +2369,31 @@ void ForwardSceneRenderer::ReplaceMeshTexturesAtSlot(u32 slot, const id::id_type
     mesh_infos_[slot].gpuMaterialId = gpuMaterialId;
 }
 
+void ForwardSceneRenderer::ReserveTransientMeshes(id::id_type geometry, u32 count) {
+    for (auto* mesh : reserved_meshes_) {
+        mesh->Destroy(device_);
+        delete mesh;
+    }
+    reserved_meshes_.clear();
+    reserved_asset_.reset();
+    reserved_geometry_ = id::invalid_id;
+    if (!count || geometry == id::invalid_id || !initialized_) return;
+
+    // The Player hints at most eight casts. Only allocate never-submitted
+    // buffers here. Once adopted they follow the normal entity lifetime.
+    auto asset = content::acquire_rhi_mesh_asset(content::get_rhi_mesh_id(geometry));
+    if (!asset) return;
+    for (u32 i = 0; i < count && i < 8; ++i) {
+        auto* mesh = RenderMesh::FromMeshAsset(device_, *asset, id::invalid_id);
+        if (!mesh) break;
+        reserved_meshes_.push_back(mesh);
+    }
+    if (!reserved_meshes_.empty()) {
+        reserved_geometry_ = geometry;
+        reserved_asset_ = std::move(asset);
+    }
+}
+
 u32 ForwardSceneRenderer::RegisterMeshResource(id::id_type geometry_content_id,
                                                 id::id_type albedo_texture_id,
                                                 id::id_type normal_texture_id,
@@ -2377,7 +2404,17 @@ u32 ForwardSceneRenderer::RegisterMeshResource(id::id_type geometry_content_id,
     // this) so multiple ECS entities can share the same geometry asset
     // without colliding in mesh_id_to_index_ (keyed by mesh.GetEntityId).
     const id::id_type mesh_entity_id = (entity_id != id::invalid_id) ? entity_id : geometry_content_id;
-    RenderMesh* mesh = RenderMesh::CreateFromAsset(device_, geometry_content_id, mesh_entity_id);
+    RenderMesh* mesh = nullptr;
+    if (!reserved_meshes_.empty() && geometry_content_id == reserved_geometry_ && entity_id != id::invalid_id &&
+        albedo_texture_id == id::invalid_id && normal_texture_id == id::invalid_id && orm_texture_id == id::invalid_id &&
+        content::acquire_rhi_mesh_asset(content::get_rhi_mesh_id(geometry_content_id)) == reserved_asset_) {
+        mesh = reserved_meshes_.back();
+        reserved_meshes_.pop_back();
+        mesh->SetEntityId(entity_id);
+        if (reserved_meshes_.empty()) reserved_asset_.reset();
+    } else {
+        mesh = RenderMesh::CreateFromAsset(device_, geometry_content_id, mesh_entity_id);
+    }
     if (!mesh) {
         PRIMAL_LOG_STREAM(Error, "Render") << "[ForwardSceneRenderer] RegisterMeshResource: CreateFromAsset failed for id "
                   << geometry_content_id << std::endl;

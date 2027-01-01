@@ -62,10 +62,14 @@ RenderMesh* RenderMesh::CreateFromAsset(rhi::RHIDeviceBase* device,
         return nullptr;
     }
 
-    const auto& asset = *assetOwner;
+    return FromMeshAsset(device, *assetOwner, entity_id == id::invalid_id ? geometry_content_id : entity_id);
+}
+
+RenderMesh* RenderMesh::FromMeshAsset(rhi::RHIDeviceBase* device, const rhi::RHIMeshAsset& asset,
+                                      id::id_type entity) {
     if (asset.num_vertices == 0 || asset.position_buffer.empty()) {
-        PRIMAL_LOG_STREAM(Error, "Engine") << "RenderMesh::CreateFromAsset: Empty asset for geometry_id "
-                  << geometry_content_id << std::endl;
+        PRIMAL_LOG_STREAM(Error, "Engine") << "RenderMesh::CreateFromAsset: Empty asset for entity "
+                  << entity << std::endl;
         return nullptr;
     }
 
@@ -113,9 +117,8 @@ RenderMesh* RenderMesh::CreateFromAsset(rhi::RHIDeviceBase* device,
         : rhi::DataIndexType::UInt32;
 
     RenderMesh* mesh = new RenderMesh();
-    if (!mesh->Create(device, entity_id == prism::id::invalid_id ? geometry_content_id : entity_id,
-                      interleaved.data(), vertexCount, TARGET_VERTEX_STRIDE,
-                      idxPtr, indexCount, idxType)) {
+    if (!mesh->CreateInternal(device, entity, interleaved.data(), vertexCount, TARGET_VERTEX_STRIDE,
+                              idxPtr, indexCount, idxType, true, entity != id::invalid_id)) {
         delete mesh;
         return nullptr;
     }

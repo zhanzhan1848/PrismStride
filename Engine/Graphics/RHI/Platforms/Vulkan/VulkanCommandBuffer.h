@@ -58,6 +58,9 @@ public:
 
     // === 渲染命令(Phase 4 实现)===
     void BeginRenderPass(const RenderPassDesc& desc) override;
+    // For a private depth target after its physical recording slot retires.
+    // Other formats, load/store policies or views retain the transient path.
+    bool BeginReusableDepthPass(const RenderPassDesc& desc);
     void BeginRenderPass(RenderPassHandle renderPass) override;
     void EndRenderPass() override;
 
@@ -123,6 +126,7 @@ protected:
     bool waitForCompletionImpl() override;
 
 private:
+    void BeginRenderPassImpl(const RenderPassDesc& desc, bool reuseDepth);
     /// 把当前 texture 的 layout 显式 transition 到 newLayout(implicit barrier)
     void TransitionImageLayout(VulkanTexture* tex, VkImageLayout newLayout,
                                u32 baseMip = 0, u32 mipCount = 0xFFFFFFFFu);

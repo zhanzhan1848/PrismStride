@@ -21,6 +21,7 @@
 #include <optional>
 #include <algorithm>
 #include <cstring>
+#include <cstdlib>
 #include "Engine/Common/CoreLogStream.h"
 
 namespace prism::graphics {
@@ -393,6 +394,14 @@ bool RenderSceneSnapshot::NeedsFullRebuild(const RenderScene& scene, u64 revisio
     return false;
 }
 
+bool RenderSceneSnapshot::TransientUpdatesEnabled() {
+    static const bool enabled = [] {
+        const char* value = std::getenv("PRIMAL_ORB_INCREMENTAL");
+        return !value || std::strcmp(value, "0") != 0;
+    }();
+    return enabled;
+}
+
 void RenderSceneSnapshot::ReserveTransientMesh(id::id_type geometry, u32 slots) {
     if (!slots) geometry = id::invalid_id;
     if (geometry != transient_geometry_) {
@@ -458,6 +467,10 @@ bool RenderSceneSnapshot::Rebind(const RenderScene& scene, std::optional<u64> ex
         if (mesh && mesh->asset_resolved && mesh->cluster_data.cluster_count &&
             u64(activeCount) + spare <= 100'000 &&
             activeClusters + u64(spare) * mesh->cluster_data.cluster_count <= 1'000'000) {
+            if (device_ && device_->GetPlatform() == rhi::RHIPlatform::Vulkan && TransientUpdatesEnabled()) {
+                local_extents.reserve(activeCount + spare);
+                geometry_revisions.reserve(activeCount + spare);
+            }
             // A negative radius denotes the empty sphere. Both the view and
             // cascade frustum tests discard it before pulling vertices.
             // Padding never enters pose evaluation, inversion or world bounds.
@@ -572,15 +585,30 @@ bool RenderSceneSnapshot::UpdateInstances(const RenderScene& scene,
     u64 revision{}, layoutRevision{};
     const auto proxies = scene.CopyProxies(&revision, &layoutRevision);
     if (expectedRevision && revision != *expectedRevision) return false;
-    if (layoutRevision > source_revision_) return fullRebind();
+    // A fixed draw tail was populated by Rebind. Accept only a prefix of
+    // the same resident rows, never an insertion, reorder or material edit.
+    const bool transition = layoutRevision > source_revision_;
+    if (transition && (!expectedRevision || !transient_slots_ || !TransientUpdatesEnabled() ||
+        !device_ || device_->GetPlatform() != rhi::RHIPlatform::Vulkan || HasPendingGeometry() ||
+        proxies.empty() || proxies.size() == active_instance_count_ || proxies.size() > instance_count_ ||
+        instance_count_ < transient_slots_ ||
+        instance_count_ - std::min<size_t>(active_instance_count_, proxies.size()) > transient_slots_))
+        return fullRebind();
+    if (transition && instance_count_ > transient_slots_) {
+        // A live tail larger than the reservation had no padding. Shrinking
+        // such a tail also shrinks the authoritative physical cluster map.
+        const auto& beforeTail = instance_data_cpu_[instance_count_ - transient_slots_ - 1];
+        if (beforeTail.geometry_id == transient_geometry_ && !beforeTail.material_id) return fullRebind();
+    }
     std::optional<nanite::NaniteResourceManager::GeometryView> resource;
     for (const RenderProxy& proxy : proxies) {
         const cluster::component_cache* cache = cluster::get(proxy.meshId);
         if (!cache || !cache->exists) {
-            if (missingGeometry) return fullRebind();
+            if (missingGeometry || transition) return fullRebind();
             continue;
         }
-        if (snapshotIndex >= active_instance_count_) return fullRebind();
+        const bool waking = snapshotIndex >= active_instance_count_;
+        if (waking && !transition) return fullRebind();
 
         const InstanceData& current = instance_data_cpu_[snapshotIndex];
         // Consecutive instances share the resolved asset. A late binding
@@ -588,14 +616,21 @@ bool RenderSceneSnapshot::UpdateInstances(const RenderScene& scene,
         if (!resource || !resource->asset_resolved || !resource->gpu_mesh ||
             instance_data_cpu_[snapshotIndex - 1].geometry_id != cache->geometry_content_id)
             resource = resourceManager.GetOrCreateGeometryView(cache->geometry_content_id);
-        if (missingGeometry && (!resource || !resource->asset_resolved)) return fullRebind();
+        if ((missingGeometry || transition) && (!resource || !resource->asset_resolved)) return fullRebind();
         const u32 clusterCount = resource ? resource->cluster_data.cluster_count : 0;
         if (resource && !resource->asset_resolved) ++pendingGeometry;
         const bool isDirty = std::binary_search(sortedDirty.begin(), sortedDirty.end(),
                                                 game_entity::entity_id{proxy.entityId});
         if (isDirty) ++matchedDirty;
 
-        if (current.entity_id != proxy.entityId || current.geometry_id != cache->geometry_content_id ||
+        if (waking) {
+            if (current.entity_id != id::invalid_id || current.geometry_id != transient_geometry_ ||
+                current.material_id || proxy.entityId == id::invalid_id) return fullRebind();
+            // Skinning can be driven by a different entity (a shared rig).
+            const auto* mesh = RenderMesh::GetByEntityId(proxy.entityId);
+            if (mesh && mesh->HasSkinning()) return fullRebind();
+        }
+        if ((!waking && current.entity_id != proxy.entityId) || current.geometry_id != cache->geometry_content_id ||
             current.material_id != proxy.materialId || current.cluster_count != clusterCount ||
             current.cluster_start != clusterOffset || current.cluster_map_base != clusterOffset)
             return fullRebind();
@@ -605,8 +640,9 @@ bool RenderSceneSnapshot::UpdateInstances(const RenderScene& scene,
                                                    sizeof(proxy.transform)) != 0;
         if (transformChanged && !expectedRevision && !isDirty) return fullRebind();
         const auto* pose = FindPose(sampled_poses_, current.entity_id);
-        if (transformChanged || pose != GetSkinPose(current.entity_id)) {
+        if (waking || transformChanged || pose != GetSkinPose(current.entity_id)) {
             InstanceData updated = current;
+            updated.entity_id = proxy.entityId;
             UpdateInstanceTransformAndBounds(updated, proxy, resource, pose);
             changedIndices.push_back(snapshotIndex);
             changedInstances.push_back(updated);
@@ -615,10 +651,36 @@ bool RenderSceneSnapshot::UpdateInstances(const RenderScene& scene,
         ++snapshotIndex;
     }
 
-    if (snapshotIndex != active_instance_count_ || clusterOffset != active_cluster_count_ ||
-        matchedDirty != sortedDirty.size() || pendingGeometry != pending_geometry_count_ ||
-        signature != active_signature_ || resource_epoch_ != resourceManager.ResourceEpoch())
-        return fullRebind();
+    std::optional<nanite::NaniteResourceManager::GeometryView> tail;
+    if (transition) {
+        tail = resourceManager.GetOrCreateGeometryView(transient_geometry_);
+        if (!tail || !tail->asset_resolved || !tail->cluster_data.cluster_count) return fullRebind();
+        // Match the entire padded signature, including revision and GPU
+        // meshlet count. The physical cluster map must stay byte identical.
+        u64 physical = signature;
+        u32 offset = clusterOffset;
+        for (u32 i = snapshotIndex; i < instance_count_; ++i) {
+            const auto& old = instance_data_cpu_[i];
+            if (old.geometry_id != transient_geometry_ || old.material_id ||
+                old.cluster_start != offset || old.cluster_map_base != offset ||
+                old.cluster_count != tail->cluster_data.cluster_count) return fullRebind();
+            AppendGeometrySignature(physical, old, tail);
+            offset += old.cluster_count;
+            if (i >= active_instance_count_) continue;
+            if (GetSkinPose(old.entity_id) || FindPose(sampled_poses_, old.entity_id)) return fullRebind();
+            InstanceData empty{};
+            empty.geometry_id = transient_geometry_;
+            empty.cluster_start = empty.cluster_map_base = old.cluster_start;
+            empty.cluster_count = old.cluster_count;
+            empty.bounds_radius = std::numeric_limits<float>::lowest();
+            changedIndices.push_back(i);
+            changedInstances.push_back(empty);
+        }
+        if (physical != geometry_signature_ || offset != cluster_ref_count_) return fullRebind();
+    } else if (snapshotIndex != active_instance_count_ || clusterOffset != active_cluster_count_ ||
+               signature != active_signature_) return fullRebind();
+    if (matchedDirty != sortedDirty.size() || pendingGeometry != pending_geometry_count_ ||
+        resource_epoch_ != resourceManager.ResourceEpoch()) return fullRebind();
 
     // Both arrays follow snapshot order. Map each contiguous run once, without
     // overwriting clean gaps, and publish the CPU changes only after all maps succeed.
@@ -643,6 +705,17 @@ bool RenderSceneSnapshot::UpdateInstances(const RenderScene& scene,
         first = end;
     }
     previous_pose_ = GetDepthIdentity();
+    if (transition) {
+        instance_local_extents_cpu_.resize(snapshotIndex, tail->local_bounds.extent);
+        geometry_revisions_.resize(snapshotIndex, tail->revision);
+        if (cpu_stall_audit::Timing())
+            PRIMAL_LOG_STREAM(Info, "Scene") << "[SnapshotTransient] previous=" << active_instance_count_
+                << " active=" << snapshotIndex << " resident=" << instance_count_
+                << " changed=" << changedIndices.size() << " retained_refs=" << cluster_ref_count_;
+        active_instance_count_ = snapshotIndex;
+        active_cluster_count_ = clusterOffset;
+        active_signature_ = signature;
+    }
     for (u32 i = 0; i < changedInstances.size(); ++i) {
         if (const auto* pose = FindPose(sampled_poses_, changedInstances[i].entity_id))
             instance_local_extents_cpu_[changedIndices[i]] = pose->extent;
@@ -651,8 +724,8 @@ bool RenderSceneSnapshot::UpdateInstances(const RenderScene& scene,
     PublishSkinning();
     previous_transforms_ = std::move(changedInstances);
     source_revision_ = revision;
-    last_update_was_partial_ = motion_upload_ || !dirty_entities.empty();
-    if (motion_upload_)
+    last_update_was_partial_ = !transition && (motion_upload_ || !dirty_entities.empty());
+    if (motion_upload_ && !transition)
         PRIMAL_LOG_STREAM(Info, "Render") << "[SnapshotMotion] revision=" << revision
             << " instances=" << instance_count_ << " changed=" << changedIndices.size()
             << " ranges=" << changed_instances_.size();

@@ -134,6 +134,8 @@ namespace {
         struct Range { rhi::ResourceHandle buffer; u64 offset, bytes; };
         primal::utl::vector<Range> maps;
         u32 failOnMap{};
+        rhi::RHIPlatform platform{rhi::RHIPlatform::Unknown};
+        rhi::RHIPlatform GetPlatform() const override { return platform; }
 
         void* MapBuffer(rhi::ResourceHandle buffer, u64 offset, u64 bytes) override {
             maps.push_back(Range{buffer, offset, bytes});
@@ -885,6 +887,54 @@ namespace {
             TEST_ASSERT(snapshot.Rebind(scene) && snapshot.GetGeometrySignature() == layout &&
                         snapshot.ActiveGeometrySignature() == active && snapshot.ActiveClusterCount() == 1 &&
                         snapshot.GetInstanceData()[1].entity_id == primal::id::invalid_id, "Release the live owner");
+            device.platform = rhi::RHIPlatform::Vulkan;
+            const auto beforeActivation = snapshot.GetDepthIdentity();
+            const bool incremental = RenderSceneSnapshot::TransientUpdatesEnabled();
+            device.maps.clear();
+            scene.AddProxy(extra);
+            TEST_ASSERT(snapshot.RefreshTransforms(scene, scene.GeometryRevision()) &&
+                        snapshot.GetGeometrySignature() == layout && snapshot.ActiveClusterCount() == 2 &&
+                        snapshot.GetInstanceLocalExtents().size() == 2 &&
+                        snapshot.GeometryRevision(1) == snapshot.GeometryRevision(0) &&
+                        snapshot.ActiveInstances()[1].entity_id == previousOwner &&
+                        snapshot.GetInstanceData()[1].bounds_radius >= 0 &&
+                        snapshot.GetDepthIdentity() != beforeActivation, "Activate the reserved draw row");
+            TEST_ASSERT(!snapshot.LastUpdateWasPartial() && snapshot.ChangedInstances().empty() &&
+                        snapshot.PreviousTransforms(beforeActivation).empty(),
+                        "A draw-only delta never certifies an unchanged GI owner set");
+            TEST_ASSERT(snapshot.CanPatchDrawInstances() == incremental &&
+                        (incremental ? device.maps.size() == 1 && device.maps[0].offset == sizeof(InstanceData) &&
+                                       device.maps[0].bytes == sizeof(InstanceData) && snapshot.DrawChanges().size() == 1
+                                     : device.maps.size() == 2), "Reusing the resident cluster map is opt-out");
+            scene.RemoveProxy(previousOwner);
+            device.maps.clear();
+            TEST_ASSERT(snapshot.RefreshTransforms(scene, scene.GeometryRevision()) &&
+                        snapshot.ActiveGeometrySignature() == active && snapshot.ActiveClusterCount() == 1 &&
+                        snapshot.GetInstanceLocalExtents().size() == 1 &&
+                        snapshot.GetInstanceData()[1].entity_id == primal::id::invalid_id &&
+                        snapshot.GetInstanceData()[1].bounds_radius < 0 &&
+                        device.maps.size() == (incremental ? 1 : 2), "Restore inert padding without a stale owner");
+            scene.AddProxy(extra);
+            device.maps.clear();
+            device.failOnMap = 1;
+            TEST_ASSERT(!snapshot.RefreshTransforms(scene, scene.GeometryRevision()) &&
+                        snapshot.NeedsFullRebuild() && snapshot.ActiveInstances().size() == 1,
+                        "Failed row upload preserves the active prefix and revokes partial updates");
+            device.failOnMap = 0;
+            device.maps.clear();
+            TEST_ASSERT(snapshot.RefreshTransforms(scene, scene.GeometryRevision()) && device.maps.size() == 2 &&
+                        !snapshot.CanPatchDrawInstances(), "Retry re-extracts instances and cluster references");
+            scene.RemoveProxy(previousOwner);
+            TEST_ASSERT(snapshot.RefreshTransforms(scene, scene.GeometryRevision()), "Retire retried owner");
+            extra.materialId = 17;
+            scene.AddProxy(extra);
+            device.maps.clear();
+            TEST_ASSERT(snapshot.RefreshTransforms(scene, scene.GeometryRevision()) &&
+                        !snapshot.CanPatchDrawInstances() && device.maps.size() == 2 &&
+                        snapshot.ActiveInstances()[1].material_id == 17,
+                        "A new material cannot occupy an untextured reserved row");
+            scene.RemoveProxy(previousOwner);
+            device.platform = rhi::RHIPlatform::Unknown;
             snapshot.ReserveTransientMesh(primal::id::invalid_id, 0);
             TEST_ASSERT(snapshot.Rebind(scene) && snapshot.GetGeometrySignature() == active, "Retire the draw slot");
             return TestResult::Passed;

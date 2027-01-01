@@ -144,6 +144,8 @@ VulkanTexture::VulkanTexture(VulkanTexture&& other) noexcept
       vkImage_(other.vkImage_),
       vkView_(other.vkView_),
       allocation_(other.allocation_),
+      clearDepthPass_(std::exchange(other.clearDepthPass_, VK_NULL_HANDLE)),
+      clearDepthFramebuffer_(std::exchange(other.clearDepthFramebuffer_, VK_NULL_HANDLE)),
       mappedPtr_(other.mappedPtr_),
       warnedMapUnsupported_(other.warnedMapUnsupported_),
       layerViews_(std::move(other.layerViews_)),
@@ -174,6 +176,8 @@ VulkanTexture& VulkanTexture::operator=(VulkanTexture&& other) noexcept {
         vkImage_ = other.vkImage_;
         vkView_ = other.vkView_;
         allocation_ = other.allocation_;
+        clearDepthPass_ = std::exchange(other.clearDepthPass_, VK_NULL_HANDLE);
+        clearDepthFramebuffer_ = std::exchange(other.clearDepthFramebuffer_, VK_NULL_HANDLE);
         mappedPtr_ = other.mappedPtr_;
         warnedMapUnsupported_ = other.warnedMapUnsupported_;
         layerViews_ = std::move(other.layerViews_);
@@ -1047,7 +1051,11 @@ void VulkanTexture::destroyImplWithCompletionProof(bool completed) {
     }
     if (arrayView_ != VK_NULL_HANDLE) layerViewsToDestroy.push_back(arrayView_);
 
-    auto destroyNative = [dev, allocator, image, view, alloc, owned, layerViewsToDestroy]() {
+    const auto framebuffer = std::exchange(clearDepthFramebuffer_, VK_NULL_HANDLE);
+    const auto renderPass = std::exchange(clearDepthPass_, VK_NULL_HANDLE);
+    auto destroyNative = [dev, allocator, image, view, alloc, owned, layerViewsToDestroy, framebuffer, renderPass]() {
+        if (dev && framebuffer) vkDestroyFramebuffer(dev, framebuffer, nullptr);
+        if (dev && renderPass) vkDestroyRenderPass(dev, renderPass, nullptr);
         if (dev != VK_NULL_HANDLE && view != VK_NULL_HANDLE) vkDestroyImageView(dev, view, nullptr);
         for (VkImageView lv : layerViewsToDestroy) {
             if (lv != VK_NULL_HANDLE) vkDestroyImageView(dev, lv, nullptr);

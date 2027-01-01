@@ -1961,16 +1961,24 @@ bool SurfaceCachePass::UploadGeometryScene(u32 frame)
     if (resident && !poses.empty() && !completion.CanReuse(frame, 0)) return false;
     const bool sparseEnabled = sparseRequested && !hybrid_certified_ && completion.CanReuse(frame, 0) &&
         (device_->GetPlatform() == RHIPlatform::Metal || device_->GetPlatform() == RHIPlatform::Vulkan);
-    const bool sparse = sparseEnabled && resident &&
-        slot.buffers[0] != handles::INVALID_RESOURCE && slot.buffers[3] != handles::INVALID_RESOURCE &&
-        slot.sizes[0] == std::max<u64>(64, size[0]) && slot.sizes[3] == std::max<u64>(64, size[3]) &&
-        slot.sparse_top.size() == geometry_scene_.top.size() &&
-        slot.sparse_instances.size() == geometry_scene_.instances.size();
     // The three fenced slots may have skipped different layout changes. Only
     // the direct predecessor of this layout can share its static prefix.
     const bool expandable = sparseEnabled && device_->GetPlatform() == RHIPlatform::Vulkan && !poses.empty();
     const bool predecessor = expandable && slot.ready && slot.sparse_serial &&
         slot.packed_mesh_epoch == previous_packed_mesh_epoch_;
+    // A spawn changes the sorted TLAS and the live instance count. Compare
+    // every record against this completed slot, retaining its backing buffers
+    // only when both fit. Descriptor ranges always expose the logical sizes.
+    const bool warmOwners = expandable && RenderSceneSnapshot::TransientUpdatesEnabled();
+    const bool resizeOwners = warmOwners && predecessor && size[0] >= 64 && size[3] >= 64 &&
+        slot.capacity[0] >= size[0] && slot.capacity[3] >= size[3] &&
+        slot.sizes[0] == slot.sparse_top.size() * sizeof(ray_geometry::Node) &&
+        slot.sizes[3] == slot.sparse_instances.size() * sizeof(ray_geometry::Instance);
+    const bool sameOwners = resident && slot.sizes[0] == std::max<u64>(64, size[0]) &&
+        slot.sizes[3] == std::max<u64>(64, size[3]) && slot.sparse_top.size() == geometry_scene_.top.size() &&
+        slot.sparse_instances.size() == geometry_scene_.instances.size();
+    const bool sparse = sparseEnabled && (sameOwners || resizeOwners) &&
+        slot.buffers[0] != handles::INVALID_RESOURCE && slot.buffers[3] != handles::INVALID_RESOURCE;
     const auto prefix = geometry_scene_.RetainedMeshes();
     u64 written[4]{};
     u64 ranges[4]{};
@@ -2014,12 +2022,14 @@ bool SurfaceCachePass::UploadGeometryScene(u32 frame)
             const bool uploaded = i == 0 ? uploadRanges(i, geometry_scene_.top, slot.sparse_top)
                                          : uploadRanges(i, geometry_scene_.instances, slot.sparse_instances);
             if (!uploaded) { ok = false; break; }
+            slot.sizes[i] = std::max<u64>(64, size[i]);
             continue;
         }
         const u64 bytes=std::max<u64>(64,size[i]);
         const bool packed = expandable && (i == 1 || i == 2);
+        const bool owners = warmOwners && (i == 0 || i == 3);
         const bool fits = slot.buffers[i] != handles::INVALID_RESOURCE &&
-            (slot.capacity[i] == bytes || (packed && slot.capacity[i] >= bytes));
+            (slot.capacity[i] == bytes || ((packed || owners) && slot.capacity[i] >= bytes));
         const u64 skip = i == 1 ? u64(prefix.nodes) * sizeof(ray_geometry::Node)
                                 : u64(prefix.triangles) * sizeof(ray_geometry::Triangle);
         if (packed && fits && predecessor && skip && skip <= slot.sizes[i] && skip <= bytes) {
@@ -2034,7 +2044,11 @@ bool SurfaceCachePass::UploadGeometryScene(u32 frame)
         }
         if (!fits) {
             if(slot.buffers[i]!=handles::INVALID_RESOURCE) device_->DestroyBuffer(slot.buffers[i]);
-            BufferDesc desc{}; desc.size = bytes + (packed ? 65536u : 0u); desc.type=BufferType::Structured;
+            // Each transient owner adds at most two TLAS nodes and one instance.
+            constexpr u64 spareOwners = 8;
+            const u64 slack = owners ? spareOwners * (i == 0 ? 2 * sizeof(ray_geometry::Node)
+                                                              : sizeof(ray_geometry::Instance)) : 0;
+            BufferDesc desc{}; desc.size = bytes + (packed ? 65536u : slack); desc.type=BufferType::Structured;
             desc.usage=desc.memoryUsage=GPUMemoryUsage::Dynamic;
             slot.buffers[i]=device_->CreateBuffer(desc);
             slot.capacity[i]=desc.size;

@@ -389,6 +389,80 @@ TestResult TestVulkanEditorRender_ForwardSceneRenderer() {
 
 namespace prism::graphics {
 struct OffscreenWaitRecoveryProbe {
+    static TestResult CheckNanitePrefixReuse() {
+        DeviceFixture fx;
+        TEST_ASSERT(fx.Init(), "Vulkan device init");
+        StandardRenderPipeline pipeline;
+        TEST_ASSERT(pipeline.Initialize(fx.base), "Initialize");
+        auto& spare = pipeline.spare_nanite_;
+        BufferDesc buffer{};
+        buffer.size = 16 * 16 * sizeof(float);
+        buffer.type = BufferType::Raw;
+        buffer.memoryUsage = GPUMemoryUsage::Readback;
+        const auto readback = fx.base->CreateBuffer(buffer);
+        TEST_ASSERT(readback != handles::INVALID_RESOURCE, "Depth readback");
+        // Recreate the target at a different size, retaining the command only.
+        for (u32 side : {16u, 8u}) {
+            TextureDesc depth{};
+            depth.type = TextureType::Texture2D;
+            depth.size = {side, side, 1};
+            depth.format = DataFormat::D32_Float;
+            depth.usage = TextureUsage::DepthStencil | TextureUsage::ShaderResource | TextureUsage::CopySource;
+            const auto texture = fx.base->CreateTexture(depth);
+            TEST_ASSERT(texture != handles::INVALID_RESOURCE, "Depth target");
+            for (u32 i = 0; i < 3; ++i) {
+                const auto previous = spare;
+                StandardRenderPipeline::FrameCommand command;
+                TEST_ASSERT(pipeline.BeginMainCommand(command, pipeline.main_command_timing_, &spare),
+                            "Begin recycled prefix");
+                TEST_ASSERT(spare == handles::INVALID_COMMAND_BUFFER &&
+                            (previous == handles::INVALID_COMMAND_BUFFER || previous == command.owned),
+                            "Prefix ownership transfer");
+                auto* cmd = fx.vk->GetCommandBuffer(command.owned);
+                RenderPassDesc pass{};
+                pass.depthAttachment.texture = texture;
+                pass.depthAttachment.format = depth.format;
+                pass.depthAttachment.loadOp = i == 2 ? LoadAction::Load : LoadAction::Clear;
+                pass.depthAttachment.storeOp = StoreAction::Store;
+                pass.depthAttachment.clearValue.depth = (i + 1) * 0.25f;
+                TEST_ASSERT(cmd && cmd->BeginReusableDepthPass(pass), "Begin depth pass");
+                cmd->EndRenderPass();
+                BufferTextureCopyRegion region{};
+                region.imageSubresource = {0, 0, 1};
+                region.imageExtent = {side, side, 1};
+                cmd->CopyTextureToBuffer(texture, readback, &region, 1);
+                cmd->MemoryBarrier(PipelineStage::Transfer, PipelineStage::Host,
+                                   AccessFlag::TransferWrite, AccessFlag::HostRead);
+                pipeline.main_command_timing_.End(*cmd);
+                TEST_ASSERT(cmd->End(), "End prefix");
+                QueueSubmitInfo info{};
+                info.cmdBuffer = command.owned;
+                TEST_ASSERT(fx.base->Submit(info), "Submit prefix");
+                // Cover both already-finished and submitted command states.
+                if (i == 1) {
+                    TEST_ASSERT(cmd->WaitForCompletion(), "Wait for prefix");
+                }
+                pipeline.RecycleVulkanCommand(command.owned, spare);
+                TEST_ASSERT(spare == command.owned && cmd->GetState() == CommandBufferState::Reset,
+                            "Completed prefix must be reusable");
+                const auto* values = static_cast<const float*>(fx.base->MapBuffer(readback, 0, buffer.size));
+                TEST_ASSERT(values, "Map depth readback");
+                // Clear value is dynamic. Load must bypass the Clear/Store pair.
+                bool match = true;
+                for (u32 pixel = 0; pixel < side * side; ++pixel)
+                    match &= values[pixel] == (i == 0 ? 0.25f : 0.5f);
+                fx.base->UnmapBuffer(readback);
+                TEST_ASSERT(match, "Depth clear or Load fallback changed");
+            }
+            fx.base->DestroyTexture(texture);
+        }
+        fx.base->DestroyBuffer(readback);
+        TEST_ASSERT(pipeline.TryShutdown() && spare == handles::INVALID_COMMAND_BUFFER,
+                    "Shutdown releases recycled prefix");
+        TEST_ASSERT(!validationFailed.load(), "Vulkan validation reported an error");
+        return TestResult::Passed;
+    }
+
     static TestResult CheckNanitePrefixAbort() {
         DeviceFixture fx;
         TEST_ASSERT(fx.Init(), "Vulkan device init");
@@ -1490,6 +1564,7 @@ TestResult TestVulkanStandardPipelineRender_NonEditor(bool waitRecovery) {
 void RegisterVulkanStandardPipelineSmoke_Tests() {
     auto suite = std::make_shared<TestSuite>("VulkanStandardPipelineSmoke_Tests");
     suite->AddTestCase(TestCase("Initialize_Smoke",          TestVulkanStandardPipeline_Initialize_Smoke));
+    suite->AddTestCase(TestCase("NanitePrefixReuse",          OffscreenWaitRecoveryProbe::CheckNanitePrefixReuse));
     suite->AddTestCase(TestCase("EditorMode_NoOpRender",     TestVulkanStandardPipeline_EditorMode_NoOpRender));
     suite->AddTestCase(TestCase("SubsystemsProbe",           TestVulkanStandardPipeline_SubsystemsProbe));
     suite->AddTestCase(TestCase("EditorRender_ForwardSceneRenderer",
@@ -1501,6 +1576,9 @@ void RegisterVulkanStandardPipelineSmoke_Tests() {
 
 int main(int argc, char** argv) {
     primal::diag::SetEmitter(SmokeEmitter, nullptr);
+    if (argc == 2 && std::strcmp(argv[1], "--nanite-prefix-reuse") == 0)
+        return OffscreenWaitRecoveryProbe::CheckNanitePrefixReuse() == TestResult::Passed &&
+               !validationFailed.load() ? 0 : 1;
     if (argc == 2 && std::strcmp(argv[1], "--nanite-prefix-abort") == 0)
         return OffscreenWaitRecoveryProbe::CheckNanitePrefixAbort() == TestResult::Passed &&
                !validationFailed.load() ? 0 : 1;

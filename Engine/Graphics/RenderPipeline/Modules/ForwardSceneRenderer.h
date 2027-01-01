@@ -20,6 +20,8 @@
 namespace prism::graphics {
 
 class RenderScene;
+class RenderMesh;
+namespace rhi { struct RHIMeshAsset; }
 namespace fluid { class OceanMesh; class LiquidMesh; }
 namespace rhi { class IBLPrecomputer; }
 
@@ -164,6 +166,7 @@ public:
                              id::id_type normal_texture_id,
                              id::id_type orm_texture_id,
                              id::id_type entity_id = id::invalid_id);
+    void ReserveTransientMeshes(id::id_type geometry, u32 count);
     void UnregisterMeshResource(u32 slot_index);
     u32 FindMeshSlot(id::id_type eid) const;
     // Caller synchronizes previous draws and resolves every slot before publication.
@@ -270,6 +273,9 @@ private:
     SceneDataAdapter scene_adapter_;
     utl::vector<SceneDataMeshInfo> mesh_infos_;
     std::vector<u32> free_registered_mesh_slots_;
+    id::id_type reserved_geometry_ = id::invalid_id;
+    std::shared_ptr<const rhi::RHIMeshAsset> reserved_asset_;
+    std::vector<RenderMesh*> reserved_meshes_;
     utl::vector<rhi::ResourceHandle> material_textures_; // albedo, normal, ORM per mesh
     std::vector<u32> albedo_flags_; // indexed by mesh slot, like material_ds_
     bool refresh_editor_materials_ = false;

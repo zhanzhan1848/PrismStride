@@ -833,7 +833,7 @@ bool GPUCullingPipeline::HasStaticOccluders() const {
 
 bool GPUCullingPipeline::RasterStaticOccluders(rhi::RHICommandBuffer* cmd, const RenderSceneSnapshot& snapshot,
                                               const math::m4x4& view, const math::m4x4& projection, u32 slot,
-                                              math::v2 jitter) {
+                                              math::v2 jitter, bool reuseDepthResources) {
     if (!HasStaticOccluders() || prepared_.slot != slot || prepared_.identity != snapshot.GetDepthIdentity() ||
         !gpuDrawPipeline_->HasOpaqueWorldCoverage() || !gpuDrawPipeline_->CanCullBatchSides(snapshot)) return true;
     auto& state = *static_occlusion_;
@@ -844,7 +844,7 @@ bool GPUCullingPipeline::RasterStaticOccluders(rhi::RHICommandBuffer* cmd, const
     if (!selection.Project(snapshot.ActiveInstances(), view, projection, constants.view_forward_sign,
                            constants.far_plane, jitter)) return true;
 
-    if (!state.depth.Prepare(device_, size.width, size.height, slot, view, projection, jitter, selection.segments))
+    if (!state.depth.Prepare(device_, size.width, size.height, slot, view, projection, jitter, selection.segments, reuseDepthResources))
         return true; // optional resources unavailable, leave all primary geometry alone
     if (!state.depth.Raster(cmd, slot)) return true; // no commands recorded, no depth to publish
     state.view = view;

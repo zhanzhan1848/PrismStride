@@ -40,6 +40,7 @@ public:
     void Present(SyncHandle semaphore) override;
     bool PresentChecked(SyncHandle semaphore, bool* outOfDate = nullptr);
     VkPresentModeKHR GetPresentMode() const { return presentMode_; }
+    u32 GetBackBufferCount() const { return static_cast<u32>(backBufferHandles_.size()); }
 
     u32 GetCurrentBackBufferIndex() const override { return currentIndex_; }
     ResourceHandle GetBackBuffer(u32 index) const override;

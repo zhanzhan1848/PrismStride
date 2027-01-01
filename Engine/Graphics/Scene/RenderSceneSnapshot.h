@@ -103,7 +103,15 @@ public:
     const SkinPose* GetSkinPose(id::id_type entity) const { return FindPose(poses_, entity); }
     u64 PoseRevision() const { return pose_revision_; }
     struct InstanceRange { u32 first, count; };
-    std::span<const InstanceRange> ChangedInstances() const { return changed_instances_; }
+    // Activation of a preallocated draw row still changes GI membership.
+    // Only the two resident draw buffers may use those ranges, since a row
+    // on deactivation can lie outside the new ActiveInstances() span.
+    bool CanPatchDrawInstances() const { return motion_upload_; }
+    std::span<const InstanceRange> DrawChanges() const { return changed_instances_; }
+    std::span<const InstanceRange> ChangedInstances() const {
+        return last_update_was_partial_ ? DrawChanges() : std::span<const InstanceRange>{};
+    }
+    static bool TransientUpdatesEnabled();
     // An incremental consumer needs both footprints, including the one vacated.
     std::span<const InstanceData> PreviousTransforms(const std::array<u64, 4>& pose) const {
         if (!motion_upload_ || !last_update_was_partial_ || full_copy_pending_ ||

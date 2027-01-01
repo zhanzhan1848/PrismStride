@@ -3,6 +3,7 @@
 #include "HZBSystem.h"
 #include "../RHI/Core/RHIMath.h"
 #include <span>
+#include <vector>
 
 namespace prism::graphics::nanite {
 
@@ -16,7 +17,7 @@ public:
 
     bool Prepare(rhi::RHIDeviceBase* device, u32 width, u32 height, u32 slot,
                  const rhi::math::m4x4& view, const rhi::math::m4x4& projection,
-                 rhi::math::v2 jitter, std::span<const u32> segments);
+                 rhi::math::v2 jitter, std::span<const u32> segments, bool reuseResources = false);
     bool Raster(rhi::RHICommandBuffer* cmd, u32 slot);
     bool Reduce(rhi::RHICommandBuffer* cmd, u32 slot);
     // The handle is available during graph setup. Consume only after Reduce succeeds.
@@ -32,6 +33,9 @@ private:
         rhi::ResourceHandle ids{rhi::handles::INVALID_RESOURCE};
         rhi::DescriptorSetHandle set{rhi::handles::INVALID_DESCRIPTOR_SET};
         std::array<rhi::ResourceHandle, 6> geometry{};
+        std::vector<u32> uploaded;
+        rhi::ResourceHandle boundIds{rhi::handles::INVALID_RESOURCE};
+        bool reuseResources{};
         u32 capacity{}, count{};
         const rhi::RHICommandBuffer* raster_command{};
     };

@@ -22,6 +22,7 @@
 
 namespace prism::graphics {
 struct SkinPose;
+namespace rhi { struct RHIMeshAsset; }
 namespace animation { struct SkinningBindings; }
 
 /**
@@ -186,6 +187,9 @@ private:
      */
     rhi::ResourceHandle CreateBuffer(rhi::RHIDeviceBase* device, const void* data, u64 size, rhi::BufferType type);
 
+    // An invalid entity keeps a fully uploaded reserve out of the registry.
+    static RenderMesh* FromMeshAsset(rhi::RHIDeviceBase* device, const rhi::RHIMeshAsset& asset,
+                                    id::id_type entity);
     bool CreateInternal(rhi::RHIDeviceBase* device,
                         primal::id::id_type entityId,
                         const void* vertices, u32 vertexCount, u32 vertexStride,

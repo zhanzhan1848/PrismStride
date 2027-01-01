@@ -1729,6 +1729,10 @@ bool StandardRenderPipeline::TryShutdown() {
         return false;
     }
     if (s_instance == this) s_instance = nullptr;
+    for (auto* spare : {&spare_skin_, &spare_nanite_, &spare_lighting_}) {
+        if (*spare != handles::INVALID_COMMAND_BUFFER)
+            device_->DestroyCommandBuffer(std::exchange(*spare, handles::INVALID_COMMAND_BUFFER));
+    }
     skin_command_timing_.Shutdown(*device_);
     main_command_timing_.Shutdown(*device_);
     continuation_timing_.Shutdown(*device_);
@@ -4740,8 +4744,25 @@ void StandardRenderPipeline::ShutdownLumenPasses() {
 // Per-frame Update
 // ============================================================================
 
-bool StandardRenderPipeline::BeginMainCommand(FrameCommand& command, CommandGpuTiming& timing) {
-    const auto handle = device_->CreateCommandBuffer(CommandQueueType::Graphics);
+void StandardRenderPipeline::RecycleVulkanCommand(CommandBufferHandle handle, CommandBufferHandle& spare) {
+    auto* cmd = GetCommandBuffer(handle);
+    // The final graphics fence has fired. Also consume the individual fence of
+    // each preceding packet, retiring its staging blits before resetting it.
+    if (spare == handles::INVALID_COMMAND_BUFFER && cmd &&
+        (cmd->GetState() == CommandBufferState::Executed ||
+         (cmd->GetState() == CommandBufferState::Submitted && cmd->WaitForCompletion())) &&
+        cmd->Reset()) {
+        spare = handle;
+        return;
+    }
+    device_->DestroyCommandBuffer(handle);
+}
+
+bool StandardRenderPipeline::BeginMainCommand(FrameCommand& command, CommandGpuTiming& timing,
+                                               CommandBufferHandle* spare) {
+    const auto handle = spare && *spare != handles::INVALID_COMMAND_BUFFER
+        ? std::exchange(*spare, handles::INVALID_COMMAND_BUFFER)
+        : device_->CreateCommandBuffer(CommandQueueType::Graphics);
     if (handle == handles::INVALID_COMMAND_BUFFER) return false;
     auto* cmd = GetCommandBuffer(handle);
     if (!cmd || !cmd->Initialize() || !timing.BeginCommand(*device_, *cmd)) {
@@ -4906,7 +4927,7 @@ bool StandardRenderPipeline::UpdatePerFrame(RenderScene& scene, RenderView& view
             const auto previousMeshlets = geometry.GetMeshletRevision();
             // Only the untracked synchronous path above waited for device
             // idle. A pipeline-local fence cannot retire another view's reads.
-            const bool patchDraw = tryMotion && scene_snapshot_->LastUpdateWasPartial() &&
+            const bool patchDraw = tryMotion && scene_snapshot_->CanPatchDrawInstances() &&
                                    !track_resource_submissions_;
             if (cpu_stall_audit::Scope phase("render.draw_geometry");
                 geometry.IsInitialized() &&
@@ -5762,6 +5783,8 @@ void StandardRenderPipeline::ReserveTransientMesh(id::id_type geometry, u32 slot
     if (!nanite::GPUDrivenDrawPipeline::Get().IsBatchingEnabled() ||
         (force && *force == '1') || std::getenv("PRIMAL_SHADOW_NO_CULL")) slots = 0;
     scene_snapshot_->ReserveTransientMesh(geometry, slots);
+    if (forward_renderer_)
+        forward_renderer_->ReserveTransientMeshes(geometry, RenderSceneSnapshot::TransientUpdatesEnabled() ? slots : 0);
 }
 
 id::id_type StandardRenderPipeline::RegisterMeshEntity(id::id_type geometry_content_id,
@@ -6454,7 +6477,7 @@ void StandardRenderPipeline::ResizeSSAOForGBuffer(RenderGraph& graph, ResourceHa
 }
 
 bool StandardRenderPipeline::BuildRenderGraph(ResourceHandle backBuffer, u32 cbIdx, bool batchesRecorded,
-                                               PointCellBuild& pointBuild) {
+                                               PointCellBuild& pointBuild, bool reuseNanite) {
     sc_pass_available_this_frame_ = false;
     auto& graph = *renderGraph_;
     auto& gpuDraw = nanite::GPUDrivenDrawPipeline::Get();
@@ -6540,11 +6563,11 @@ bool StandardRenderPipeline::BuildRenderGraph(ResourceHandle backBuffer, u32 cbI
                 data.frame_count = frameCount_;
             };
             graph.AddPass<NanitePassData>("NaniteStaticDepth", RGPassType::Graphics, setupDepth,
-                [this](const NanitePassData& data, RenderGraphContext& ctx) {
+                [this, reuseNanite](const NanitePassData& data, RenderGraphContext& ctx) {
                     const auto jitter = nanite::GPUDrivenDrawPipeline::Get().RasterJitterNDC(
                         static_cast<u32>(data.frame_count), jitter_sample_offset_);
                     if (!data.culling_pipeline->RasterStaticOccluders(ctx.cmdBuffer, *data.scene_snapshot,
-                        data.view_matrix, data.proj_matrix, data.buffer_index, jitter)) ctx.Fail();
+                        data.view_matrix, data.proj_matrix, data.buffer_index, jitter, reuseNanite)) ctx.Fail();
                 });
             graph.AddPass<NanitePassData>("NaniteStaticHZB", RGPassType::Compute, setupDepth,
                 [](const NanitePassData& data, RenderGraphContext& ctx) {
@@ -12013,17 +12036,26 @@ void StandardRenderPipeline::Render(RenderScene& scene, RenderView& view,
     }
 
     auto& gpuDraw = nanite::GPUDrivenDrawPipeline::Get();
+    const char* early = std::getenv("PRIMAL_NANITE_EARLY_SUBMIT");
+    const bool canSplit = (!early || std::strcmp(early, "1") == 0) && !editor_mode_ && UsesWorldSurfaceMaterials() &&
+        device_->GetPlatform() == RHIPlatform::Vulkan && batch_main_view_ && !meshlet_page_draw_ &&
+        gpuDraw.HasOpaqueWorldCoverage();
+    const char* p0 = std::getenv("PRIMAL_NANITE_SUBMIT_P0");
+    const bool reuseNanite = canSplit && (!p0 || std::strcmp(p0, "1") == 0) &&
+        !main.cmd && culling_pipeline_ && culling_pipeline_->HasStaticOccluders() &&
+        AllowOrderedSegments() && nanite::GlobalSDF::Get().IsInitialized();
     PointCellBuild pointBuild;
     const auto prepare = [&] {
         renderGraph_->Clear(cbIdx);
         current_output_format_ = targetDesc.format;
-        if (!BuildRenderGraph(target, cbIdx, main.batchesRecorded, pointBuild)) return false;
+        if (!BuildRenderGraph(target, cbIdx, main.batchesRecorded, pointBuild, reuseNanite)) return false;
         renderGraph_->Compile();
         return true;
     };
     // Render owns the whole graphics frame, including the final completion
     // wait. A borrowed command has no such guarantee and stays synchronous.
-    // Keep a distinct query pair and ticket in whole-frame audit mode only.
+    // Submit skinning before graph construction for the opaque Vulkan path
+    // regardless of timing. Only audit mode attaches extra query pairs.
     struct SkinSubmission {
         RHIDeviceBase& device;
         CommandBufferHandle handle{handles::INVALID_COMMAND_BUFFER};
@@ -12040,12 +12072,16 @@ void StandardRenderPipeline::Render(RenderScene& scene, RenderView& view,
     const bool recordSkin = hasSkin && (device_->GetPlatform() == RHIPlatform::Vulkan ||
                                         device_->GetPlatform() == RHIPlatform::Metal);
     const bool separate = recordSkin && device_->GetPlatform() == RHIPlatform::Vulkan &&
-                          CommandGpuTiming::WholeFrameRequested();
+                          (reuseNanite || CommandGpuTiming::WholeFrameRequested());
+    const bool cachedSkin = reuseNanite && spare_skin_ != handles::INVALID_COMMAND_BUFFER;
+    const bool cachedPrefix = reuseNanite && spare_nanite_ != handles::INVALID_COMMAND_BUFFER;
+    const bool cachedLighting = reuseNanite && spare_lighting_ != handles::INVALID_COMMAND_BUFFER;
     bool built = true;
     if (separate) {
-        skin.handle = device_->CreateCommandBuffer(CommandQueueType::Graphics);
+        skin.handle = cachedSkin ? std::exchange(spare_skin_, handles::INVALID_COMMAND_BUFFER)
+                                 : device_->CreateCommandBuffer(CommandQueueType::Graphics);
         skin.cmd = skin.handle == handles::INVALID_COMMAND_BUFFER ? nullptr : GetCommandBuffer(skin.handle);
-        built = skin.cmd && skin.cmd->Reset() && skin_command_timing_.BeginCommand(*device_, *skin.cmd)
+        built = skin.cmd && (cachedSkin || skin.cmd->Reset()) && skin_command_timing_.BeginCommand(*device_, *skin.cmd)
             && gpuDraw.UpdateMergedSkinning(*scene_snapshot_, skin.cmd, cbIdx);
         if (built) {
             skin_command_timing_.End(*skin.cmd);
@@ -12063,7 +12099,7 @@ void StandardRenderPipeline::Render(RenderScene& scene, RenderView& view,
 
     recorded_temporal_ = true;
     if (!main.cmd) {
-        if (!BeginMainCommand(main)) {
+        if (!BeginMainCommand(main, main_command_timing_, reuseNanite ? &spare_nanite_ : nullptr)) {
             DiscardCurrentRecording(cbIdx);
             return;
         }
@@ -12079,10 +12115,7 @@ void StandardRenderPipeline::Render(RenderScene& scene, RenderView& view,
     // Only split the known opaque Player graph. Borrowed commands, editor
     // batches, streaming pages and masked materials keep their recording path.
     const auto& passes = renderGraph_->GetPasses();
-    const char* early = std::getenv("PRIMAL_NANITE_EARLY_SUBMIT");
-    const bool split = (!early || std::strcmp(early, "1") == 0) && !editor_mode_ && UsesWorldSurfaceMaterials() &&
-        device_->GetPlatform() == RHIPlatform::Vulkan && batch_main_view_ && !meshlet_page_draw_ &&
-        gpuDraw.HasOpaqueWorldCoverage() && passes.size() > 4 &&
+    const bool split = canSplit && passes.size() > 4 &&
         passes[0]->GetName() == "NaniteStaticDepth" && passes[1]->GetName() == "NaniteStaticHZB" &&
         passes[2]->GetName() == "NaniteCulling" && passes[3]->GetName() == "NaniteSceneRender" &&
         passes[4]->GetName() == "GlobalSDF_Voxelization";
@@ -12093,6 +12126,12 @@ void StandardRenderPipeline::Render(RenderScene& scene, RenderView& view,
         PRIMAL_LOG_STREAM(Info, "Render") << "[NaniteSubmit] split=" << split
             << " world=" << UsesWorldSurfaceMaterials() << " batch=" << batch_main_view_ << " page=" << meshlet_page_draw_
             << " opaque=" << gpuDraw.HasOpaqueWorldCoverage() << " prefix=" << prefix;
+    }
+    if (canSplit && frameCount_ < 6) {
+        PRIMAL_LOG_STREAM(Info, "Render") << "[NaniteSubmitP0] enabled=" << reuseNanite << " split=" << split
+            << " early_skin=" << separate << " timed=" << CommandGpuTiming::WholeFrameRequested()
+            << " reused_skin=" << cachedSkin << " reused_prefix=" << cachedPrefix
+            << " reused_main=" << cachedLighting;
     }
     FrameCommand continuation;
     bool prefixEnded = false;
@@ -12106,7 +12145,7 @@ void StandardRenderPipeline::Render(RenderScene& scene, RenderView& view,
         prefix.cmdBuffer = main.owned; // Internal fence. Only the last submit signals the frame.
         if (!device_->Submit(prefix)) return nullptr;
         nanite_prefix_ = main.owned;
-        if (!BeginMainCommand(continuation, continuation_timing_)) return nullptr;
+        if (!BeginMainCommand(continuation, continuation_timing_, reuseNanite ? &spare_lighting_ : nullptr)) return nullptr;
         // Same graphics queue. Preserve the graph's image transitions and
         // order earlier writes, including SSBOs, before downstream accesses.
         continuation.cmd->MemoryBarrier(PipelineStage::AllCommands | PipelineStage::Host,
@@ -12204,7 +12243,13 @@ void StandardRenderPipeline::Render(RenderScene& scene, RenderView& view,
     if (split) {
         stats_.drawCallCount += main.cmd->GetStats().drawCallCount;
         stats_.gpuFrameTimeMs += main.cmd->GetStats().commandExecutionTime;
-        RetireNanitePrefix();
+        if (reuseNanite) {
+            if (skin.handle != handles::INVALID_COMMAND_BUFFER)
+                RecycleVulkanCommand(std::exchange(skin.handle, handles::INVALID_COMMAND_BUFFER), spare_skin_);
+            RecycleVulkanCommand(std::exchange(nanite_prefix_, handles::INVALID_COMMAND_BUFFER), spare_nanite_);
+        } else {
+            RetireNanitePrefix();
+        }
     }
     stats_.passExecutionTimes = renderGraph_->GetPassExecutionTimes();
     stats_.timestampRecordingSequence = renderGraph_->GetTimestampRecordingSequence();
@@ -12223,7 +12268,8 @@ void StandardRenderPipeline::Render(RenderScene& scene, RenderView& view,
         gpuOptimizer_->Update(frameCount_, 16.6f / 1000.0f);
     }
 
-    device_->DestroyCommandBuffer(cmdHandle);
+    if (split && reuseNanite) RecycleVulkanCommand(cmdHandle, spare_lighting_);
+    else device_->DestroyCommandBuffer(cmdHandle);
 
     frameCount_++;
 

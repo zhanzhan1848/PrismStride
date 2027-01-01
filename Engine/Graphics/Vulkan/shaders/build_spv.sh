@@ -190,10 +190,19 @@ freshness_candidates_for_spv() {
         */CardCapture_writer.frag.spv|*/CardCapture_geometry.frag.spv)
             printf '%s\n' "$DEST_DIR/Nanite/CardCapture.frag"
             ;;
-        */DDGIGIGather_source.comp.spv|*/DDGIGIGather_sdf.comp.spv)
+        */DDGITraceSDF_transport.comp.spv)
+            printf '%s\n' "$DEST_DIR/Lumen/DDGITraceSDF.comp"
+            ;;
+        */SSGITrace_transport.comp.spv)
+            printf '%s\n' "$DEST_DIR/Lumen/SSGITrace.comp"
+            ;;
+        */SurfaceCacheLightEval_world_transport.comp.spv)
+            printf '%s\n' "$DEST_DIR/Lumen/SurfaceCacheLightEval.comp"
+            ;;
+        */DDGIGIGather_source.comp.spv|*/DDGIGIGather_sdf.comp.spv|*/DDGIGIGather_transport.comp.spv)
             printf '%s\n' "$DEST_DIR/Lumen/DDGIGIGather.comp"
             ;;
-        */DDGITraceFinalize_measured_geometry.comp.spv|*/DDGITraceFinalize_measured_geometry_pathdbg.comp.spv)
+        */DDGITraceFinalize_measured_geometry.comp.spv|*/DDGITraceFinalize_measured_geometry_pathdbg.comp.spv|*/DDGITraceFinalize_transport*.comp.spv)
             printf '%s\n' "$DEST_DIR/Lumen/DDGITraceFinalize.comp"
             ;;
         */DDGITraceFinalize_pathdbg.comp.spv)
@@ -1480,6 +1489,7 @@ if ! glslangValidator --quiet -V -DSC_BOUNDARY_CONSUMER=1 -DSC_GEOMETRY_FIRST=1 
 fi
 
 # Geometry bindings adapter is generated from the canonical query helper.
+"$SHADER_PYTHON" "$DEST_DIR/../../../../scripts/build_surface_transport_spv.py" || SPV_FAILURES=$((SPV_FAILURES+1))
 if ! "$SHADER_PYTHON" "$DEST_DIR/../../../../scripts/build_ddgi_instance_cache_spv.py"; then
     SPV_FAILURES=$((SPV_FAILURES+1))
 fi

@@ -14,6 +14,7 @@
 #include <exception>
 #include "Graphics/Fluid/OceanMesh.h"
 #include "Graphics/Lumen/DDGIFitGrid.h"
+#include "Graphics/Lumen/SurfaceTransport.h"
 #include "Graphics/RenderPipeline/RenderPasses/ForwardPass.h"
 #include "Graphics/RenderPipeline/RenderPasses/PostProcess/SSAOPass.h"
 #include "Graphics/RenderPipeline/RenderPasses/PostProcess/BloomPass.h"
@@ -3168,7 +3169,8 @@ void StandardRenderPipeline::SelfLoadPipelineShaders() {
         // paths. Keep their original gather module and descriptor layout.
         const auto* rayMode = std::getenv("DDGI_RAY_SAMPLE");
         const bool sdfGather = platform == rhi::RHIPlatform::Vulkan && rayMode && std::atoi(rayMode) == 8;
-        load(sdfGather ? "Lumen/DDGIGIGather_sdf.comp" : "Lumen/DDGIGIGather.comp",
+        load(lumen::UseSurfaceTransport(platform) ? "Lumen/DDGIGIGather_transport.comp" :
+             sdfGather ? "Lumen/DDGIGIGather_sdf.comp" : "Lumen/DDGIGIGather.comp",
              nullptr, nullptr, "gi_gather", ShaderStage::Compute, gi_gather_shader_,
              "ddgi_gi_gather");
         load("Lumen/FusionIndirect", nullptr, nullptr, "fusion_indirect", ShaderStage::Pixel, fusion_indirect_ps_,
@@ -4325,7 +4327,9 @@ void StandardRenderPipeline::InitializeLumenPasses() {
                 << " measured_far_gather_supported=0" << std::endl;
             auto vol = std::make_unique<lumen::LumenDDGIPass>();
             if (!vol->Initialize(device_, vp)) {
-                PRIMAL_LOG_STREAM(Error, "Render") << "[Lumen] DDGI volume " << vi << " init failed (skipping)" << std::endl;
+                PRIMAL_LOG_STREAM(Error, "Render") << "[Lumen] DDGI volume " << vi << " init failed" << std::endl;
+                // Never promote a far field to the near measured source.
+                if (vi == 0 && lumen::UseSurfaceTransport(device_->GetPlatform())) break;
                 continue;
             }
             vol->SetDynamicMode(true);   // Mode 11: runtime SDF trace
@@ -7107,6 +7111,10 @@ bool StandardRenderPipeline::BuildRenderGraph(ResourceHandle backBuffer, u32 cbI
             frameData.ddgi_depth = ddgi_pass_->GetDepthBufferBySlot(ddgiSlots.previousIndex);
             // GI 根治 Phase 3.2: 同源 openSky 统计（天空分类）。
             frameData.ddgi_opensky = ddgi_pass_->GetOpenSkyBuffer();
+            if (ddgi_pass_->UsesMeasuredVisibility() && ddgi_pass_->GetLastUpdateCount() &&
+                vol.SdfVoxelSizes[2].w == 1.0f &&
+                frameData.frame_index && vol.FrameIndex == frameData.frame_index - 1u)
+                frameData.ddgi_relocated_origins = ddgi_pass_->GetRelocatedOriginsBuffer();
             frameData.ddgi_origin = {vol.ProbeOrigin.x, vol.ProbeOrigin.y, vol.ProbeOrigin.z};
             frameData.ddgi_spacing = vol.ProbeSpacing;
             frameData.ddgi_counts[0] = vol.ProbeCounts[0];
@@ -10367,6 +10375,10 @@ void StandardRenderPipeline::RenderWithCommandBuffer(
                 frameData.ddgi_depth = ddgi_pass_->GetDepthBufferBySlot(ddgiSlots.previousIndex);
                 // GI 根治 Phase 3.2: 同源 openSky 统计（twin 站点同步）。
                 frameData.ddgi_opensky = ddgi_pass_->GetOpenSkyBuffer();
+                if (ddgi_pass_->UsesMeasuredVisibility() && ddgi_pass_->GetLastUpdateCount() &&
+                    vol.SdfVoxelSizes[2].w == 1.0f &&
+                    frameData.frame_index && vol.FrameIndex == frameData.frame_index - 1u)
+                    frameData.ddgi_relocated_origins = ddgi_pass_->GetRelocatedOriginsBuffer();
                 frameData.ddgi_origin = {vol.ProbeOrigin.x, vol.ProbeOrigin.y, vol.ProbeOrigin.z};
                 frameData.ddgi_spacing = vol.ProbeSpacing;
                 frameData.ddgi_counts[0] = vol.ProbeCounts[0];

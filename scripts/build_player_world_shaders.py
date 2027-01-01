@@ -11,6 +11,7 @@ sys.dont_write_bytecode = True
 sys.path.insert(0, str(VK / 'Nanite'))
 from build_world_surface import surface_fragment, masked_shadow, ordered_shadow, build_masked_visibility
 from build_builtin_scene_shaders import build_vulkan_multilight
+from build_surface_transport_spv import build_surface_transport
 from build_vulkan_tangent_frame_spv import HELPER as unpack_tangent, replace_once
 
 
@@ -231,6 +232,7 @@ def main():
     for folder in ('Nanite', 'Forward', 'Lumen'):
         (out / folder).mkdir(parents=True, exist_ok=True)
     build_vulkan_multilight(out / 'Forward/DeferredMultiLightArray.frag.spv', args.naga)
+    build_surface_transport(out / 'Lumen', args.glslang)
     equirect = ROOT / 'Engine/Graphics/Dawn/shaders/IBL_EquirectangularToCube.wgsl'
     subprocess.run([args.naga, equirect, out / 'IBL_EquirectangularToCube.spv'], check=True)
     wgsl = out / 'Nanite/GPUDrivenDrawWorld.frag.wgsl'

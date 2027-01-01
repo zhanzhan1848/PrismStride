@@ -1386,9 +1386,15 @@ void ddgi_gi_gather() {
                     result *= visibilityConfidence;
                 }
 #else
+#ifdef PRIMAL_SURFACE_TRANSPORT
+                // A single fully supported trilinear neighbour (1/8) can
+                // carry the estimate. Weaker evidence fades to zero as in SC.
+                result *= min(1.0, totalW / 0.125);
+#else
                 // SDF confidence includes discretization error. Soften partial
                 // support without assigning any energy to unsupported pixels.
                 result *= sdfVisibility ? sqrt(visibilityConfidence) : visibilityConfidence;
+#endif
 #endif
                 // B13 (2026-09-11): sky-leak ambient floor REMOVED — same B12
                 // rationale (fused-supply transport B11 made the leak proxies
@@ -1396,6 +1402,22 @@ void ddgi_gi_gather() {
                 // in-volume pixel's gi at ~0.16 post-π, flattening dark
                 // pockets. Negative SH reconstruction now clamps to 0 only.
                 vec3 diffOut = max(result * PROBE_SH_RAD_TO_IRRAD, vec3(0.0));
+#ifdef PRIMAL_SURFACE_TRANSPORT
+                // A probe high in a cell can see sky through an opening that
+                // the receiver cannot. Limit HDR outliers in partially
+                // supported, enclosed cells only. This is a reconstruction
+                // heuristic for the reference exposure, not a visibility
+                // verdict. Never feed the filtered value back to the probes.
+                if (exactVisibility && classifyEnable) {
+                    const float indoorShoulder = 0.16;
+                    float energy = dot(diffOut, vec3(0.2126, 0.7152, 0.0722));
+                    float enclosure = 1.0 - 0.55 * smoothstep(0.05, 0.25, pixOpen);
+                    float sparse = 1.0 - smoothstep(0.8, 1.0, visibilityConfidence);
+                    float indoors = 1.0 - smoothstep(0.35, 0.5, pixOpen);
+                    float strength = energy * enclosure * indoors * sparse / indoorShoulder;
+                    diffOut *= inversesqrt(1.0 + strength * strength);
+                }
+#endif
                 imageStore(output_tex, ivec2(tid), vec4(diffOut, measuredVisibility && !(totalW > 0.0) ? 0.0 : 1.0));
 
                 if (sel == 0) {

@@ -215,6 +215,9 @@ struct SurfaceCacheFrameData {
     // GI 能量根治方案 Phase 3.2: 每探针 openSky 统计（卡片 texel gather 的
     // 天空分类）；INVALID = 分类关闭。
     rhi::ResourceHandle ddgi_opensky{ rhi::handles::INVALID_RESOURCE };
+    // Single-buffered, read before the next trace. Only supplied for a
+    // matching previous-frame measured DDGI update.
+    rhi::ResourceHandle ddgi_relocated_origins{ rhi::handles::INVALID_RESOURCE };
     math::v3   ddgi_origin{};
     float      ddgi_spacing = 0.0f;
     uint32_t   ddgi_counts[3] = {0, 0, 0};

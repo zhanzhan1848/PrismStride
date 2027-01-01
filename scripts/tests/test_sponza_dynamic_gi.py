@@ -58,6 +58,16 @@ class SponzaPreset(unittest.TestCase):
             preset.main_scene(project).write_text(json.dumps(scene))
             a = preset.play_environment(project, "ssgi")
             b = preset.play_environment(project, "bounce")
+            legacy = preset.play_environment(project, "ssgi", surface_transport=False)
+            self.assertEqual(legacy["DDGI_RAY_SAMPLE"], "8")
+            self.assertNotIn("DDGI_MEASURED_GEOMETRY", legacy)
+            self.assertEqual(legacy["PRIMAL_DDGI_SURFACE_TRANSPORT"], "0")
+            self.assertEqual(b.pop("PRIMAL_DDGI_SURFACE_TRANSPORT"), "0")
+            self.assertEqual(b.pop("DDGI_RAY_SAMPLE"), "8")
+            self.assertNotIn("DDGI_MEASURED_GEOMETRY", b)
+            self.assertEqual(a.pop("DDGI_RAY_SAMPLE"), "7")
+            self.assertEqual(a.pop("DDGI_MEASURED_GEOMETRY"), "1")
+            self.assertEqual(a.pop("PRIMAL_DDGI_SURFACE_TRANSPORT"), "1")
             self.assertEqual(a.pop("PRIMAL_WORLD_BOUNCE_SAMPLES"), "0")
             self.assertEqual(b.pop("PRIMAL_WORLD_BOUNCE_SAMPLES"), "256")
             self.assertEqual(a, b)
@@ -67,7 +77,6 @@ class SponzaPreset(unittest.TestCase):
             self.assertEqual(a["PRIMAL_NANITE_STATIC_HZB"], "auto")
             self.assertEqual(a["PRIMAL_SC_REUSE_PROBE_VISIBILITY"], "1")
             self.assertEqual(a["PRIMAL_SC_EXACT_CARD_CHANGES"], "1")
-            self.assertEqual(a["DDGI_RAY_SAMPLE"], "8")
             self.assertEqual(a["DDGI_LOWER_ENV_SCALE"], "0.1")
             self.assertEqual(a["PRIMAL_GI_SKY_INTENSITY"], "2")
             self.assertEqual(a["PRIMAL_VK_WORLD_SKY_SAMPLES"], "0")
@@ -76,7 +85,7 @@ class SponzaPreset(unittest.TestCase):
             for feature in ("MIXED_STATIC", "ORDERED_63", "SKINNED_63", "EARLY_MIXED", "BATCH_OPAQUE"):
                 self.assertEqual(a["PRIMAL_NANITE_" + feature], "1")
             self.assertEqual(preset.play_environment(project, "ssgi", follow=True),
-                             dict(a, PRIMAL_SPONZA_FOLLOW="1", PRIMAL_WORLD_BOUNCE_SAMPLES="0"))
+                             dict(preset.play_environment(project, "ssgi"), PRIMAL_SPONZA_FOLLOW="1"))
             self.assertEqual(a["PRIMAL_VK_WORLD_BOUNCE_REFERENCE"], "0")
 
             sun, = [e for e in scene["Entities"] if e["Name"] == "Sun"]
@@ -107,8 +116,10 @@ class SponzaPreset(unittest.TestCase):
             env = launch.call_args.kwargs["env"]
             self.assertEqual(env["PRIMAL_GI_SKY_INTENSITY"], "2")
             self.assertEqual(env["PRIMAL_VK_WORLD_SKY_SAMPLES"], "0")
-            self.assertEqual(env["DDGI_RAY_SAMPLE"], "8")
-            for key in ("PRIMAL_SC_TILE_SKY_OVERRIDE", "DDGI_LEGACY_CONSUMERS", "DDGI_MEASURED_GEOMETRY",
+            self.assertEqual(env["DDGI_RAY_SAMPLE"], "7")
+            self.assertEqual(env["DDGI_MEASURED_GEOMETRY"], "1")
+            self.assertEqual(env["PRIMAL_DDGI_SURFACE_TRANSPORT"], "1")
+            for key in ("PRIMAL_SC_TILE_SKY_OVERRIDE", "DDGI_LEGACY_CONSUMERS",
                         "DDGI_PATH_DEBUG", "PRIMAL_DDGI_GEOMETRY_VISIBILITY", "PRIMAL_DDGI_GEOMETRY_QUERY_KERNEL"):
                 self.assertNotIn(key, env)
             self.assertEqual(env["PRIMAL_NANITE_STATIC_HZB"], "0")
@@ -119,3 +130,14 @@ class SponzaPreset(unittest.TestCase):
             self.assertEqual(env["PRIMAL_SC_REUSE_PROBE_VISIBILITY"], "0")
             self.assertEqual(env["PRIMAL_NANITE_MIXED_STATIC"], "1")
             self.assertEqual(env["PRIMAL_NANITE_ORDERED_63"], "1")
+
+            with mock.patch.dict(os.environ, dict(inherited, PRIMAL_DDGI_SURFACE_TRANSPORT="0"), clear=True), \
+                    mock.patch("sys.argv", ["preset", "run", str(project), "--", "play"]), \
+                    mock.patch.object(preset.subprocess, "run") as launch:
+                preset.main()
+            rollback = launch.call_args.kwargs["env"]
+            self.assertEqual(rollback["PRIMAL_DDGI_SURFACE_TRANSPORT"], "0")
+            self.assertEqual(rollback["DDGI_RAY_SAMPLE"], "8")
+            self.assertNotIn("DDGI_MEASURED_GEOMETRY", rollback)
+            self.assertNotIn("PRIMAL_DDGI_GEOMETRY_VISIBILITY", rollback)
+            self.assertEqual(rollback["PRIMAL_NANITE_STATIC_HZB"], "0")

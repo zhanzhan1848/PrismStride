@@ -19,6 +19,42 @@ bool ddgiMeasuredOwnerCandidate(SurfaceCacheCard card, uint owner, bool ownerKno
        card.atlas_offset_x>=uint(ds.x)||card.atlas_offset_y>=uint(ds.y)||
        card.resolution>uint(ds.x)-card.atlas_offset_x||
        card.resolution>uint(ds.y)-card.atlas_offset_y) return false;
+#ifdef PRIMAL_SURFACE_TRANSPORT
+    // UV measures from the card edge. Filter at texel centres and qualify
+    // every tap before interpolation, including taps with zero radiance.
+    ivec2 lo = ivec2(card.atlas_offset_x, card.atlas_offset_y);
+    ivec2 hi = lo + ivec2(card.resolution);
+    ivec2 base = ivec2(floor(uv - 0.5));
+    vec2 f = fract(uv - 0.5);
+    float footprint = max(0.002, 2.0 * length(card.extent.xyz) / float(card.resolution));
+    float weight = 0.0;
+    for (int i = 0; i < 4; ++i) {
+        ivec2 offset = ivec2(i & 1, i >> 1);
+        ivec2 p = base + offset;
+        if (any(lessThan(p, lo)) || any(greaterThanEqual(p, hi))) continue;
+        vec2 w = mix(1.0 - f, f, vec2(offset));
+        float contribution = w.x * w.y;
+        if (contribution <= 0.0) continue;
+        float d = texelFetch(depth_atlas, p, 0).r;
+        if (d < 0.0 || isnan(d) || isinf(d)) continue;
+        vec3 delta = cardTexelToWorld(uvec2(p), d, card) - hitPos;
+        float along = dot(delta, n);
+        float lateral = length(delta - n * along);
+        if (!(abs(along) <= 0.002 && lateral <= footprint)) {
+            reject = 15u;
+            continue;
+        }
+        vec4 light = texelFetch(lighting_atlas, p, 0);
+        if (light.a <= 0.5 || any(isnan(light)) || any(isinf(light))) continue;
+        radiance += contribution * light.rgb;
+        weight += contribution;
+        key = min(key, lateral + abs(along));
+    }
+    if (weight <= 0.0) return false;
+    radiance /= weight;
+    reject = 0u;
+    return true;
+#else
     uvec2 texel=uvec2(clamp(uv,vec2(card.atlas_offset_x,card.atlas_offset_y),
         vec2(card.atlas_offset_x+card.resolution-1u,card.atlas_offset_y+card.resolution-1u)));
     float depth=texelFetch(depth_atlas,ivec2(texel),0).r;
@@ -34,4 +70,5 @@ bool ddgiMeasuredOwnerCandidate(SurfaceCacheCard card, uint owner, bool ownerKno
        length(delta-n*along)>max(footprint,0.002)) {reject=15u;return false;}
     radiance=light.rgb;key=length(delta-n*along)+abs(along);reject=0u;
     return true; // includes valid black; a failed source never changes depth
+#endif
 }

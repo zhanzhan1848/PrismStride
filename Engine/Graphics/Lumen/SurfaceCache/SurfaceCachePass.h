@@ -424,6 +424,7 @@ private:
     bool world_lights_ = false;
     rhi::ResourceHandle sun_visibility_cache_{rhi::handles::INVALID_RESOURCE};
     bool shadow_atlas_ = false;
+    bool surface_transport_ = false;
     bool geometry_first_requested_ = false;
     bool p1_tile_ema_ = false;  // Opt-in Vulkan resolve instrumentation, fixed for this pipeline.
     ray_geometry::SceneBVH geometry_scene_;

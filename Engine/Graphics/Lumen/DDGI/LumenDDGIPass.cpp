@@ -1,5 +1,6 @@
 #include "Graphics/Utilities/CPUStallAudit.h"
 #include "Graphics/Lumen/PassResourceRelease.h"
+#include "Graphics/Lumen/SurfaceTransport.h"
 #include "Graphics/Lumen/SurfaceCache/SurfaceCachePass.h"
 // R3（MSVC C1001 预防性拆分）：shader 装载/诊断读回辅助已搬至独立 TU
 // （LoadShaderBytecode / DumpRelocatedOriginStats，逐字搬移，行为零变化）。
@@ -261,6 +262,10 @@ bool LumenDDGIPass::InitializeResources(RHIDeviceBase* device, const DDGIRuntime
     const char* measuredGeometryEnv=std::getenv("DDGI_MEASURED_GEOMETRY");
     measured_geometry_requested_=UsesMeasuredVisibility() && measuredGeometryEnv &&
         std::strcmp(measuredGeometryEnv,"1")==0;
+    if (UseSurfaceTransport(device_->GetPlatform()) && !measured_geometry_requested_) {
+        PRIMAL_LOG_STREAM(Error, "Render") << "[LumenDDGI] surface transport requires measured geometry and 128 rays per probe";
+        return false;
+    }
 
     // R68 run108 裁决：mode 7 与 measured 几何强耦合——cameraPos.w==7 令
     // gather shader（DDGIGIGather.comp:549）硬走 measured 分支，而 binding 19
@@ -545,10 +550,11 @@ bool LumenDDGIPass::InitializeResources(RHIDeviceBase* device, const DDGIRuntime
             << "[LumenDDGI] mode 8 requires split SDF trace and finalize, falling back to mode 0";
         ray_sample_mode_ = 0u;
     }
-    if (device_->GetPlatform() == RHIPlatform::D3D12 && measured_geometry_requested_ &&
+    if ((device_->GetPlatform() == RHIPlatform::D3D12 || UseSurfaceTransport(device_->GetPlatform())) &&
+        measured_geometry_requested_ &&
         (sdf_trace_pipeline_ == handles::INVALID_PIPELINE || finalize_pipeline_ == handles::INVALID_PIPELINE ||
          depth_pipeline_ == handles::INVALID_PIPELINE || irradiance_pipeline_ == handles::INVALID_PIPELINE)) {
-        PRIMAL_LOG_STREAM(Error, "Render") << "[LumenDDGI] D3D12 measured update pipeline unavailable";
+        PRIMAL_LOG_STREAM(Error, "Render") << "[LumenDDGI] measured split update pipeline unavailable";
         return false;
     }
     if (depth_provenance_enabled_ && depth_pipeline_==handles::INVALID_PIPELINE) {
@@ -1743,10 +1749,16 @@ void LumenDDGIPass::CreatePipelines() {
             (std::string(name) == "DDGITraceFinalize")) {
             effectiveName = "DDGITraceFinalize_legacy";
         }
-        if (measured_geometry_requested_ && std::string(name)=="DDGITraceSDF")
-            effectiveName="DDGITraceSDF_measured_geometry";
+        if (measured_geometry_requested_ && std::string(name)=="DDGITraceSDF") {
+            const char* fullField = std::getenv("PRIMAL_DDGI_TRANSPORT_FULL_FIELD");
+            effectiveName=UseSurfaceTransport(device_->GetPlatform()) &&
+                !std::getenv("DDGI_PATH_DEBUG") && !(fullField && std::strcmp(fullField, "1") == 0)
+                ? "DDGITraceSDF_transport" : "DDGITraceSDF_measured_geometry";
+        }
         if (measured_geometry_requested_ && std::string(name)=="DDGITraceFinalize")
-            effectiveName=std::getenv("DDGI_PATH_DEBUG") ? "DDGITraceFinalize_measured_geometry_pathdbg" : "DDGITraceFinalize_measured_geometry";
+            effectiveName=UseSurfaceTransport(device_->GetPlatform())
+                ? (std::getenv("DDGI_PATH_DEBUG") ? "DDGITraceFinalize_transport_pathdbg" : "DDGITraceFinalize_transport")
+                : (std::getenv("DDGI_PATH_DEBUG") ? "DDGITraceFinalize_measured_geometry_pathdbg" : "DDGITraceFinalize_measured_geometry");
         auto code = LoadShaderBytecode(effectiveName.c_str(), device_);
         if (code.empty()) return handles::INVALID_SHADER;
         if (device_->GetPlatform() == RHIPlatform::Metal && measured_geometry_requested_ &&

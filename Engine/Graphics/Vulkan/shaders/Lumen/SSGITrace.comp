@@ -57,7 +57,11 @@ layout(set = 0, binding = 6, std140) uniform SSGIParams {
 // --- Constants ---
 const float PI_VAL = 3.14159265358979;
 const uint  MAX_STEPS    = 64;
+#ifdef PRIMAL_SURFACE_TRANSPORT
+const float MAX_RADIANCE = 6.0;
+#else
 const float MAX_RADIANCE = 2.0;
+#endif
 
 // --- Helpers ---
 float hash(vec2 p) {
@@ -144,7 +148,12 @@ bool traceRayHZB(vec2 origin_uv, vec3 ray_origin_view, vec3 ray_dir_view,
             if (mip == 0u) {
                 if (rayDepthLinear <= sceneDepthLinear + params.thickness) {
                     hit_uv = sample_uv;
+#ifdef PRIMAL_SURFACE_TRANSPORT
+                    // A short bounce on a distant wall still travels only t.
+                    hit_depth = t;
+#else
                     hit_depth = sceneDepthLinear;
+#endif
                     return true;
                 }
             } else {
@@ -219,6 +228,11 @@ void ssgi_trace() {
                 ivec2 colorSize = textureSize(prev_frame_color, 0);
                 vec2 colorCoord = hit_uv * vec2(colorSize);
                 ivec2 ci0 = clamp(ivec2(floor(colorCoord)), ivec2(0), colorSize - ivec2(1));
+#ifdef PRIMAL_SURFACE_TRANSPORT
+                // The level-zero depth test only qualified this pixel. Its
+                // neighbours may belong to a different surface or the sky.
+                vec3 hit_color = texelFetch(prev_frame_color, ci0, 0).rgb;
+#else
                 ivec2 ci1 = clamp(ci0 + ivec2(1), ivec2(0), colorSize - ivec2(1));
                 vec2 f = fract(colorCoord);
 
@@ -227,11 +241,20 @@ void ssgi_trace() {
                 vec3 c01 = texelFetch(prev_frame_color, ivec2(ci0.x, ci1.y), 0).rgb;
                 vec3 c11 = texelFetch(prev_frame_color, ci1, 0).rgb;
                 vec3 hit_color = mix(mix(c00, c10, f.x), mix(c01, c11, f.x), f.y);
+#endif
 
+#ifdef PRIMAL_SURFACE_TRANSPORT
+                // Bound bright hits once in luminance. Per-channel clipping
+                // desaturates a lit source and the old penalty inverted it.
+                hit_color = max(hit_color, vec3(0.0));
+                float hitLum = dot(hit_color, vec3(0.2126, 0.7152, 0.0722));
+                vec3 clamped = hit_color * (MAX_RADIANCE / max(MAX_RADIANCE, hitLum));
+#else
                 vec3 clamped = min(hit_color, vec3(MAX_RADIANCE));
                 float hitLum = dot(clamped, vec3(0.2126, 0.7152, 0.0722));
                 float brightPenalty = 1.0 / (1.0 + max(hitLum - 1.0, 0.0) * 2.0);
                 clamped *= brightPenalty;
+#endif
 
                 float distAttenuation = 1.0 - smoothstep(params.max_trace_distance * 0.7,
                                                          params.max_trace_distance,

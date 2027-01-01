@@ -230,15 +230,26 @@ bool geometryBox(GeometryNode n,vec3 o,vec3 d,float nearT,float farT) {
     } return true;
 }
 #ifndef SC_GEO_NONZERO_ONLY
+#ifdef PRIMAL_SURFACE_TRANSPORT
+#define SC_GEO_NONZERO_ONLY true
+#else
 #define SC_GEO_NONZERO_ONLY false
+#endif
 #endif
 // This is exactly the original nonzero-axis branch, in the same axis order.
 // Only finite directions with all three components nonzero use it.
 bool geometryBoxNonzero(GeometryNode n,vec3 o,vec3 d,float nearT,float farT) {
+#ifdef PRIMAL_SURFACE_TRANSPORT
+    // The caller has excluded zero axes. Test all three slabs together.
+    vec3 a = (n.lo.xyz - o) / d, b = (n.hi.xyz - o) / d;
+    vec3 lo = min(a,b), hi = max(a,b);
+    return max(max(nearT,lo.x),max(lo.y,lo.z)) <= min(min(farT,hi.x),min(hi.y,hi.z));
+#else
     for(uint k=0u;k<3u;++k) {
         float a=(n.lo[k]-o[k])/d[k], b=(n.hi[k]-o[k])/d[k];
         nearT=max(nearT,min(a,b)); farT=min(farT,max(a,b)); if(nearT>farT)return false;
     } return true;
+#endif
 }
 #include "DDGIMeasuredFirstHit.glsl"
 
@@ -639,7 +650,7 @@ bool ddgiDetailRefine(vec3 probePos, vec3 rayDir, inout float t, out vec3 outN) 
 // Main
 // ----------------------------------------------------------------------------
 
-#if !defined(DDGI_FIRST_SURFACE) && !defined(DDGI_MEASURED_GEOMETRY) && !defined(PRIMAL_SDF_CONE)
+#if defined(PRIMAL_SURFACE_TRANSPORT) || (!defined(DDGI_FIRST_SURFACE) && !defined(DDGI_MEASURED_GEOMETRY) && !defined(PRIMAL_SDF_CONE))
 #define DDGI_GROUP_RELOCATION 1
 shared vec3 sharedProbePosition;
 #endif
@@ -667,6 +678,27 @@ void ddgi_trace_sdf() {
     uvec3 counts = volume.ProbeCounts.xyz;
     uvec3 gc = ddgiProbeGridCoord(probeIdx, counts);
     vec3 probePos = ddgiProbeWorldPos(gc, volume.ProbeOrigin.xyz, volume.ProbeSpacing);
+#ifdef PRIMAL_SURFACE_TRANSPORT
+    // Both screen and card gathers select the eight neighbours of a world
+    // surface in the ORIGINAL grid. Retain that cell plus one cell for
+    // relocation and boundary motion. Never classify unused grid space as
+    // open sky. The full measured variant remains available for field audits.
+    if (volume.SdfVoxelSizes[2].w == 1.0 && geometryTop.data.length() > 0 &&
+        volume.Albedo.w <= 0.5 && volume.ProbeSpacing > 0.0) {
+        GeometryNode root = geometryTop.data[0];
+        float margin = 2.0 * volume.ProbeSpacing;
+        if (any(lessThan(probePos, root.lo.xyz - margin)) ||
+            any(greaterThan(probePos, root.hi.xyz + margin))) {
+            if (tid == 0u) robuf.relocated_origin[probeIdx] = vec4(probePos, 0.0);
+            for (uint i = tid; i < volume.RaysPerProbe; i += 64u) {
+                uint slot = group_id * volume.RaysPerProbe + i;
+                hn.hit_normal[slot] = vec4(0.0);
+                hd.hit_distance[slot] = -1.0;
+            }
+            return;
+        }
+    }
+#endif
     // Relocate buried ray origins (see ddgiRelocateProbeOrigin).
     float originState = 1.0;
 #ifdef DDGI_GROUP_RELOCATION

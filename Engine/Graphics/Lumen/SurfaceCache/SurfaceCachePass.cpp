@@ -13,6 +13,7 @@
 #include "SparseUploadRanges.h"
 #include "Engine/Graphics/Lumen/GIWarmup.h"
 #include "Graphics/Lumen/GIDebugParams.h"
+#include "Graphics/Lumen/SurfaceTransport.h"
 #include <cstdlib>
 #include <chrono>
 #include "Engine/Graphics/Lumen/DDGISlotMap.h"
@@ -754,6 +755,8 @@ bool SurfaceCachePass::Initialize(RHIDeviceBase* device, const LumenConfig& conf
         !config.surface_cache_max_cards) return false;
 
     device_ = device;
+    surface_transport_ = world_lights_ && shadow_atlas_ &&
+        UseSurfaceTransport(device_->GetPlatform()) && WantsWorldShadowMap(device_->GetPlatform());
     struct InitRollback {
         SurfaceCachePass& pass;
         ~InitRollback() { if (!pass.IsInitialized()) pass.Shutdown(); }
@@ -2400,6 +2403,12 @@ void SurfaceCachePass::CreateDescriptorSetLayouts() {
         }
         utils::ExactComputeReads(device_->GetPlatform(), layoutBindings.data(), layoutBindings.size(),
                                  {5, 6, 7, 15, 17, 18, 19, 20, 21, 29, 31, 32, 33});
+        if (surface_transport_) {
+            DescriptorSetLayoutBinding origins{35, DescriptorType::StorageBuffer, 1, ShaderStage::Compute, nullptr};
+            origins.readonly = true;
+            layoutBindings.push_back(origins);
+            utils::ExactComputeReads(device_->GetPlatform(), layoutBindings.data(), layoutBindings.size(), {35});
+        }
         light_eval_set_layout_ = device_->CreateDescriptorSetLayout({static_cast<u32>(layoutBindings.size()), layoutBindings.data()});
     } else {
         std::vector<DescriptorSetLayoutBinding> bindings = {
@@ -2872,7 +2881,7 @@ void SurfaceCachePass::CreatePipelines() {
     if (world_lights_) {
         if (isVk) {
             lightEvalName = shadow_atlas_ && WantsWorldShadowMap(device_->GetPlatform())
-                ? "SurfaceCacheLightEval_world_shadowmap"
+                ? (surface_transport_ ? "SurfaceCacheLightEval_world_transport" : "SurfaceCacheLightEval_world_shadowmap")
                 : shadow_atlas_ ? "SurfaceCacheLightEval_world_atlas" : "SurfaceCacheLightEval_world";
         } else {
             lightEvalName = "SurfaceCacheLightEval_world";
@@ -4342,6 +4351,13 @@ SurfaceCacheOutput SurfaceCachePass::AddPass(
             // ================================================================
             const bool radiosityActive = scIndirectEnabled(device_) && frame_data.gi_frame >= scWarmupFrames();
             const bool readIndirect = radiosityActive && history_.Indirect(outIdx);
+            const bool transportFeed = surface_transport_ && !readIndirect &&
+                !std::getenv("SC_PROBE_FEED_OFF") && frame_data.gi_frame > scWarmupFrames() &&
+                frame_data.ddgi_valid && frame_data.ddgi_spacing > 0.0f &&
+                frame_data.ddgi_counts[0] && frame_data.ddgi_counts[1] && frame_data.ddgi_counts[2] &&
+                frame_data.ddgi_irradiance != handles::INVALID_RESOURCE &&
+                frame_data.ddgi_depth != handles::INVALID_RESOURCE &&
+                frame_data.ddgi_relocated_origins != handles::INVALID_RESOURCE;
             // LightEval and trace use the N-2 lighting atlas. The resolve
             // separately reads N-1, and LightEval reads indirect at N-3.
             const u32 lightingFeedback = DDGISlotsForFrame(current_frame_index + 1u).currentIndex;
@@ -4449,6 +4465,12 @@ SurfaceCacheOutput SurfaceCachePass::AddPass(
                     params.probe_feed_bootstrap =
                         lumen::GIProbeBootstrapFactor(frame_data.gi_frame);
                     params.radiosity_solo = kProbeFeedBootstrap ? 1u : 0u;
+                    if (surface_transport_) {
+                        // Mode 2 never falls back to the legacy gather or atlas self-feedback.
+                        params.ddgi_counts_valid[3] = transportFeed ? 2u : 0u;
+                        params.probe_feed_bootstrap = transportFeed ? 1.0f : 0.0f;
+                        params.radiosity_solo = 1u;
+                    }
                     // [WRC 计划 Stream D2]: LightEval 采样契约过表寻址开关。
                     params.page_table_enabled =
                         card_generator_.IsPageTableEnabled() ? 1u : 0u;
@@ -5591,6 +5613,10 @@ SurfaceCacheOutput SurfaceCachePass::AddPass(
                 if (world_lights_) {
                     const auto& frame = frame_data.world_lights;
                     if (isVk) {
+                        if (surface_transport_) {
+                            evalParams[evalParamCount++] = {35, DescriptorType::StorageBuffer,
+                                transportFeed ? frame_data.ddgi_relocated_origins : GetCardDispatchBuffer(frameIdx)};
+                        }
                         evalParams[evalParamCount++] = {33,DescriptorType::StorageBuffer,frame.candidates,1,frame.candidate_bytes};
                         evalParams[evalParamCount++] = {31,DescriptorType::StorageBuffer,frame.surface_table,1,frame.surface_table_bytes};
                         evalParams[evalParamCount++] = {32,DescriptorType::StorageBuffer,frame.surface_geometry,1,frame.surface_geometry_bytes};
@@ -5765,6 +5791,13 @@ SurfaceCacheOutput SurfaceCachePass::AddPass(
                         PRIMAL_LOG_STREAM(Error, "Render") << "[SC_LIGHT_WRITER_SNAPSHOT] allocation/source failed" << std::endl;
                     }
                 }
+                if (transportFeed) {
+                    // Persistent DDGI inputs are external to this pass's graph handles.
+                    // Include inherited probes copied by the previous sparse update.
+                    cmd->MemoryBarrier(PipelineStage::ComputeShader | PipelineStage::Transfer,
+                        PipelineStage::ComputeShader, AccessFlag::ShaderWrite | AccessFlag::TransferWrite,
+                        AccessFlag::ShaderRead);
+                }
                 cmd->BindComputePipeline(light_eval_pipeline_);
                 const DescriptorSetHandle sets[] = { light_eval_set_[evalSlot] };
                 cmd->BindDescriptorSets(PipelineBindPoint::Compute, light_eval_layout_, 0, 1, sets, 0, nullptr);
@@ -5773,6 +5806,11 @@ SurfaceCacheOutput SurfaceCachePass::AddPass(
 
                 u32 groups = (total_texels + 255) / 256;
                 cmd->Dispatch(groups, 1, 1);
+                if (transportFeed) {
+                    // The current DDGI trace reuses the single relocated-origin buffer.
+                    cmd->MemoryBarrier(PipelineStage::ComputeShader, PipelineStage::ComputeShader,
+                        AccessFlag::ShaderRead, AccessFlag::ShaderWrite);
+                }
                 if (groups) {
                     wroteLighting = true;
                     for (const auto& card : firstLighting)

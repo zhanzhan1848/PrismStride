@@ -1,4 +1,5 @@
 #include "Graphics/Lumen/PassResourceRelease.h"
+#include "Graphics/Lumen/SurfaceTransport.h"
 #include "LumenSSGIPass.h"
 #include "Graphics/RenderGraph/RenderGraph.h"
 #include "Graphics/RenderGraph/RenderGraphBuilder.h"
@@ -416,7 +417,8 @@ void LumenSSGIPass::CreatePipelines() {
     };
 
     // Compile shaders
-    auto traceShader = CompileShader("SSGITrace", "ssgi_trace");
+    auto traceShader = CompileShader(UseSurfaceTransport(device_->GetPlatform())
+        ? "SSGITrace_transport" : "SSGITrace", "ssgi_trace");
     auto temporalShader = CompileShader("SSGITemporal", "ssgi_temporal");
     auto filterShader = CompileShader("SSGIFilter", "ssgi_filter");
     auto halfresDenoiseShader = CompileShader("SSGIHalfResDenoise", "ssgi_halfres_denoise");

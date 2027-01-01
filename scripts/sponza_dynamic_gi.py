@@ -89,7 +89,7 @@ def prepare(source, output, assets):
     print(output / "Sponza.primal")
 
 
-def play_environment(project, gi, follow=False):
+def play_environment(project, gi, follow=False, *, surface_transport=True):
     scene = json.loads(main_scene(project).read_text())
     spawn, = [e for e in scene["Entities"] if e["Name"] == "Player Init Point"]
     if TAG not in component(spawn, "metadata")["Tags"]:
@@ -97,15 +97,18 @@ def play_environment(project, gi, follow=False):
     sun, = [e for e in scene["Entities"] if e["Name"] == "Sun"]
     if component(sun, "light").get("Photometric") is not False:
         raise ValueError("Obsolete solar units. Prepare a new reference project with this script.")
+    measured = gi == "ssgi" and surface_transport
     return dict(PRIMAL_OPEN_PROJECT=str(project / "Sponza.primal"), PRIMAL_PLAY_TEST_PROJECT=str(project),
                 PRIMAL_SPONZA_DYNAMIC_GI="1", PRIMAL_SPONZA_FOLLOW=str(int(follow)),
                 PRIMAL_SPONZA_REFERENCE_HDR=str(project / "Content/Sponza/DynamicGI/sunset.hdr"),
                 PRIMAL_TONE_ADAPT="1", PRIMAL_TONE_EV="-0.15", PRIMAL_RENDER_SCALE="1",
                 PRIMAL_GI_FIXED_SCALE="1", PRIMAL_MODEL_MATERIALS="1", PRIMAL_WORLD_TEXTURE_MASKS="1",
-                # Preserve sky on upper escapes. Attenuate downward misses
-                # through the open underside of the Sponza distance field.
+                # Keep the reference lighting and the lower hemisphere policy.
+                # Only the SSGI + DDGI preset binds measured first surfaces.
                 PRIMAL_GI_SKY_INTENSITY="2", PRIMAL_VK_WORLD_SKY_SAMPLES="0",
-                DDGI_RAY_SAMPLE="8", DDGI_LOWER_ENV_SCALE="0.1",
+                DDGI_RAY_SAMPLE="7" if measured else "8", DDGI_LOWER_ENV_SCALE="0.1",
+                PRIMAL_DDGI_SURFACE_TRANSPORT=str(int(measured)),
+                **({"DDGI_MEASURED_GEOMETRY": "1"} if measured else {}),
                 PRIMAL_NANITE_SKINNED_63="1", PRIMAL_NANITE_BATCH_OPAQUE="1",
                 PRIMAL_NANITE_EARLY_MIXED="1", PRIMAL_SC_REMAP_PROJECTIONS="1",
                 PRIMAL_NANITE_MIXED_STATIC="1", PRIMAL_NANITE_ORDERED_63="1",
@@ -147,7 +150,8 @@ def main():
                     "DDGI_LEGACY_CONSUMERS", "DDGI_MEASURED_GEOMETRY", "DDGI_PATH_DEBUG",
                     "PRIMAL_DDGI_TRAVERSAL_AUDIT", "PRIMAL_DDGI_TRAVERSAL_AUDIT_FRAME"):
             env.pop(key, None)
-        preset = play_environment(args.project.resolve(), args.gi, args.follow)
+        preset = play_environment(args.project.resolve(), args.gi, args.follow,
+                                  surface_transport=env.get("PRIMAL_DDGI_SURFACE_TRANSPORT") != "0")
         # Allow individual geometry and visibility caches to be disabled for A/B runs.
         for name in ("PRIMAL_NANITE_MIXED_STATIC", "PRIMAL_NANITE_ORDERED_63", "PRIMAL_NANITE_SKINNED_63",
                      "PRIMAL_NANITE_EARLY_MIXED", "PRIMAL_NANITE_BATCH_OPAQUE", "PRIMAL_SC_REMAP_PROJECTIONS",

@@ -222,7 +222,61 @@ vec3 gatherProbeSH(uint pidx, vec3 N) {
     return max(irr, vec3(0.0));
 }
 
-#ifdef PRIMAL_SC_GATHER_R2
+#ifdef PRIMAL_SURFACE_TRANSPORT
+layout(set = 0, binding = 35, std430) readonly buffer TransportOrigins {
+    vec4 origin[];
+} previousTrace;
+
+// The same cell can have a different physical anchor after relocation. The
+// octahedral depth and incident SH below refer to the previous trace together.
+vec3 gatherProbeIrradiance(vec3 worldPos, vec3 N, out bool inVolume) {
+    inVolume = false;
+    if (flp.params.ddgi_counts_valid.w != 2u || flp.params.radiosity_gate.x != 0u)
+        return vec3(0.0);
+    float spacing = flp.params.ddgi_origin_spacing.w;
+    ivec3 size = ivec3(flp.params.ddgi_counts_valid.xyz);
+    if (!(spacing > 0.0) || any(lessThan(size, ivec3(1)))) return vec3(0.0);
+    vec3 cell = (worldPos - flp.params.ddgi_origin_spacing.xyz) / spacing;
+    if (!all(greaterThanEqual(cell, vec3(0.0))) ||
+        !all(lessThanEqual(cell, vec3(size - 1)))) return vec3(0.0);
+    inVolume = true;
+    vec3 sum = vec3(0.0);
+    float support = 0.0;
+    for (int i = 0; i < 8; ++i) {
+        ivec3 corner = ivec3(i & 1, (i >> 1) & 1, i >> 2);
+        vec3 factors = mix(1.0 - fract(cell), fract(cell), vec3(corner));
+        float w = factors.x * factors.y * factors.z;
+        if (w <= 0.0) continue;
+        ivec3 p = min(ivec3(cell) + corner, size - 1);
+        uint index = uint(p.x + size.x * (p.y + size.y * p.z));
+        vec4 anchor = previousTrace.origin[index];
+        if (anchor.w <= 0.25 || any(isnan(anchor)) || any(isinf(anchor))) continue;
+        vec3 delta = anchor.xyz - worldPos;
+        float distance = length(delta);
+        if (!(distance > 1e-5)) continue;
+        vec3 direction = delta / distance;
+        float cosine = dot(direction, N);
+        if (!(cosine > 0.0)) continue;
+        vec2 mv = scSampleProbeDepthMV(index, -direction);
+        if (any(isnan(mv)) || any(isinf(mv)) || mv.x <= 0.0 || mv.y < 0.0) continue;
+        float behind = max(0.0, distance - mv.x);
+        float visible = behind == 0.0 ? 1.0 : mv.y / (mv.y + behind * behind);
+        w *= visible * smoothstep(0.0, 0.25, cosine) * (anchor.w > 0.75 ? 1.0 : 0.5);
+        if (w <= 0.0) continue;
+        vec3 incident = gatherProbeSH(index, N);
+        if (any(isnan(incident)) || any(isinf(incident))) continue;
+        sum += incident * w;
+        support += w;
+    }
+    // E/pi -> irradiance. Retain confidence for sparse support and bound
+    // feedback independently of the material (rho/pi is applied below).
+    if (support <= 0.0) return vec3(0.0);
+    // One of eight trilinear neighbours is enough for a normalized estimate.
+    // Below that amount of support fade to zero instead of magnifying noise.
+    vec3 E = sum * (3.14159265 * 0.85 / max(0.125, support));
+    return E * (64.0 / max(64.0, max(E.r, max(E.g, E.b))));
+}
+#elif defined(PRIMAL_SC_GATHER_R2)
 vec3 gatherProbeIrradiance(vec3 worldPos, vec3 N, out bool inVolume) {
     inVolume = false;
     if (flp.params.ddgi_counts_valid.w == 0u) return vec3(0.0);

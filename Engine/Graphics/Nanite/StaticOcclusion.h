@@ -8,6 +8,7 @@
 #include "Graphics/Scene/WorldLightSnapshot.h"
 #include <algorithm>
 #include <cmath>
+#include <type_traits>
 
 namespace prism::graphics::nanite {
 
@@ -20,20 +21,46 @@ struct StaticOccluderSelection {
         float radius;
     };
     SunCasterLayout layout;
+    std::vector<u8> opaque;
     std::vector<Seed> seeds;
     std::vector<u32> segments;
     u64 generation{}, meshletRevision{};
     u32 clusterCount{};
 
     bool Eligible(u32 owner) const {
-        return owner < layout.moving.size() && !layout.moving[owner];
+        return owner < layout.moving.size() && !layout.moving[owner] &&
+            (opaque.empty() || (owner < opaque.size() && opaque[owner]));
     }
 
-    bool Update(const RenderSceneSnapshot& snapshot, u64 revision, std::span<const u32> indices,
-                std::span<const rhi::RHIMeshlet> meshlets, std::span<const WorldLightRecord> lights) {
-        const auto instances = snapshot.ActiveInstances();
-        if (!snapshot.GetDepthIdentity()[0] || snapshot.HasPendingGeometry() ||
-            indices.size() < snapshot.ActiveClusterCount() || meshlets.empty()) return false;
+    // A conservative workload estimate, independent of occlusion history.
+    // At 1080p the ~2.9k static reference case paid more for the pyramid
+    // than it saved. Scale the 4096-reference budget with raster area.
+    bool WorthBuilding(std::span<const InstanceData> owners, const math::m4x4& vp,
+                       u32 width, u32 height) const {
+        constexpr u64 basePixels = 1920 * 1080;
+        const u64 threshold = std::max<u64>(1024, (u64(width) * height * 4096 + basePixels - 1) / basePixels);
+        const auto rowLength = [&](int i) {
+            return rhi::math::Length(math::v3{math::elem(vp,0,i),math::elem(vp,1,i),math::elem(vp,2,i)});
+        };
+        const float sx = rowLength(0), sy = rowLength(1), sw = rowLength(3);
+        u64 count = 0;
+        for (const u32 i : layout.fixed) {
+            if (!Eligible(i) || i >= owners.size()) continue;
+            const auto& inst = owners[i];
+            const auto c = inst.bounds_center;
+            const auto clip = vp * math::v4{c.x, c.y, c.z, 1.f};
+            const float r = inst.bounds_radius;
+            const float w = clip.w + sw * r;
+            if (w < 0.f || std::abs(clip.x) > w + sx * r || std::abs(clip.y) > w + sy * r) continue;
+            count += inst.cluster_count;
+            if (count >= threshold) return true;
+        }
+        return false;
+    }
+
+    template<class Snapshot, class Coverage = std::nullptr_t>
+    void UpdateOwners(const Snapshot& snapshot, std::span<const WorldLightRecord> lights,
+                      Coverage coverage = nullptr) {
         // Also exclude display meshes that were already present on the very
         // first frame. Match the full entity ID, including its generation.
         layout.UpdateFromSnapshot(snapshot, [lights](u32 entity) {
@@ -41,12 +68,30 @@ struct StaticOccluderSelection {
                 return light.identity[0] == entity;
             });
         });
-        if (layout.fixed.empty()) return false;
+        // Material flags may change without changing the per-instance IDs.
+        // Compare coverage before reusing a cached depth producer list.
+        std::vector<u8> next;
+        if constexpr (!std::is_same_v<Coverage, std::nullptr_t>) {
+            next.reserve(snapshot.ActiveInstances().size());
+            for (const auto& inst : snapshot.ActiveInstances()) next.push_back(coverage(inst.material_id));
+        }
+        if (next != opaque) {
+            opaque.swap(next);
+            generation = 0;
+        }
+    }
+
+    bool UpdateSeeds(const RenderSceneSnapshot& snapshot, u64 revision, std::span<const u32> indices,
+                     std::span<const rhi::RHIMeshlet> meshlets) {
+        const auto instances = snapshot.ActiveInstances();
+        if (!snapshot.GetDepthIdentity()[0] || snapshot.HasPendingGeometry() || layout.fixed.empty() ||
+            indices.size() < snapshot.ActiveClusterCount() || meshlets.empty()) return false;
         if (generation == layout.generation && meshletRevision == revision) return !seeds.empty();
 
         generation = 0;
         seeds.clear();
         for (const auto i : layout.fixed) {
+            if (!Eligible(i)) continue;
             const auto& inst = instances[i];
             if (inst.cluster_start > snapshot.ActiveClusterCount() ||
                 inst.cluster_count > snapshot.ActiveClusterCount() - inst.cluster_start) return false;

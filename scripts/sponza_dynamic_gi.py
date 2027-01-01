@@ -7,7 +7,7 @@
 
 The host must load PRIMAL_OPEN_PROJECT or PRIMAL_PLAY_TEST_PROJECT and enter Play.
 Use --follow before the project to keep the third-person camera. The default
-locks the V5 view while the character and light orb remain playable.
+locks the Dynamic GI reference view while the character and light orb remain playable.
 """
 import argparse
 import hashlib
@@ -43,7 +43,8 @@ def reference_scene(scene):
     tags = component(spawn, "metadata")["Tags"]
     if "primal.player-init" not in tags:
         raise ValueError("Missing Play spawn")
-    # Read the same photometric source as the archived V5 test. ECS lights point along +Z.
+    # Read the reference sun in legacy units. PackWorldLights applies the same
+    # intensity conversion as the native renderer. ECS lights point along +Z.
     path = ROOT / "Testing/DynamicGI/sponza_reference_receivers/sponza-sun.txt"
     header, row = path.read_text().splitlines()
     light = list(map(float, row.split()))
@@ -52,7 +53,7 @@ def reference_scene(scene):
     x, y, z, red, green, blue, intensity = light[5:12]
     component(sun, "transform").update(RotationX=math.atan2(-y, math.hypot(x, z)),
                                        RotationY=math.atan2(x, z), RotationZ=0)
-    component(sun, "light").update(LightType=0, Photometric=True, CastShadow=True,
+    component(sun, "light").update(LightType=0, Photometric=False, CastShadow=True,
                                    ColorR=red, ColorG=green, ColorB=blue, Intensity=intensity)
     tags.append(TAG)
     scene["Entities"] = [e for e in entities if e not in lights or e is sun]
@@ -93,14 +94,21 @@ def play_environment(project, gi, follow=False):
     spawn, = [e for e in scene["Entities"] if e["Name"] == "Player Init Point"]
     if TAG not in component(spawn, "metadata")["Tags"]:
         raise ValueError("Prepare a reference project before running it")
-    # EV +3 is the measured match to the archived single-sun image. The archive
-    # lacks an authoritative EV. Keep this calibration identical across GI modes.
+    sun, = [e for e in scene["Entities"] if e["Name"] == "Sun"]
+    if component(sun, "light").get("Photometric") is not False:
+        raise ValueError("Obsolete solar units. Prepare a new reference project with this script.")
     return dict(PRIMAL_OPEN_PROJECT=str(project / "Sponza.primal"), PRIMAL_PLAY_TEST_PROJECT=str(project),
                 PRIMAL_SPONZA_DYNAMIC_GI="1", PRIMAL_SPONZA_FOLLOW=str(int(follow)),
                 PRIMAL_SPONZA_REFERENCE_HDR=str(project / "Content/Sponza/DynamicGI/sunset.hdr"),
-                PRIMAL_TONE_ADAPT="0", PRIMAL_TONE_EV="3", PRIMAL_RENDER_SCALE="1",
+                PRIMAL_TONE_ADAPT="1", PRIMAL_TONE_EV="-0.15", PRIMAL_RENDER_SCALE="1",
                 PRIMAL_GI_FIXED_SCALE="1", PRIMAL_MODEL_MATERIALS="1", PRIMAL_WORLD_TEXTURE_MASKS="1",
-                PRIMAL_NANITE_STATIC_HZB="1", PRIMAL_VK_WORLD_SHADOW_MAP="1",
+                # Preserve sky on upper escapes. Attenuate downward misses
+                # through the open underside of the Sponza distance field.
+                PRIMAL_GI_SKY_INTENSITY="2", PRIMAL_VK_WORLD_SKY_SAMPLES="0",
+                DDGI_RAY_SAMPLE="8", DDGI_LOWER_ENV_SCALE="0.1",
+                PRIMAL_NANITE_SKINNED_63="1",
+                PRIMAL_NANITE_MIXED_STATIC="1", PRIMAL_NANITE_ORDERED_63="1",
+                PRIMAL_NANITE_STATIC_HZB="auto", PRIMAL_VK_WORLD_SHADOW_MAP="1",
                 PRIMAL_BATCH_VISIBILITY="1", PRIMAL_BATCH_FRUSTUM="1", PRIMAL_CULL_DENSE_EXPANSION="1",
                 PRIMAL_SC_PATCH_TRANSFORMS="1", PRIMAL_SC_SPARSE_UPLOAD="1",
                 PRIMAL_SC_RETAIN_STATIC_SURFACES="1", PRIMAL_SC_REFIT_TLAS="1", PRIMAL_SC_SAH12="1",
@@ -115,11 +123,11 @@ def play_environment(project, gi, follow=False):
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     tasks = parser.add_subparsers(dest="operation", required=True)
-    build = tasks.add_parser("prepare", help="Copy a cooked Sponza Play project and restore V5 art direction")
+    build = tasks.add_parser("prepare", help="Copy a cooked Sponza Play project and restore the Dynamic GI camera and lighting")
     build.add_argument("source", type=Path)
     build.add_argument("output", type=Path)
     build.add_argument("--assets", type=Path, default=ROOT / "EngineTest/assets")
-    run = tasks.add_parser("run", help="Run Play with fixed V5 settings and the selected GI mode")
+    run = tasks.add_parser("run", help="Run Play with Dynamic GI reference settings and the selected GI mode")
     run.add_argument("--gi", choices=("ssgi", "bounce"), default="ssgi")
     run.add_argument("--follow", action="store_true")
     run.add_argument("project", type=Path)
@@ -130,12 +138,22 @@ def main():
     else:
         if not args.command:
             parser.error("Pass the Play host executable after the project directory")
-        env = os.environ.copy()
+        # Measured-geometry variants require a different producer and bindings.
+        env = {k: v for k, v in os.environ.items() if not k.startswith("PRIMAL_DDGI_GEOMETRY_")}
         for key in ("PRIMAL_TONE_PASSTHROUGH", "PRIMAL_TONE_ACES", "PRIMAL_NANITE_DAG_DIR",
                     "PRIMAL_VK_WORLD_BOUNCE_SAMPLES", "PRIMAL_VK_WORLD_BOUNCE_SPACING",
-                    "PRIMAL_VK_WORLD_BOUNCE_REUSE"):
+                    "PRIMAL_VK_WORLD_BOUNCE_REUSE", "PRIMAL_SC_TILE_SKY_OVERRIDE",
+                    "DDGI_LEGACY_CONSUMERS", "DDGI_MEASURED_GEOMETRY", "DDGI_PATH_DEBUG",
+                    "PRIMAL_DDGI_TRAVERSAL_AUDIT", "PRIMAL_DDGI_TRAVERSAL_AUDIT_FRAME"):
             env.pop(key, None)
-        env.update(play_environment(args.project.resolve(), args.gi, args.follow))
+        preset = play_environment(args.project.resolve(), args.gi, args.follow)
+        # Allow the individual geometry stages to be disabled for A/B runs.
+        for name in ("PRIMAL_NANITE_MIXED_STATIC", "PRIMAL_NANITE_ORDERED_63", "PRIMAL_NANITE_SKINNED_63"):
+            if env.get(name) == "0":
+                preset[name] = "0"
+        if env.get("PRIMAL_NANITE_STATIC_HZB") in ("0", "1"):
+            preset["PRIMAL_NANITE_STATIC_HZB"] = env["PRIMAL_NANITE_STATIC_HZB"]
+        env.update(preset)
         return subprocess.run(args.command, env=env).returncode
 
 

@@ -223,7 +223,9 @@ fn stage0_reset_all_buffers(@builtin(global_invocation_id) gid: vec3<u32>) {
         cluster_visibility[base + 2u] = 0u;            // instance_index
         cluster_visibility[base + 3u] = 0u;            // lod_level
         cluster_visibility[base + 4u] = 0xFFFFFFFFu;   // frame_index sentinel
-        // center/radius/pad left untouched — Stage 4 overwrites before reads.
+        // A deployment may still have the older optional HZB Stage 4.
+        // If it ignores the extended mode, fall back to whole clusters.
+        if ((uniforms.packed_batch >> 2u) != 0u) { cluster_visibility[base + 11u] = 0u; }
     }
 
     if (idx < uniforms.cluster_count) {
@@ -359,8 +361,9 @@ fn magnitude_bound(m: mat4x4<f32>, p: vec4<f32>) -> vec4<f32> {
     return abs(m[0])*p.x + abs(m[1])*p.y + abs(m[2])*p.z + abs(m[3])*p.w;
 }
 
-// packed_batch = 2 is reserved for the stable, single-command Player GBuffer.
-// The visibility, shadow and multi-command bucket paths all retain raw IDs.
+// The low two bits select the addressing mode. Only mixed static Player
+// batches carry an expanded list capacity in the remaining bits. Older
+// shaders treat this as a plain dense batch and never emit segment IDs.
 const ORDERED_63: u32 = 2u;
 const TRIANGLES_PER_SEGMENT: u32 = 21u;
 
@@ -453,7 +456,7 @@ fn stage4_cluster_expansion(@builtin(global_invocation_id) gid: vec3<u32>) {
                 let m = meshlets[meshlet_idx];
                 // Reuse the header fetched for the sphere. Zero tells the scan
                 // to keep the original draw if this row survives occlusion.
-                if (uniforms.packed_batch == ORDERED_63 && m.header.w > 0u && m.header.w <= 128u) {
+                if ((uniforms.packed_batch & 3u) == ORDERED_63 && m.header.w > 0u && m.header.w <= 128u) {
                     segments = (m.header.w + TRIANGLES_PER_SEGMENT - 1u) / TRIANGLES_PER_SEGMENT;
                 }
                 // MeshletData packing (mirrors RHIMeshlet): cone1.w = center.x,
@@ -505,7 +508,7 @@ fn stage4_cluster_expansion(@builtin(global_invocation_id) gid: vec3<u32>) {
                 store_cluster_vis(write_pos, 1u, cluster_map_idx, instance_id,
                                   lod_level, uniforms.frame_index,
                                   cluster_world_center, cluster_world_radius);
-                if (uniforms.packed_batch == ORDERED_63) {
+                if ((uniforms.packed_batch & 3u) == ORDERED_63) {
                     cluster_visibility[write_pos * 12u + 11u] = segments;
                 }
                 write_pos = write_pos + 1u;
@@ -628,7 +631,8 @@ fn stage6_compact_stable(@builtin(local_invocation_index) lane: u32) {
     let width = (total + 63u) / 64u;
     let first = lane * width;
     let limit = min(first + width, total);
-    let ordered = uniforms.packed_batch == ORDERED_63;
+    let ordered = (uniforms.packed_batch & 3u) == ORDERED_63;
+    let list_capacity = max(uniforms.cluster_count, uniforms.packed_batch >> 2u);
     var count = 0u;
     var segments = 0u;
     for (var i = first; i < limit; i++) {
@@ -636,9 +640,9 @@ fn stage6_compact_stable(@builtin(local_invocation_index) lane: u32) {
             count++;
             if (ordered) {
                 let n = cluster_visibility[i * 12u + 11u];
-                // One invalid row disqualifies the whole draw. Even 64 such
-                // slice totals fit u32 at the 1M cluster dispatch limit.
-                segments = select(segments + n, uniforms.cluster_count + 1u, n == 0u);
+                // One invalid row disqualifies the whole draw. The capacity
+                // is at most 1M, so even 256 invalid slice totals fit u32.
+                segments = select(segments + n, list_capacity + 1u, n == 0u);
             }
         }
     }
@@ -666,7 +670,7 @@ fn stage6_compact_stable(@builtin(local_invocation_index) lane: u32) {
         if (ordered) {
             // Decide before any lane scatters. Preserve the entire plain list
             // when expansion would overflow or increase submitted vertex work.
-            let split = expanded <= uniforms.cluster_count && expanded * 63u < prefix * 384u;
+            let split = expanded <= list_capacity && expanded * 63u < prefix * 384u;
             indirect_commands[0] = select(384u, 63u, split);
             indirect_commands[1] = select(prefix, expanded, split);
         }
@@ -708,7 +712,7 @@ fn stage7_build_indirect_commands(@builtin(global_invocation_id) gid: vec3<u32>)
     }
 
     // Ordered compaction publishes both counts together before scatter.
-    if (uniforms.packed_batch != ORDERED_63) {
+    if ((uniforms.packed_batch & 3u) != ORDERED_63) {
         indirect_commands[0] = 384u;
         indirect_commands[1] = visible_count;
     }

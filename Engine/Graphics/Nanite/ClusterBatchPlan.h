@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <limits>
 #include <span>
+#include <type_traits>
 #include <utility>
 #include <vector>
 
@@ -84,7 +85,12 @@ bool ForEachClusterBatch(std::span<const InstanceData> instances, u64 clusterCou
         // Preserve draw order. A texture page switch ends a batch even if
         // another instance with the previous bindings occurs later.
         if constexpr (!std::is_same_v<PageKey, std::nullptr_t>) {
-            const u32 next = pageKey(instances[owner].material_id);
+            // Mixed static rendering also splits at owner coverage changes,
+            // including animated instances sharing a material with rigid ones.
+            const auto material = instances[owner].material_id;
+            u32 next;
+            if constexpr (std::is_invocable_v<PageKey, u32, u32>) next = pageKey(material, owner);
+            else next = pageKey(material);
             if (batch.cluster_count && pages != next && !flush()) return false;
             pages = next;
         }

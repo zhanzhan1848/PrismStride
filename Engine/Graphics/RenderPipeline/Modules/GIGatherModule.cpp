@@ -1284,7 +1284,8 @@ GIGatherOutputs GIGatherModule::AddPasses(rendergraph::RenderGraph& graph, const
                         glossy_source_audit_enabled_ ? static_cast<float>(auditFrameStamp) : 9.0f};
                     // Preserve the measured visibility mode. Negative w removes
                     // the legacy ambient floor without changing validity weights.
-                    const float mode = ddgi->UsesMeasuredVisibility() ? 7.f : (ddgi->UsesProceduralSky() ? 1.f : -1.f);
+                    const float mode = ddgi->UsesMeasuredVisibility() ? 7.f :
+                        ddgi->UsesStratifiedDepth() ? 8.f : (ddgi->UsesProceduralSky() ? 1.f : -1.f);
                     cb->camera_pos = math::make_v4(math::xyz(math::column(invView, 3)), mode);
                     // T6.3 sub-A: probe_vis 数据面——GIDebug() 热调旋钮进 CB，
                     // shader binding 6 第三 vec4（offset 112）。Off（默认）时

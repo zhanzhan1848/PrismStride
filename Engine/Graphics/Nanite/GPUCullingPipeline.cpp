@@ -1,5 +1,6 @@
 #include "GPUCullingPipeline.h"
 #include "ClusterBatchPlan.h"
+#include "MixedBatchPolicy.h"
 #include "StaticOcclusion.h"
 #include "StaticOccluderDepth.h"
 #include "Graphics/RenderGraph/LumenCompareCapture.h"
@@ -42,11 +43,10 @@ struct GPUCullingPipeline::StaticDagState {
 };
 
 struct GPUCullingPipeline::StaticOcclusionState {
-    StaticOccluderSelection selection;
     StaticOccluderDepth depth;
     rhi::ShaderHandle shader{rhi::handles::INVALID_SHADER};
     rhi::PipelineHandle pipeline{rhi::handles::INVALID_PIPELINE};
-    bool prepared{}, published{};
+    bool prepared{}, published{}, adaptive{};
     rhi::RHICommandBuffer* recording{};
     math::m4x4 view{}, projection{};
     math::v2 jitter{};
@@ -167,13 +167,15 @@ bool GPUCullingPipeline::Initialize(rhi::RHIDeviceBase* device, const CullingCon
     // Keep the original Stage 4 for the control, non-batched views, and
     // frames whose depth producer is ineligible. No new mandatory shader.
     const char* staticHZB = std::getenv("PRIMAL_NANITE_STATIC_HZB");
+    const bool adaptiveHZB = staticHZB && std::strcmp(staticHZB, "auto") == 0;
     if (stable_compaction_ && config_.enable_occlusion_culling &&
-        device_->GetPlatform() == rhi::RHIPlatform::Vulkan && staticHZB && std::strcmp(staticHZB, "1") == 0) {
+        device_->GetPlatform() == rhi::RHIPlatform::Vulkan && staticHZB && (adaptiveHZB || std::strcmp(staticHZB, "1") == 0)) {
         const char* entry = "stage4_cluster_expansion";
         auto bytes = LoadShaderBytecode(compaction_group_size_ == 256 ? "GPUCullingPipelineHZB256" :
                                         "GPUCullingPipelineHZB64", entry, device_->GetPlatform(), true);
         if (!bytes.empty()) {
             auto state = std::make_unique<StaticOcclusionState>();
+            state->adaptive = adaptiveHZB;
             state->shader = device_->CreateShader(bytes.data(), bytes.size(), rhi::ShaderStage::Compute, entry);
             if (state->shader != rhi::handles::INVALID_SHADER) {
                 rhi::ComputePipelineDesc desc{};
@@ -676,6 +678,7 @@ void GPUCullingPipeline::Shutdown() {
         dag_->Release(*device_);
         dag_.reset();
     }
+    static_selection_.reset();
     if (static_occlusion_) {
         static_occlusion_->depth.Shutdown();
         device_->DestroyPipeline(static_occlusion_->pipeline);
@@ -719,6 +722,18 @@ bool GPUCullingPipeline::CanBatch(const RenderSceneSnapshot& snapshot) const {
     return (platform == rhi::RHIPlatform::Metal || platform == rhi::RHIPlatform::Vulkan) &&
            snapshot.GetClusterRefCount() <= kMaxClusters && snapshot.GetInstanceCount() <= kMaxInstances &&
            gpuDrawPipeline_ && gpuDrawPipeline_->GetCullingMeshletCount(snapshot);
+}
+
+bool GPUCullingPipeline::PreferMixedStatic(const RenderSceneSnapshot& snapshot) const {
+    // A small mixed scene fits one dispatch. Opt into the batched path only
+    // for the Vulkan Player with a complete draw map and ordered decoder.
+    const auto* opt = std::getenv("PRIMAL_NANITE_MIXED_STATIC");
+    return opt && std::strcmp(opt, "1") == 0 && !force_pass_all_debug_ &&
+        !config_.enable_debug_output && !config_.debug_visualization &&
+        !NeedsBatches(snapshot) && snapshot.GetDepthIdentity()[0] && gpuDrawPipeline_ &&
+        gpuDrawPipeline_->IsBatchingEnabled() && !gpuDrawPipeline_->NeedsMaterialBatches() &&
+        gpuDrawPipeline_->SupportsOrdered63() && gpuDrawPipeline_->CanCullBatchSides(snapshot) &&
+        CanBatch(snapshot);
 }
 
 bool GPUCullingPipeline::FitsDispatch(const RenderSceneSnapshot& snapshot) const {
@@ -811,12 +826,16 @@ bool GPUCullingPipeline::ReserveBatch(BatchResources& batch, u32 instances, u32 
         batch.instanceCapacity = instances;
     }
     if (clusters > batch.clusterCapacity) {
-        if (!allocate(batch.map, sizeof(ClusterMapEntry) * clusters, Usage::ShaderResource) ||
-            (!first && !allocate(batch.draw.visible_cluster_list_buffer, sizeof(u32) * clusters, Usage::UnorderedAccess)))
-            return false;
+        if (!allocate(batch.map, sizeof(ClusterMapEntry) * clusters, Usage::ShaderResource)) return false;
         batch.clusterCapacity = clusters;
     }
     if (!first) {
+        const auto listCount = std::max(clusters, batch.orderedCapacity);
+        if (listCount > batch.listCapacity) {
+            if (!allocate(batch.draw.visible_cluster_list_buffer, sizeof(u32) * listCount, Usage::UnorderedAccess))
+                return false;
+            batch.listCapacity = listCount;
+        }
         if (batch.constants == rhi::handles::INVALID_RESOURCE &&
             !allocate(batch.constants, sizeof(CullingConstants), Usage::ConstantBuffer, rhi::BufferType::Constant))
             return false;
@@ -835,9 +854,14 @@ bool GPUCullingPipeline::RasterStaticOccluders(rhi::RHICommandBuffer* cmd, const
                                               const math::m4x4& view, const math::m4x4& projection, u32 slot,
                                               math::v2 jitter, bool reuseDepthResources) {
     if (!HasStaticOccluders() || prepared_.slot != slot || prepared_.identity != snapshot.GetDepthIdentity() ||
-        !gpuDrawPipeline_->HasOpaqueWorldCoverage() || !gpuDrawPipeline_->CanCullBatchSides(snapshot)) return true;
+        !gpuDrawPipeline_->CanCullBatchSides(snapshot)) return true;
+    if (prepared_.mixed) {
+        if (prepared_.materialRevision != gpuDrawPipeline_->MaterialRevision() ||
+            prepared_.surfaceRevision != gpuDrawPipeline_->GetWorldSurfaceRevision() ||
+            !PreferMixedStatic(snapshot)) return true;
+    } else if (!gpuDrawPipeline_->HasOpaqueWorldCoverage()) return true;
     auto& state = *static_occlusion_;
-    auto& selection = state.selection;
+    auto& selection = *static_selection_;
     const auto& size = gpuDrawPipeline_->GetVisibilityConfig();
     const auto constants = MakeCullingConstants(snapshot, view, projection, projection * view,
                                                  extract_camera_position(view), slot, jitter);
@@ -863,7 +887,8 @@ bool GPUCullingPipeline::ReduceStaticOccluders(rhi::RHICommandBuffer* cmd, u32 s
 }
 
 GPUCullingPipeline::BatchPreparation GPUCullingPipeline::PrepareBatches(
-        const RenderSceneSnapshot& snapshot, u32 slot, std::span<const WorldLightRecord> lights) {
+        const RenderSceneSnapshot& snapshot, u32 slot, std::span<const WorldLightRecord> lights,
+        const math::m4x4* viewProjection) {
     prepared_ = {};
     if (dag_) dag_->prepared = false;
     if (static_occlusion_) {
@@ -892,7 +917,8 @@ GPUCullingPipeline::BatchPreparation GPUCullingPipeline::PrepareBatches(
     const auto& source = snapshot.GetInstanceData();
     const std::span<const InstanceData> instances{source.data(), source.size()};
 
-    const bool opaque = (dag_ || static_occlusion_) && !force_pass_all_debug_ && !config_.enable_debug_output && !config_.debug_visualization &&
+    const bool mixed = PreferMixedStatic(snapshot);
+    const bool opaque = !mixed && (dag_ || static_occlusion_) && !force_pass_all_debug_ && !config_.enable_debug_output && !config_.debug_visualization &&
         !splitByPage && gpuDrawPipeline_->SupportsOrdered63() && gpuDrawPipeline_->HasOpaqueWorldCoverage() &&
         gpuDrawPipeline_->CanCullBatchSides(snapshot);
     const auto& dag = gpuDrawPipeline_->MainDag();
@@ -904,9 +930,30 @@ GPUCullingPipeline::BatchPreparation GPUCullingPipeline::PrepareBatches(
             });
         });
     }
-    const bool staticCandidates = opaque && static_occlusion_ && config_.enable_occlusion_culling &&
-        static_occlusion_->selection.Update(snapshot, gpuDrawPipeline_->GetMeshletRevision(), meshlets,
-                                            gpuDrawPipeline_->GetVoxelizationMeshlets(snapshot), lights);
+    const bool wantDepth = (opaque || mixed) && static_occlusion_ && config_.enable_occlusion_culling;
+    if (mixed || wantDepth) {
+        if (!static_selection_) static_selection_ = std::make_unique<StaticOccluderSelection>();
+        if (mixed) {
+            static_selection_->UpdateOwners(snapshot, lights, [this](u32 material) {
+                return gpuDrawPipeline_->HasOpaqueMaterialCoverage(material);
+            });
+        } else static_selection_->UpdateOwners(snapshot, lights);
+    }
+    const auto& size = gpuDrawPipeline_->GetVisibilityConfig();
+    const bool staticCandidates = wantDepth && (!static_occlusion_->adaptive ||
+        (viewProjection && static_selection_->WorthBuilding(snapshot.ActiveInstances(), *viewProjection, size.width, size.height))) &&
+        static_selection_->UpdateSeeds(snapshot, gpuDrawPipeline_->GetMeshletRevision(), meshlets,
+                                       gpuDrawPipeline_->GetVoxelizationMeshlets(snapshot));
+    if (wantDepth && static_occlusion_->adaptive) {
+        if (const char* stats = std::getenv("PRIMAL_NANITE_RASTER_STATS"); stats && *stats == '1')
+            PRIMAL_LOG_STREAM(Info, "Render") << "[StaticHZBPolicy] auto selected=" << staticCandidates;
+    }
+    const char* skin = mixed ? std::getenv("PRIMAL_NANITE_SKINNED_63") : nullptr;
+    const bool skinned63 = skin && std::strcmp(skin, "1") == 0;
+    const auto batchKind = [&](u32 owner) {
+        return mixed ? ClassifyMixedBatch(snapshot, *static_selection_, lights, owner, skinned63)
+                     : MixedBatchKind::Standard;
+    };
     auto& retained = batches_[slot];
     u32 index = 0;
     auto failure = BatchPreparation::Invalid;
@@ -914,6 +961,15 @@ GPUCullingPipeline::BatchPreparation GPUCullingPipeline::PrepareBatches(
         if (index == retained.size()) retained.emplace_back();
         auto& storage = retained[index];
         const auto count = static_cast<u32>(batch.segments.size());
+        const auto owner = batch.segments.front().source_instance;
+        storage.kind = batchKind(owner);
+        // A small static run may have more segments than source clusters.
+        // Reserve at most seven indices per cluster, bounded by the first
+        // draw's physical slot. The stable scan can always fall back to 384.
+        constexpr u32 maxSegments = (shadow_segments::kTriangleLimit + shadow_segments::kTriangles - 1) /
+                                    shadow_segments::kTriangles;
+        storage.orderedCapacity = storage.kind == MixedBatchKind::StaticOpaque
+            ? std::min(allocated_clusters_, maxSegments * batch.cluster_count) : 0;
         if (!ReserveBatch(storage, count, batch.cluster_count, index == 0)) return false;
 
         const auto mapFailed = [&](const char* buffer) {
@@ -940,7 +996,7 @@ GPUCullingPipeline::BatchPreparation GPUCullingPipeline::PrepareBatches(
                 const bool covered = useDag && owner < dag.eligible.size() && dag.eligible[owner] &&
                     owner < dag_->layout.moving.size() && !dag_->layout.moving[owner];
                 localInstances[i].padding = covered ? 2u :
-                    u32(staticCandidates && static_occlusion_->selection.Eligible(owner));
+                    u32(staticCandidates && static_selection_->Eligible(owner));
             }
         }
         device_->UnmapBuffer(storage.map);
@@ -949,7 +1005,6 @@ GPUCullingPipeline::BatchPreparation GPUCullingPipeline::PrepareBatches(
         storage.instanceCount = count;
         storage.clusterCount = batch.cluster_count;
         storage.globalBase = static_cast<u32>(batch.global_base);
-        const auto owner = batch.segments.front().source_instance;
         storage.draw.materialPages = splitByPage ? gpuDrawPipeline_->MaterialPages(instances[owner].material_id) : 0;
         ++index;
         return true;
@@ -957,9 +1012,13 @@ GPUCullingPipeline::BatchPreparation GPUCullingPipeline::PrepareBatches(
     if (!ForEachClusterBatch(instances, meshlets.size(),
                              std::min(allocated_instances_, config_.max_instances_per_dispatch),
                              std::min(allocated_clusters_, config_.max_clusters_per_dispatch), prepare,
-                             [&](u32 id) { return splitByPage ? gpuDrawPipeline_->MaterialPages(id) : 0; })) return failure;
+                             [&](u32 id, u32 owner) {
+                                 return mixed ? u32(batchKind(owner)) :
+                                        splitByPage ? gpuDrawPipeline_->MaterialPages(id) : 0u;
+                             })) return failure;
     // Retained capacity can exceed this frame's demand after a scene change.
-    prepared_ = {snapshot.GetDepthIdentity(), slot, index};
+    prepared_ = {snapshot.GetDepthIdentity(), slot, index, mixed, gpuDrawPipeline_->MaterialRevision(),
+                 gpuDrawPipeline_->GetWorldSurfaceRevision()};
     if (static_occlusion_) static_occlusion_->prepared = staticCandidates;
     if (dag_) dag_->prepared = useDag;
     if (materialOnly)
@@ -1001,7 +1060,7 @@ bool GPUCullingPipeline::ExecuteBatched(rhi::RHICommandBuffer* cmd, const Render
         constants.static_hzb_jitter[1] = jitter.y;
         constants.enable_occlusion_culling = 0;
         if (const char* stats = std::getenv("PRIMAL_NANITE_RASTER_STATS"); stats && *stats == '1') {
-            const auto& selection = static_occlusion_->selection;
+            const auto& selection = *static_selection_;
             PRIMAL_LOG_STREAM(Info, "Render") << "[StaticHZB] slot=" << slot << " seeds=" << selection.clusterCount
                 << " segments=" << selection.segments.size() << " fixed=" << selection.layout.fixed.size()
                 << " levels=" << constants.static_hzb_levels << " size=" << size.width << "x" << size.height;
@@ -1039,8 +1098,30 @@ bool GPUCullingPipeline::ExecuteBatched(rhi::RHICommandBuffer* cmd, const Render
     }
     if (!UploadSnapshot(cmd, snapshot)) return false;
     CullingResults pending;
+    const auto baseConstants = constants;
+    const auto* stats = prepared.mixed ? std::getenv("PRIMAL_NANITE_RASTER_STATS") : nullptr;
     for (u32 index = 0; index < prepared.count; ++index) {
         const auto& storage = batches_[slot][index];
+        constants = baseConstants;
+        const bool plain = storage.kind == MixedBatchKind::Plain;
+        const bool skinned = storage.kind == MixedBatchKind::SkinnedOpaque;
+        if (plain || skinned) {
+            // Skinned rows use the same bounds and visibility as the dense
+            // path. Only their ordered draw width changes. The unexpanded
+            // list makes Stage 6 fall back to whole clusters on overflow.
+            if (plain) constants.packed_batch = 1;
+            constants.clip_guard_x = constants.clip_guard_y = 0;
+            constants.static_hzb_levels = 0;
+        } else if (ordered) {
+            constants.packed_batch |= storage.orderedCapacity << 2;
+        }
+        const bool batchDepth = useStatic && !plain && !skinned;
+        if (stats && *stats == '1') {
+            PRIMAL_LOG_STREAM(Info, "Render") << "[MixedStatic] batch=" << index << " base=" << storage.globalBase
+                << " owners=" << storage.instanceCount << " refs=" << storage.clusterCount
+                << " plain=" << plain << " hzb=" << batchDepth
+                << " orderedCapacity=" << storage.orderedCapacity << " skinned=" << skinned;
+        }
         constants.instance_count = storage.instanceCount;
         constants.cluster_count = storage.clusterCount;
         constants.global_cluster_base = storage.globalBase;
@@ -1067,7 +1148,7 @@ bool GPUCullingPipeline::ExecuteBatched(rhi::RHICommandBuffer* cmd, const Render
                            rhi::AccessFlag::UniformRead | rhi::AccessFlag::ShaderRead | rhi::AccessFlag::ShaderWrite);
         const Dispatch dispatch{storage.set, constants.instance_count, constants.cluster_count};
         if (!Stage0_ResetBuffers(cmd, dispatch) || !Stage1_FrustumCulling(cmd, dispatch) ||
-            !Stage4_ClusterExpansion(cmd, dispatch.set, dispatch.clusters, useStatic, useDag) ||
+            !Stage4_ClusterExpansion(cmd, dispatch.set, dispatch.clusters, batchDepth, useDag) ||
             (constants.enable_occlusion_culling && !Stage5_OcclusionCulling(cmd, dispatch)) ||
             !Stage6_Compaction(cmd, dispatch, useDag) || !Stage7_BuildIndirectCommands(cmd, dispatch)) return cancel("dispatch");
         if (lumencompare::enabled && lumencompare::Selected("Culling.Order")) {
@@ -1075,7 +1156,8 @@ bool GPUCullingPipeline::ExecuteBatched(rhi::RHICommandBuffer* cmd, const Render
             lumencompare::BufferSlice(device_, cmd, "Culling.Order", "draw" + suffix,
                                       frame.indirect_args_buffer, 0, 4 * sizeof(u32));
             lumencompare::BufferSlice(device_, cmd, "Culling.Order", "ids" + suffix,
-                                      frame.visible_cluster_list_buffer, 0, u64(storage.clusterCount) * sizeof(u32));
+                                      frame.visible_cluster_list_buffer, 0,
+                                      u64(std::max(storage.clusterCount, storage.orderedCapacity)) * sizeof(u32));
         }
         if (index) pending.additional_draws.push_back(storage.draw);
         else pending.first_material_pages = storage.draw.materialPages;

@@ -1,4 +1,4 @@
-// GPU contracts for the actual Vulkan mode-7 sampler and depth updater.
+// GPU contracts for the Vulkan BVH and SDF octahedral samplers and depth updater.
 #include "../../TestFramework.h"
 #include "Graphics/RHI/Core/RHIDeviceFactory.h"
 #include "Graphics/RHI/Core/RHIDevice.h"
@@ -12,6 +12,7 @@
 #include <fstream>
 #include <limits>
 #include <stdexcept>
+#include <string>
 #include <vector>
 
 using namespace prism;
@@ -117,12 +118,18 @@ struct GPU {
     }
 };
 
-std::vector<Sample> samplerResults;
-TestResult TestSamplerGPU() {
+// Never let a failed sampler test reuse the other mode's depth reference.
+std::array<std::vector<Sample>,2> samplerResults;
+TestResult TestSamplerGPU(u32 mode) {
+    auto& reference=samplerResults.at(mode-7);
+    reference.clear();
     GPU gpu;
     const size_t bytes=Rays*Frames*sizeof(Sample);
     auto output=gpu.buffer(bytes,BufferType::Raw,GPUMemoryUsage::Static);
-    gpu.pipeline(DDGI_MEASURED_SAMPLER_SPV,"main",{DescriptorType::StorageBuffer},{{output,0,bytes}});
+    const std::array<u32,4> config{mode};
+    auto params=gpu.buffer(sizeof(config),BufferType::Constant,GPUMemoryUsage::Dynamic,config.data());
+    gpu.pipeline(DDGI_MEASURED_SAMPLER_SPV,"main",{DescriptorType::StorageBuffer,DescriptorType::UniformBuffer},
+                 {{output,0,bytes},{params,0,sizeof(config)}});
     auto raw=gpu.run(output,bytes,1,Frames);
     std::vector<Sample> samples(Rays*Frames);std::memcpy(samples.data(),raw.data(),bytes);
     std::array<std::array<double,9>,4> integral{};
@@ -143,7 +150,10 @@ TestResult TestSamplerGPU() {
             const unsigned x=std::min(7u,unsigned(uv[0]*8)),y=std::min(7u,unsigned(uv[1]*8));
             const unsigned bin=y*8+x;++counts[bin];
             check(bin==ray/2 && s.identity[0]==bin,"Independent oct bin and stratum identity");
-            check(s.identity[1]==ray&&s.identity[2]==frame&&s.identity[3]==7,"GPU sample identity");
+            check(s.identity[1]==ray&&s.identity[2]==frame&&s.identity[3]==mode,"GPU sample identity");
+            if(mode==8 && !samplerResults[0].empty())
+                check(std::memcmp(s.d,samplerResults[0][frame*Rays+ray].d,sizeof(s.d))==0,
+                      "SDF and BVH oct strata must use identical directions and PDFs");
             if(frame && std::memcmp(s.d,samples[(frame-1)*Rays+ray].d,sizeof(s.d))!=0) ++changed;
             // Independent numerical solid-angle derivative. Avoid oct seams
             // where a symmetric finite difference crosses a piecewise fold.
@@ -173,14 +183,15 @@ TestResult TestSamplerGPU() {
         if(error>=.04) std::cerr<<"SH mismatch field="<<field<<" coefficient="<<k<<" got="<<integral[field][k]<<" expected="<<expected<<'\n';
         check(error<.04,"64-frame SH9 constant/axis analytic integral abs error < .04");
     }
-    samplerResults=std::move(samples);
-    std::cout<<"{\"test\":\"mode7_sampler_gpu\",\"rays\":8192,\"frames\":64,\"bins_each\":64,\"samples_per_bin\":2,\"max_norm_error\":"<<maxNormError
+    reference=std::move(samples);
+    std::cout<<"{\"test\":\"mode"<<mode<<"_sampler_gpu\",\"rays\":8192,\"frames\":64,\"bins_each\":64,\"samples_per_bin\":2,\"max_norm_error\":"<<maxNormError
         <<",\"max_pdf_error\":"<<maxPdfError<<",\"jacobian_checks\":"<<jacobianChecks<<",\"max_jacobian_relative_error\":"<<maxJacobianError<<",\"max_sh_error\":"<<maxSHError<<"}\n";
     return TestResult::Passed;
 }
 
-TestResult TestDepthGPU() {
-    check(samplerResults.size()==Rays*Frames,"Sampler GPU must pass before depth reference");
+TestResult TestDepthGPU(u32 mode) {
+    const auto& reference=samplerResults.at(mode-7);
+    check(reference.size()==Rays*Frames,"Corresponding sampler GPU must pass before depth reference");
     constexpr unsigned Probes=11;constexpr float MaxDistance=32;
     std::array<float,Probes*Rays*4> rays{};
     std::array<float,Probes*128> history{};
@@ -210,7 +221,7 @@ TestResult TestDepthGPU() {
     std::array<u32,84> volume{};std::array<u32,128> globals{};
     auto setFloat=[&](unsigned offset,float x){std::memcpy(reinterpret_cast<u8*>(volume.data())+offset,&x,4);};
     volume[32/4]=Probes;volume[36/4]=1;volume[40/4]=1;volume[48/4]=Rays;volume[52/4]=Probes;
-    setFloat(16,1);setFloat(60,.2f);volume[68/4]=Frames-1;setFloat(72,MaxDistance);volume[84/4]=Probes;volume[108/4]=7;
+    setFloat(16,1);setFloat(60,.2f);volume[68/4]=Frames-1;setFloat(72,MaxDistance);volume[84/4]=Probes;volume[108/4]=mode;
     std::array<u32,Probes> updates{};for(unsigned p=0;p<Probes;++p) updates[p]=p;
     std::array<float,1> unused{};
     GPU gpu;
@@ -235,7 +246,7 @@ TestResult TestDepthGPU() {
             const unsigned r=cell*2+j;const float v=rays[(p*Rays+r)*4+3];
             if(!finite(v)||(v<0&&v!=-2&&v!=-3)) continue;
             const double distance=(v==-2||v==-3)?MaxDistance:v;
-            const auto& s=samplerResults[(Frames-1)*Rays+r];
+            const auto& s=reference[(Frames-1)*Rays+r];
             const double w=1/pdf({s.d[0],s.d[1],s.d[2]});
             sw+=w;sd+=w*distance;sd2+=w*distance*distance;
         }
@@ -249,7 +260,7 @@ TestResult TestDepthGPU() {
         check(finite(m)&&finite(v),"Depth moments always finite");
         const double error=std::max(std::abs(m-mean),std::abs(v-var));maxError=std::max(maxError,error);
         if(error>=.002) std::cerr<<"Depth mismatch case="<<p<<" cell="<<cell<<" got="<<m<<","<<v<<" expected="<<mean<<","<<var<<'\n';
-        check(error<.002,"Actual production mode7 weighted depth/status/history contract");
+        check(error<.002,"Actual production octahedral weighted depth/status/history contract");
         if(sw==0) check(m==-1&&v==0,"Unknown exact sentinel/zero variance replaces stale open history");
         if(p==8) {
             check(m==actual[cell]&&v==actual[64+cell],"Range clear and true escape have identical depth measurements");
@@ -260,14 +271,17 @@ TestResult TestDepthGPU() {
                   "Range clear and true escape apply identical valid-history EMA");
         }
     }
-    std::cout<<"{\"test\":\"mode7_depth_gpu\",\"synthetic_probes\":11,\"cells_checked\":704,\"max_error\":"<<maxError<<"}\n";
+    std::cout<<"{\"test\":\"mode"<<mode<<"_depth_gpu\",\"synthetic_probes\":11,\"cells_checked\":704,\"max_error\":"<<maxError<<"}\n";
     return TestResult::Passed;
 }
 }
 int main() {
     auto suite=std::make_shared<TestSuite>("VulkanDDGIMeasuredSampling");
-    suite->AddTestCase(TestCase("Mode7_Sampler_GPU",TestSamplerGPU));
-    suite->AddTestCase(TestCase("Mode7_ProductionDepth_GPU",TestDepthGPU));
+    for(u32 mode:{7u,8u}) {
+        const auto name="Mode"+std::to_string(mode);
+        suite->AddTestCase(TestCase(name+"_Sampler_GPU",[mode]{return TestSamplerGPU(mode);}));
+        suite->AddTestCase(TestCase(name+"_ProductionDepth_GPU",[mode]{return TestDepthGPU(mode);}));
+    }
     TestRunner::RegisterTestSuite(suite);const auto stats=TestRunner::RunAllSuites();
-    return stats.totalTests==2&&stats.passedTests==2&&stats.failedTests==0&&stats.skippedTests==0?0:1;
+    return stats.totalTests==4&&stats.passedTests==4&&stats.failedTests==0&&stats.skippedTests==0?0:1;
 }

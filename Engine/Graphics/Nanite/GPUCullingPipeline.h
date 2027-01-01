@@ -23,6 +23,7 @@ namespace prism::graphics::nanite {
 class NaniteStreamingManager;
 class NaniteResourceManager;
 class GPUDrivenDrawPipeline;
+enum class MixedBatchKind : u8;
 
 struct CullingConfig {
     u32 max_clusters_per_dispatch{ 100000 };
@@ -134,7 +135,8 @@ public:
     // packed ranges once, with the actual jitter and occlusion history.
     enum class BatchPreparation { Ready, MapFailed, Invalid };
     BatchPreparation PrepareBatches(const RenderSceneSnapshot& snapshot, u32 slot,
-                                    std::span<const WorldLightRecord> lights = {});
+                                    std::span<const WorldLightRecord> lights = {},
+                                    const math::m4x4* viewProjection = nullptr);
     bool HasStaticOccluders() const;
     bool RasterStaticOccluders(rhi::RHICommandBuffer* cmd, const RenderSceneSnapshot& snapshot,
                                 const math::m4x4& view, const math::m4x4& projection, u32 slot, math::v2 jitter,
@@ -171,6 +173,7 @@ public:
     bool FitsDispatch(const RenderSceneSnapshot& snapshot) const;
     bool NeedsBatches(const RenderSceneSnapshot& snapshot) const;
     bool CanBatch(const RenderSceneSnapshot& snapshot) const;
+    bool PreferMixedStatic(const RenderSceneSnapshot& snapshot) const;
     const CullingConfig& GetConfig() const { return config_; }
     
     void SetConfig(const CullingConfig& config) { config_ = config; }
@@ -261,16 +264,22 @@ private:
         ClusterDrawBatch draw;
         u32 instanceCapacity{}, clusterCapacity{};
         u32 instanceCount{}, clusterCount{}, globalBase{};
+        u32 listCapacity{}, orderedCapacity{};
+        MixedBatchKind kind{};
     };
     friend struct BatchRecordingProbe;
     std::array<std::vector<BatchResources>, 3> batches_;
     struct StaticDagState;
     std::unique_ptr<StaticDagState> dag_;
+    std::unique_ptr<struct StaticOccluderSelection> static_selection_;
     struct StaticOcclusionState;
     std::unique_ptr<StaticOcclusionState> static_occlusion_;
     struct PreparedBatches {
         std::array<u64, 4> identity{};
         u32 slot{}, count{};
+        bool mixed{};
+        u32 materialRevision{};
+        u64 surfaceRevision{};
     } prepared_;
     struct MaterialBatchCache {
         PreparedBatches prepared;
@@ -388,7 +397,7 @@ private:
         // Rows stay local through occlusion. Stage 6 publishes indices into
         // the full cluster map shared by the visibility and GBuffer draws.
         u32 global_cluster_base{};
-        u32 packed_batch{}; // 0 serial, 1 dense, 2 dense with ordered 63-slot draws.
+        u32 packed_batch{}; // Low bits 0 serial, 1 dense, 2 ordered 63. High bits optional list capacity.
         float clip_guard_x{}, clip_guard_y{}; // Zero keeps all side-plane candidates.
         u32 static_hzb_levels{};
         float static_hzb_jitter[2]{};

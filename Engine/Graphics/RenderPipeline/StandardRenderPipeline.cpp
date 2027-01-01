@@ -5563,7 +5563,8 @@ bool StandardRenderPipeline::UpdatePerFrame(RenderScene& scene, RenderView& view
         // Each enabled view needs its own complete list. Never turn off a
         // requested shadow or reflection pass to make a scene fit.
         const bool geometryBatches = culling_pipeline_->NeedsBatches(*scene_snapshot_);
-        if (geometryBatches || gpuDraw.NeedsMaterialBatches()) {
+        if (geometryBatches || gpuDraw.NeedsMaterialBatches() ||
+            (AllowOrderedSegments() && culling_pipeline_->PreferMixedStatic(*scene_snapshot_))) {
             batch_main_view_ = (!geometryBatches || gpuDraw.IsBatchingEnabled()) && !editor_mode_ &&
                 settings_.quality.IsPassEnabled(RenderPassID::DeferredLighting) &&
                 (!settings_.quality.IsPassEnabled(RenderPassID::Shadow) || shadow_module_) &&
@@ -5591,7 +5592,8 @@ bool StandardRenderPipeline::UpdatePerFrame(RenderScene& scene, RenderView& view
             // camera cut before packing the per-batch DAG eligibility bits.
             if (command && !command->cmd && !gpuDraw.PublishMainDag(*scene_snapshot_, candidateView, frameCount_ + 1))
                 return false;
-            const auto result = culling_pipeline_->PrepareBatches(*scene_snapshot_, slot, world_light_records_);
+            const auto candidateVP = view.GetProjectionMatrix() * candidateView;
+            const auto result = culling_pipeline_->PrepareBatches(*scene_snapshot_, slot, world_light_records_, &candidateVP);
             if (result == Preparation::MapFailed) retry_reason_ = RetryReason::BatchMap;
             if (result != Preparation::Ready) return false;
 

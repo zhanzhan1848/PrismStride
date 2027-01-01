@@ -269,25 +269,29 @@ void runCase(RHIDeviceBase* device, const void* shader, size_t shaderSize, u32 c
 }
 
 // Exercise segment prefix sums across slices and whole-draw fallbacks.
-void runOrdered(RHIDeviceBase* device, const void* shader, size_t size, u32 pieces) {
+void runOrdered(RHIDeviceBase* device, const void* shader, size_t size, u32 pieces, bool expanded = false) {
     constexpr u32 capacity = 1025;
     CullingUniforms u{};
     u.clusterCount = capacity;
-    u.packedBatch = 2;
+    const u32 listCapacity = expanded ? 7 * capacity : capacity;
+    u.packedBatch = 2 | (expanded ? listCapacity << 2 : 0);
     u.globalClusterBase = 100000;
     std::vector<Row> rows(capacity);
     std::vector<u32> expected;
-    // One in three rows is visible. Two segments fit, seven overflow, zero
-    // means the meshlet header could not certify the ordered draw.
-    const bool split = pieces == 2;
+    // One in three rows is visible. Four pieces require extra list space,
+    // seven never save vertex work and zero marks an invalid meshlet.
+    const bool split = pieces == 2 || (expanded && pieces == 4);
     for (u32 i = 0; i < capacity; i += 3) {
         rows[i].visible = 1;
         rows[i].clusterId = i;
         rows[i].scratch[2] = pieces;
         expected.push_back(u.globalClusterBase + i);
-        if (split) expected.push_back((u.globalClusterBase + i) | (1u << 24));
+        if (split) {
+            for (u32 part = 1; part < pieces; ++part)
+                expected.push_back((u.globalClusterBase + i) | (part << 24));
+        }
     }
-    std::vector<u32> list(capacity + 1, kListCanary);
+    std::vector<u32> list(listCapacity + 1, kListCanary);
     u32 visible = kCanary;
     std::array<u32, 6> command;
     command.fill(kCommandCanary);
@@ -735,8 +739,10 @@ void run(RHIPlatform platform, bool expand) {
         if (playerModule) {
             for (u32 capacity : {255u, 256u, 257u, 100000u})
                 runCase(device.get(), bytes.data(), bytes.size(), capacity);
-            for (u32 pieces : {2u, 7u, 0u})
+            for (u32 pieces : {2u, 4u, 7u, 0u}) {
                 runOrdered(device.get(), bytes.data(), bytes.size(), pieces);
+                runOrdered(device.get(), bytes.data(), bytes.size(), pieces, true);
+            }
         }
     }
 }

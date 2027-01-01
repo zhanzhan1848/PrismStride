@@ -2322,6 +2322,18 @@ bool GPUDrivenDrawPipeline::RequiresVisibilityRaster() const {
            (lumencompare::enabled && lumencompare::Selected("Nanite.Visibility"));
 }
 
+bool GPUDrivenDrawPipeline::HasOpaqueMaterialCoverage(u32 material) const {
+    // Both fragment coverage tests must be known. A foreign or incomplete
+    // table cannot prove that a depth-only draw would cover the same pixels.
+    if (editor_material_buffer_ == rhi::handles::INVALID_RESOURCE ||
+        global_material_data_buffer_ != editor_material_buffer_ || material >= editor_material_count_ ||
+        material >= editor_surfaces_.size() || editor_material_words_.size() / 12 <= material ||
+        (editor_material_words_[12 * material + 11] & GPUMaterialRegistry::kMaterialAlphaClipFlag)) return false;
+    if (!HasWorldSurfaceMaterials()) return true;
+    const auto& surface = editor_surfaces_[material];
+    return world_surface_material_count_ == editor_material_count_ && (!surface || !surface->values.masked);
+}
+
 bool GPUDrivenDrawPipeline::SupportsOrdered63() const {
     const auto pipeline = HasWorldSurfaceMaterials() ? shaded_surface_pipeline_ : shaded_pipeline_;
     return ordered63_decoder_ && pipeline != rhi::handles::INVALID_PIPELINE &&

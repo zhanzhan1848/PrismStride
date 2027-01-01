@@ -472,6 +472,8 @@ public:
         return i<4?measured_geometry_[i]:rhi::handles::INVALID_RESOURCE;
     }
     bool UsesMeasuredVisibility() const { return ray_sample_mode_ == 7u; }
+    // Both modes cover the complete 8x8 atlas. Only mode 7 traces the SC BVH.
+    bool UsesStratifiedDepth() const { return UsesMeasuredVisibility() || ray_sample_mode_ == 8u; }
     bool UsesEarlyHistory() const;
 
     u32 GetLastUpdateCount() const { return last_recorded_update_count_; }

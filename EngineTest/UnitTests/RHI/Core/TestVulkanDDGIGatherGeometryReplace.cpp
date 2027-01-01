@@ -151,6 +151,7 @@ struct Config {
 #endif
     float strength=1,mean=100,variance=.25f,originState=1;
     u32 mode=7;
+    bool farOnly=false;
 #ifdef GG_INSTANCE_CACHE_TEST
     bool skipProducer=false,wrongOwner=false,sharedRoot=false,mirror=false;
 #endif
@@ -342,6 +343,16 @@ Result dispatch(const Config& cfg){
     if(cfg.outsideVolume)for(u32 k=0;k<3;++k)view.origin[k]+=100.f;
 #endif
     VolumeCB volume{};for(u32 k=0;k<4;++k)volume.origin[0][k]=view.origin[k];volume.counts[0][0]=volume.counts[0][1]=volume.counts[0][2]=2;volume.meta[0]=1;
+    if (cfg.farOnly) {
+        // Only the second volume covers the receiver. Share the synthetic
+        // SH data, but give the near volume no viable depth or origin.
+        for (u32 k=0;k<4;++k) {
+            volume.origin[1][k]=volume.origin[0][k];
+            volume.counts[1][k]=volume.counts[0][k];
+        }
+        volume.origin[0][0]+=100.f;
+        volume.meta[0]=2;
+    }
     std::array<float,8*9*4> sh{};std::array<float,8*128> moments{};std::array<float,8*4> origins{},confidence{};std::array<float,16> open{};
     for(u32 i=0;i<8;++i){
         for(u32 k=0;k<3;++k)sh[i*36+k]=cfg.allBright?cfg.strength:0;
@@ -786,6 +797,23 @@ void registerCases(const std::shared_ptr<TestSuite>& suite){
     c={};c.outsideVolume=true;add("audit_outside_volume_stamped_no_calls",c,[](const Result&r){identical(r);});
 #endif
     for(u32 mode=0;mode<7;++mode){c={};c.mode=mode;c.ready=false;c.geometry=Geometry::Closed;add("legacy_"+std::to_string(mode),c,[](const Result&r){identical(r);});}
+#ifndef GG_CONNECTION_EQUIVALENCE
+    c={}; c.mode=8; c.ready=false; c.geometry=Geometry::Closed;
+    const auto supported=[](const Result& r){
+        identical(r);
+        require(r.candidate.diffuse[0].r>0 && r.candidate.diffuse[0].a>0, "Missing SDF irradiance");
+    };
+    const auto unsupported=[](const Result& r){identical(r);zero(r.candidate,true);};
+    add("sdf_does_not_require_geometry",c,supported);
+    c.mean=-1; c.variance=0;
+    add("sdf_unknown_has_no_ambient_floor",c,unsupported);
+    c.mean=0;
+    add("sdf_zero_depth_blocker",c,unsupported);
+    c.farOnly=true; c.originState=0;
+    add("sdf_preserves_far_irradiance",c,supported);
+    c.mode=7;
+    add("geometry_requires_near_volume",c,unsupported);
+#endif
 }
 }
 #ifdef GG_CONNECTION_TRAVERSAL_TEST
@@ -841,6 +869,6 @@ TestRunner::RegisterTestSuite(s);const auto n=TestRunner::RunAllSuites();
 #elif defined(GG_CONNECTION_EQUIVALENCE)
     constexpr int expected=47;
 #else
-    constexpr int expected=45;
+    constexpr int expected=50;
 #endif
     return n.totalTests==expected&&n.passedTests==expected&&n.failedTests==0&&n.skippedTests==0?0:1;}

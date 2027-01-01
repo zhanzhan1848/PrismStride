@@ -2,6 +2,8 @@
 #include "../../Utils/TestEnv.h"
 #include "Graphics/Nanite/GPUCullingPipeline.h"
 #include "Graphics/Nanite/StaticOcclusion.h"
+#include "Graphics/Nanite/MixedBatchPolicy.h"
+#include "Graphics/Nanite/ClusterBatchPlan.h"
 #include "Graphics/Utils/ShaderRegistry.h"
 
 #include <chrono>
@@ -62,6 +64,87 @@ void testStaticOccluders() {
     snap.rows[0].bounds_center.z = -5;
     check(!selection.Project(snap.rows, identity, identity, 1, 100, {}) && selection.segments.empty(),
           "out-of-view owner or stale prepass");
+
+    // Opaque, skin using the same material, emitter, cutout, opaque, inactive
+    // reserved slot. A later rigid run must keep its original global IDs.
+    ++snap.scene;
+    snap.rows.resize(5);
+    for (u32 i = 0; i < snap.rows.size(); ++i) {
+        auto& row = snap.rows[i];
+        row.entity_id = i + 1;
+        row.cluster_start = row.cluster_map_base = i * 2;
+        row.cluster_count = 2;
+        row.material_id = i == 3 ? 8 : 7;
+    }
+    WorldLightRecord light{};
+    light.identity[0] = 3;
+    const auto classify = [&](bool cutout) {
+        selection.UpdateOwners(snap, {&light, 1}, [cutout](u32 material) {
+            return material == 7 || !cutout;
+        });
+    };
+    classify(true);
+    auto workload = snap.rows;
+    for (auto& row : workload) row.cluster_count = 10000;
+    workload[0].cluster_count = 4095;
+    workload[4].bounds_center.x = 20.f;
+    check(!selection.WorthBuilding(workload, identity, 1920, 1080), "counted skin, emitter, cutout or off-screen owner");
+    check(selection.WorthBuilding(workload, identity, 960, 540), "small HZB threshold");
+    ++workload[0].cluster_count;
+    check(selection.WorthBuilding(workload, identity, 1920, 1080), "static threshold");
+    check(!selection.WorthBuilding(workload, identity, 3840, 2160), "large HZB threshold");
+    auto resident = snap.rows;
+    auto& spare = resident.emplace_back();
+    spare.cluster_start = spare.cluster_map_base = 10;
+    spare.cluster_count = 2;
+    spare.material_id = 7;
+    check(selection.Eligible(0) && !selection.Eligible(1) && !selection.Eligible(2) &&
+          !selection.Eligible(3) && selection.Eligible(4) && !selection.Eligible(5),
+          "mixed static eligibility");
+    std::vector<u32> bases, counts;
+    check(nanite::ForEachClusterBatch(resident, 12, 10000, 100000, [&](const nanite::ClusterBatch& batch) {
+        bases.push_back(static_cast<u32>(batch.global_base));
+        counts.push_back(batch.cluster_count);
+        return true;
+    }, [&](u32, u32 owner) { return selection.Eligible(owner); }) &&
+        bases == std::vector<u32>{0, 2, 8, 10} && counts == std::vector<u32>{2, 6, 2, 2},
+        "static and original draws must remain in snapshot order");
+    using Kind = nanite::MixedBatchKind;
+    const auto kind = [&](u32 owner, bool skinned63 = true) {
+        return nanite::ClassifyMixedBatch(snap, selection, {&light, 1}, owner, skinned63);
+    };
+    check(kind(1, false) == Kind::Plain && kind(1) == Kind::SkinnedOpaque && !selection.Eligible(1),
+          "skinned draw width must not change static depth membership");
+    std::vector<Kind> kinds;
+    bases.clear();
+    counts.clear();
+    check(nanite::ForEachClusterBatch(resident, 12, 10000, 100000, [&](const nanite::ClusterBatch& batch) {
+        bases.push_back(static_cast<u32>(batch.global_base));
+        counts.push_back(batch.cluster_count);
+        kinds.push_back(kind(batch.segments.front().source_instance));
+        return true;
+    }, [&](u32, u32 owner) { return u32(kind(owner)); }) &&
+        bases == std::vector<u32>{0, 2, 4, 8, 10} && counts == std::vector<u32>{2, 2, 4, 2, 2} &&
+        kinds == std::vector<Kind>{Kind::StaticOpaque, Kind::SkinnedOpaque, Kind::Plain,
+                                    Kind::StaticOpaque, Kind::Plain},
+        "isolate ordered skins from rigid, emitter, cutout and inactive rows in draw order");
+    light.identity[0] = 2;
+    classify(true);
+    check(kind(1) == Kind::Plain, "skinned emitter must retain plain IDs");
+    light.identity[0] = 3;
+    snap.rows[1].material_id = 8;
+    classify(true);
+    check(kind(1) == Kind::Plain, "skinned cutout must retain plain IDs");
+    snap.rows[1].material_id = 7;
+    classify(true);
+    selection.generation = selection.layout.generation;
+    classify(true);
+    check(selection.generation == selection.layout.generation, "unchanged coverage dropped seed cache");
+    classify(false);
+    check(selection.Eligible(3) && !selection.generation, "coverage edit retained stale seed cache");
+    selection.generation = selection.layout.generation;
+    classify(true);
+    check(!selection.Eligible(3) && !selection.generation, "cutout became an occluder");
 }
 
 struct Device final : MockRHIDeviceForStreaming {

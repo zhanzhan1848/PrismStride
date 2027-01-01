@@ -247,13 +247,15 @@ bool LumenDDGIPass::InitializeResources(RHIDeviceBase* device, const DDGIRuntime
              std::strcmp(std::getenv("PRIMAL_METAL_MEASURED_GEOMETRY"), "1") == 0 &&
              std::getenv("DDGI_MEASURED_GEOMETRY") &&
              std::strcmp(std::getenv("DDGI_MEASURED_GEOMETRY"), "1") == 0);
-        if (((m >= 0 && m <= 5) || m == 7) &&
+        const bool stratifiedSdf = m == 8 && device_->GetPlatform() == RHIPlatform::Vulkan &&
+            params_.rays_per_probe == 128 && !std::getenv("DDGI_LEGACY_CONSUMERS");
+        if (stratifiedSdf || (((m >= 0 && m <= 5) || m == 7) &&
             ((m != 5 && m != 7) || (m == 7 ? measuredModeAllowed
                                           : device_->GetPlatform() == RHIPlatform::Vulkan)) &&
-            (m != 7 || params_.rays_per_probe == 128)) {
+            (m != 7 || params_.rays_per_probe == 128))) {
             ray_sample_mode_ = (u32)m;
         } else {
-            PRIMAL_LOG_STREAM(Error, "Render") << "[LumenDDGI] DDGI_RAY_SAMPLE='" << env << "' unsupported for this backend/configuration (mode 7 requires measured geometry support and 128 rays), keeping default" << std::endl;
+            PRIMAL_LOG_STREAM(Error, "Render") << "[LumenDDGI] DDGI_RAY_SAMPLE='" << env << "' unsupported for this backend/configuration (mode 7 requires measured geometry and 128 rays, mode 8 requires Vulkan SDF and 128 rays), keeping default" << std::endl;
         }
     }
     const char* measuredGeometryEnv=std::getenv("DDGI_MEASURED_GEOMETRY");
@@ -282,7 +284,8 @@ bool LumenDDGIPass::InitializeResources(RHIDeviceBase* device, const DDGIRuntime
                   : ray_sample_mode_ == 2 ? " (cosine mixture around light)"
                   : ray_sample_mode_ == 3 ? " (fixed stratified latitude)"
                   : ray_sample_mode_ == 4 ? " (legacy rays, depth-hole fill on Vulkan)"
-                                          : ray_sample_mode_ == 7 ? " (measured oct strata, 128 primary rays)"
+                  : ray_sample_mode_ == 8 ? " (SDF oct strata, 128 primary rays)"
+                  : ray_sample_mode_ == 7 ? " (measured oct strata, 128 primary rays)"
                                           : " (legacy radiance, independent oct depth rays)")
               << std::endl;
 
@@ -534,6 +537,14 @@ bool LumenDDGIPass::InitializeResources(RHIDeviceBase* device, const DDGIRuntime
 
     // Create compute pipelines + descriptor sets
     CreatePipelines();
+    // The unified trace has no relocated-origin output. Fall back before
+    // creating probe storage so the sampler, initialization and gather agree.
+    if (ray_sample_mode_ == 8u && (sdf_trace_pipeline_ == handles::INVALID_PIPELINE ||
+                                 finalize_pipeline_ == handles::INVALID_PIPELINE)) {
+        PRIMAL_LOG_STREAM(Warn, "Render")
+            << "[LumenDDGI] mode 8 requires split SDF trace and finalize, falling back to mode 0";
+        ray_sample_mode_ = 0u;
+    }
     if (device_->GetPlatform() == RHIPlatform::D3D12 && measured_geometry_requested_ &&
         (sdf_trace_pipeline_ == handles::INVALID_PIPELINE || finalize_pipeline_ == handles::INVALID_PIPELINE ||
          depth_pipeline_ == handles::INVALID_PIPELINE || irradiance_pipeline_ == handles::INVALID_PIPELINE)) {
@@ -2154,8 +2165,8 @@ bool LumenDDGIPass::CreateProbeTextures() {
     static constexpr u32 DDGI_DEPTH_TEXELS = DDGI_DEPTH_RES * DDGI_DEPTH_RES; // 64
     static constexpr u32 DDGI_FLOATS_PER_PROBE = DDGI_DEPTH_TEXELS * 2; // 128
     u64 depthSize = (u64)totalProbes * DDGI_FLOATS_PER_PROBE * sizeof(float);
-    float depthMeanInit = ray_sample_mode_ == 7u ? -1.0f : params_.ray_max_distance;  // mode7 starts unmeasured; legacy modes retain open initialization
-    float depthVarInit  = ray_sample_mode_ == 7u ? 0.0f : params_.probe_spacing * params_.probe_spacing * 0.25f; // non-zero avoids Chebyshev singularity
+    float depthMeanInit = UsesStratifiedDepth() ? -1.0f : params_.ray_max_distance;  // stratified depth starts unmeasured; legacy modes retain open initialization
+    float depthVarInit  = UsesStratifiedDepth() ? 0.0f : params_.probe_spacing * params_.probe_spacing * 0.25f; // non-zero avoids Chebyshev singularity
 
     for (int i = 0; i < 3; i++) {
         BufferDesc desc{};
@@ -2220,7 +2231,7 @@ bool LumenDDGIPass::CreateProbeTextures() {
         desc.structured.elementCount = totalProbes * 4;
         desc.structured.elementStride = sizeof(float);
 
-        float initAge = (static_volume_ && static_volume_->IsLoaded() && ray_sample_mode_ != 7u) ? 0.5f : 0.0f;
+        float initAge = (static_volume_ && static_volume_->IsLoaded() && !UsesStratifiedDepth()) ? 0.5f : 0.0f;
         confidence_buffer_ = device_->CreateBuffer(desc);
         if (confidence_buffer_ == handles::INVALID_RESOURCE) return false;
         if (params_.seed_bounce_count) {
@@ -2502,8 +2513,8 @@ bool LumenDDGIPass::CreateFieldResetTemplate() {
     std::memset(bytes,0,desc.size);
     auto* depth=reinterpret_cast<float*>(bytes+reset_depth_offset_);
     for(u64 p=0;p<n;++p) for(u32 j=0;j<128;++j)
-        depth[p*128+j]=j<64 ? (ray_sample_mode_==7u?-1.f:params_.ray_max_distance)
-            : (ray_sample_mode_==7u?0.f:params_.probe_spacing*params_.probe_spacing*.25f);
+        depth[p*128+j]=j<64 ? (UsesStratifiedDepth()?-1.f:params_.ray_max_distance)
+            : (UsesStratifiedDepth()?0.f:params_.probe_spacing*params_.probe_spacing*.25f);
     auto* confidence=reinterpret_cast<float*>(bytes+reset_confidence_offset_);
     for(u64 p=0;p<n;++p) confidence[p*4+2]=1.f; // zero age => first observation replaces EMA
     device_->UnmapBuffer(field_reset_template_);
@@ -2722,8 +2733,8 @@ bool LumenDDGIPass::TryClearProbeField() {
     {
         constexpr u32 kDepthTexels = 64;            // 8×8 octahedral
         constexpr u32 kFloatsPerProbe = kDepthTexels * 2;
-        const float depthMeanInit = ray_sample_mode_ == 7u ? -1.0f : params_.ray_max_distance;
-        const float depthVarInit = ray_sample_mode_ == 7u ? 0.0f : params_.probe_spacing * params_.probe_spacing * 0.25f;
+        const float depthMeanInit = UsesStratifiedDepth() ? -1.0f : params_.ray_max_distance;
+        const float depthVarInit = UsesStratifiedDepth() ? 0.0f : params_.probe_spacing * params_.probe_spacing * 0.25f;
         depthReset.resize(static_cast<size_t>(probeCount) * kFloatsPerProbe);
         for (u32 pIdx = 0; pIdx < probeCount; ++pIdx) {
             float* probe = depthReset.data() + static_cast<size_t>(pIdx) * kFloatsPerProbe;
@@ -2731,7 +2742,7 @@ bool LumenDDGIPass::TryClearProbeField() {
             for (u32 j = kDepthTexels; j < kFloatsPerProbe; ++j) probe[j] = depthVarInit;
         }
     }
-    const float initAge = (static_volume_ && static_volume_->IsLoaded() && ray_sample_mode_ != 7u) ? 0.5f : 0.0f;
+    const float initAge = (static_volume_ && static_volume_->IsLoaded() && !UsesStratifiedDepth()) ? 0.5f : 0.0f;
     std::vector<float> confReset(static_cast<size_t>(probeCount) * 4);
     for (u32 p = 0; p < probeCount; ++p) {
         confReset[static_cast<size_t>(p) * 4 + 0] = 0.0f;
@@ -2780,7 +2791,7 @@ bool LumenDDGIPass::TryClearProbeField() {
 bool LumenDDGIPass::InitializeProbesFromStatic() {
     u32 probeCount = params_.probe_count_x * params_.probe_count_y * params_.probe_count_z;
 
-    if (static_volume_ && static_volume_->IsLoaded() && ray_sample_mode_ != 7u) {
+    if (static_volume_ && static_volume_->IsLoaded() && !UsesStratifiedDepth()) {
         // Validate dimensions match (Errata E9)
         if (static_volume_->GridDimX() != params_.probe_count_x ||
             static_volume_->GridDimY() != params_.probe_count_y ||
@@ -3177,7 +3188,7 @@ LumenDDGIOutput LumenDDGIPass::AddPass(
             // canonical runtime path runs every frame. Static data still seeds frame 0
             // (InitializeProbesFromStatic copied it into all 3 irradiance_buffers_),
             // then EMA blends toward canonical dynamic DDGI.
-            if (static_volume_ && static_volume_->IsLoaded() && !dynamic_mode_ && ray_sample_mode_ != 7u) {
+            if (static_volume_ && static_volume_->IsLoaded() && !dynamic_mode_ && !UsesStratifiedDepth()) {
                 return;
             }
 

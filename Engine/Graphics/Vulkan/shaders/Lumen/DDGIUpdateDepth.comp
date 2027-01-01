@@ -150,6 +150,10 @@ vec2 octahedralEncode(vec3 d) {
 // Main Kernel: ddgi_update_depth
 // ----------------------------------------------------------------------------
 void ddgi_update_depth() {
+    // Same solid-angle PDF and distance sentinels for BVH and SDF oct strata.
+    // A trace that ran out of steps must not turn into an open direction.
+    bool stratifiedDepth = volume.RaySampleMode == DDGI_RAY_SAMPLE_OCT_STRATIFIED ||
+                           volume.RaySampleMode == DDGI_RAY_SAMPLE_OCT_SDF;
     uint gid = gl_GlobalInvocationID.x;
 
     if (gid >= volume.ProbeUpdateCount) {
@@ -188,7 +192,7 @@ void ddgi_update_depth() {
         // Production skips negative rays for moments; diagnostic counts them
         // independently, preserving escape vs exhausted/unknown semantics.
 #ifndef DDGI_DEPTH_PROVENANCE
-        if (volume.RaySampleMode != 7 && ray.radiance_and_dist.w < 0.0) {
+        if (!stratifiedDepth && ray.radiance_and_dist.w < 0.0) {
             continue;
         }
 #endif
@@ -206,15 +210,15 @@ void ddgi_update_depth() {
 
 #ifdef DDGI_DEPTH_PROVENANCE
         float measured=ray.radiance_and_dist.w;
-        if (measured>=0.0 && (volume.RaySampleMode != 7 || (!isnan(measured) && !isinf(measured)))) observed[texelIdx].x++;
-        else if (volume.RaySampleMode == 7 ? (measured == -2.0 || measured == -3.0) : measured<=-1.5) observed[texelIdx].y++;
+        if (measured>=0.0 && (!stratifiedDepth || (!isnan(measured) && !isinf(measured)))) observed[texelIdx].x++;
+        else if (stratifiedDepth ? (measured == -2.0 || measured == -3.0) : measured<=-1.5) observed[texelIdx].y++;
         else observed[texelIdx].z++;
-        if (volume.RaySampleMode != 7 && measured<0.0) continue;
+        if (!stratifiedDepth && measured<0.0) continue;
 #endif
 
         float dist = ray.radiance_and_dist.w;
         float weight = 1.0;
-        if (volume.RaySampleMode == 7) {
+        if (stratifiedDepth) {
             // True escape (-2) and finite-range clear (-3) are max-distance
             // measurements; only -2 is sky. Exhaustion remains
             // UNKNOWN. Do not turn NaNs or other negative status into sky.
@@ -313,7 +317,7 @@ void ddgi_update_depth() {
         // No hit: retain the measured open-sky history. Mode 4 separately
         // repairs only directions the fixed 128-ray lattice never sampled.
         if (rayCountArr[texelIdx] == 0u) {
-            if (volume.RaySampleMode == 7) {
+            if (stratifiedDepth) {
                 depth_output[meanIdx] = -1.0; // no current observation: UNKNOWN
                 depth_output[varIdx] = 0.0;
                 continue;
@@ -350,7 +354,7 @@ void ddgi_update_depth() {
             continue;
         }
 
-        if (volume.RaySampleMode == 7) {
+        if (stratifiedDepth) {
             float mean = sumDist[texelIdx];
             float variance = max(sumDistSq[texelIdx] / sumWeight[texelIdx], 0.0);
             float oldMean = depth_history[meanIdx];

@@ -49,6 +49,7 @@
 #define DDGI_RAY_SAMPLE_DEPTH_FILL 4
 #define DDGI_RAY_SAMPLE_DEPTH_ONLY 5
 #define DDGI_RAY_SAMPLE_OCT_STRATIFIED 7
+#define DDGI_RAY_SAMPLE_OCT_SDF 8
 
 // Separate integer streams for the two UV dimensions; no correlated golden
 // ratio coordinates. uint operations intentionally wrap modulo 2^32.
@@ -83,7 +84,7 @@ vec4 ddgiOctStratifiedSample(uint rayIndex, uint rayCount, uint frameIndex) {
 // for its analytic NdotL term).
 vec4 ddgiSampleRayDirection(uint rayIndex, uint rayCount, uint frameIndex,
                             uint mode, vec3 toLight) {
-    if (mode == DDGI_RAY_SAMPLE_OCT_STRATIFIED) {
+    if (mode == DDGI_RAY_SAMPLE_OCT_STRATIFIED || mode == DDGI_RAY_SAMPLE_OCT_SDF) {
         if (rayCount >= 64u && rayCount % 64u == 0u)
             return ddgiOctStratifiedSample(rayIndex, rayCount, frameIndex);
         // A partial oct grid is not the advertised global PDF. Keep a valid

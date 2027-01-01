@@ -291,6 +291,7 @@ def main():
                         ('SSAOFilter', 'ssao_filter'),
                         ('SurfaceCachePageClear', 'surface_cache_page_clear'),
                         ('DDGIUpdateIrradiance', 'ddgi_update_irradiance'),
+                        ('DDGIUpdateDepth', 'ddgi_update_depth'), ('DDGIGIGather', 'ddgi_gi_gather'),
                         ('DDGITraceSDF', 'ddgi_trace_sdf'), ('DDGITraceFinalize', 'ddgi_trace_finalize'),
                         ('TAA', 'taa_main')):
         subprocess.run([args.glslang, '--quiet', '-V', '--source-entrypoint', 'main', '-e', entry,

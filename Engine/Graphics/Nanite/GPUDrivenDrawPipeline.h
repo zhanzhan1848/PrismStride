@@ -332,6 +332,7 @@ public:
     bool SupportsOrdered63() const;
     // A shared draw can include several material pages. Unknown or masked
     // coverage must never produce an opaque occluder.
+    bool HasOpaqueMaterialCoverage(u32 material) const;
     bool HasOpaqueWorldCoverage() const {
         return editor_material_buffer_ != rhi::handles::INVALID_RESOURCE &&
             global_material_data_buffer_ == editor_material_buffer_ && !editor_alpha_clip_ &&

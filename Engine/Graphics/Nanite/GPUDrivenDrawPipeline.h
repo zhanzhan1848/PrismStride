@@ -314,6 +314,7 @@ public:
         if (ordered63) return HasWorldMaskedMaterials() ? shadow_mask_ordered_pipeline_ : shadow_depth_ordered_pipeline_;
         return HasWorldMaskedMaterials() ? shadow_mask_pipeline_ : shadow_depth_pipeline_;
     }
+    rhi::PipelineHandle GetOpaqueShadowOrderedPipeline() const { return shadow_depth_ordered_pipeline_; }
     bool SupportsShadowOrdered63() const;
     // Append the same 24-bit cluster and 8-bit segment words as the main view.
     // The caller must use the matching shadow PSO and exactly 63 vertices.

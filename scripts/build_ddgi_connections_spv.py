@@ -31,7 +31,7 @@ def main():
     parser.add_argument('--check-adapter', action='store_true')
     parser.add_argument('--adapter-only', action='store_true')
     parser.add_argument('--verify-existing', action='store_true', help='Require established variants to remain byte-identical')
-    parser.add_argument('--variant', choices=['all','default','gate','replace','source','legacy','generic','anyhit','compact','packed','traversal-audit','query-kernel','bounds-first','cacheless64','cacheless32','equal-box','instance-payload','pair'], default='all')
+    parser.add_argument('--variant', choices=['all','default','sdf','gate','replace','source','legacy','generic','anyhit','compact','packed','traversal-audit','query-kernel','bounds-first','cacheless64','cacheless32','equal-box','instance-payload','pair'], default='all')
     args = parser.parse_args()
     target = LUMEN / 'GeometryFirstHitGather.glsl'
     expected = adapter()
@@ -65,6 +65,7 @@ def main():
     variants['equal-box'] = (['-DDDGI_GEOMETRY_CONNECTIONS','-DDDGI_GEOMETRY_REPLACE','-DDDGI_GEOMETRY_ANY_HIT','-DDDGI_GEOMETRY_QUERY_KERNEL','-DDDGI_GEOMETRY_EQUAL_BOX'], 'DDGIGIGather_geometry_equal_box.comp.spv')
     variants['instance-payload'] = (['-DDDGI_GEOMETRY_CONNECTIONS','-DDDGI_GEOMETRY_REPLACE','-DDDGI_GEOMETRY_ANY_HIT','-DDDGI_GEOMETRY_QUERY_KERNEL','-DDDGI_INSTANCE_PAYLOAD_CACHE'], 'DDGIGIGather_geometry_instance_payload.comp.spv')
     variants['pair'] = (['-DDDGI_GEOMETRY_CONNECTIONS','-DDDGI_GEOMETRY_REPLACE','-DDDGI_GEOMETRY_ANY_HIT','-DDDGI_GEOMETRY_QUERY_KERNEL','-DDDGI_GEOMETRY_PAIR'], 'DDGIGIGather_geometry_pair.comp.spv')
+    variants['sdf'] = (['-DDDGI_SDF_BORROWED_SUPPORT'], 'DDGIGIGather_sdf.comp.spv')
     selected = list(variants) if args.variant == 'all' else [args.variant]
     if args.verify_existing:
         selected = list(dict.fromkeys([name for name in variants if name != 'pair'] + selected))

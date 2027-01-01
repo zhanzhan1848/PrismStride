@@ -21,7 +21,7 @@ struct Header {
 static_assert(sizeof(Header) == 56);
 constexpr u32 Magic = 0x31444750; // PGD1
 constexpr u32 Version = 1;
-constexpr size_t MaxRows = 1024;
+constexpr size_t MaxRows = 1536;
 constexpr size_t MaxBytes = 8 * 1024 * 1024;
 constexpr size_t MaxJoints = 1024;
 constexpr auto KeyBytes(size_t joints) { return joints * 16 * sizeof(f32); }
@@ -112,30 +112,41 @@ bool bake_pose_digests(const skeleton_data& sk, std::span<const clip_data> clips
     std::vector<f32> matrices(key / sizeof(f32));
     constexpr u32 Block = 8192;
     std::vector<f32> scratch(Block * 3);
-    // Round-robin so long clips cannot consume the budget before other starts.
-    // Repeated addition mirrors AnimationPlayer, including phase rounding.
-    f32 time = 0;
-    for (size_t tick = 0; tick < MaxRows && entries.size() < limit; ++tick, time += 1.f / 60.f) {
-        bool any = false;
-        for (const auto& clip : clips) {
-            if (!finite(clip.duration) || clip.duration < 0) return false;
-            if (time > clip.duration + .1f) continue;
-            any = true;
-            evaluate_skinning_matrices(sk, clip, wrap_time(clip, time), matrices.data());
-            if (!std::all_of(matrices.begin(), matrices.end(), finite)) return false;
-            auto [entry, inserted] = entries.emplace(matrices, geometry);
-            if (!inserted) continue;
-            for (u32 first = 0; first < sk.vertex_count; ) {
-                const u32 n = std::min(Block, sk.vertex_count - first);
-                const size_t bytes = size_t(n) * 3 * sizeof(f32);
-                std::memcpy(scratch.data(), positions.data() + size_t(first)*3, bytes);
-                skin_vertices_cpu(sk, sk.skin.data() + first, scratch.data(), n, matrices.data(), scratch.data(), nullptr);
-                entry->second = Hash(scratch.data(), bytes, entry->second);
-                first += n;
-            }
-            if (entries.size() == limit) break;
+    const auto sample = [&](const clip_data& clip, f32 time) {
+        evaluate_skinning_matrices(sk, clip, wrap_time(clip, time), matrices.data());
+        if (!std::all_of(matrices.begin(), matrices.end(), finite)) return false;
+        auto [entry, inserted] = entries.emplace(matrices, geometry);
+        if (!inserted) return true;
+        for (u32 first = 0; first < sk.vertex_count; ) {
+            const u32 n = std::min(Block, sk.vertex_count - first);
+            const size_t bytes = size_t(n) * 3 * sizeof(f32);
+            std::memcpy(scratch.data(), positions.data() + size_t(first)*3, bytes);
+            skin_vertices_cpu(sk, sk.skin.data() + first, scratch.data(), n, matrices.data(), scratch.data(), nullptr);
+            entry->second = Hash(scratch.data(), bytes, entry->second);
+            first += n;
         }
-        if (!any) break;
+        return true;
+    };
+    for (const auto& clip : clips)
+        if (!finite(clip.duration) || clip.duration < 0) return false;
+
+    // Preserve the first sweep (one loop plus 100 ms) before sharing any
+    // remaining rows round-robin. Resume each clip's unwrapped player clock:
+    // resetting it or multiplying by the tick index changes the matrix bits.
+    std::vector<f32> times(clips.size(), 0.f);
+    for (const f32 loops : {1.f, 2.f}) {
+        for (size_t tick = 0; tick < MaxRows && entries.size() < limit; ++tick) {
+            bool any = false;
+            for (size_t i = 0; i < clips.size(); ++i) {
+                const auto& clip = clips[i];
+                if (times[i] > loops * clip.duration + .1f) continue;
+                any = true;
+                if (!sample(clip, times[i])) return false;
+                times[i] += 1.f / 60.f;
+                if (entries.size() == limit) break;
+            }
+            if (!any) break;
+        }
     }
     if (entries.empty()) return false;
     Header h{Magic, Version, sk.vertex_count, static_cast<u32>(sk.joints.size()),

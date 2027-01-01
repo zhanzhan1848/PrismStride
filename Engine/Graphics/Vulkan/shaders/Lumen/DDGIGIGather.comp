@@ -946,6 +946,11 @@ void ddgi_gi_gather() {
                 vec3 lowFrequencyGI = vec3(0.0);
                 float lowFrequencyW = 0.0;
                 float confidenceBaseW = 0.0;
+#ifdef DDGI_SDF_BORROWED_SUPPORT
+                float supportedScore = 0.0;
+                float borrowed = 0.0;
+                float skySupport = 0.0;
+#endif
                 vec3 reflResult = vec3(0.0);
                 vec3 bestIrr = vec3(0.0);
                 vec3 bestRefl = vec3(0.0);
@@ -1054,10 +1059,21 @@ void ddgi_gi_gather() {
                         float skyness = smoothstep(0.15, 0.45, pOpen);
                         float enclosed = 1.0 - smoothstep(0.05, 0.25, pixOpen);
                         const float classify = 1.0 - skyness * enclosed * 0.85;
+#ifdef DDGI_SDF_BORROWED_SUPPORT
+                        atten = classify;
+                        if (openSkyV2) {
+                            float skyEnergy = flatProbeOpenSky[(volOff + pIdx) * 2u + 1u];
+                            atten = mix(1.0, classify, skyEnergy);
+                            // Use the original neighbourhood before visibility rejection.
+                            // Even a few escaped rays can carry substantial sky energy.
+                            if (sdfVisibility) skySupport += tw[p] * skyEnergy;
+                        }
+#else
                         atten = openSkyV2
                             ? mix(1.0, classify,
                                   flatProbeOpenSky[(volOff + pIdx) * 2u + 1u])
                             : classify;
+#endif
                     }
                     w *= atten;
                     // Buried-probe gate for the low-frequency average (near
@@ -1176,7 +1192,19 @@ void ddgi_gi_gather() {
                         }
 #endif
 #endif
+#ifdef DDGI_SDF_BORROWED_SUPPORT
+                        float connection = nwSoft * vw * insidePenalty;
+                        w *= connection;
+                        if (sdfVisibility) {
+                            // Borrowed cells duplicate another probe. They count towards
+                            // missing support, but cannot certify their own replacement.
+                            if (originState > 0.75) supportedScore += w * connection;
+                            if (originState > 0.25 && originState < 0.75)
+                                borrowed += tw[p] * burial * atten;
+                        }
+#else
                         w *= nwSoft * vw * insidePenalty;
+#endif
                     }
 
                     // Preserve a low-frequency trilinear component before
@@ -1298,9 +1326,31 @@ void ddgi_gi_gather() {
 #ifdef DDGI_GLOSSY_SOURCE_AUDIT
                 auditVisibilityConfidence = visibilityConfidence;
 #endif
+#ifdef DDGI_SDF_BORROWED_SUPPORT
+                if (sdfVisibility) {
+                    // A visible probe on this side of a thin surface can carry
+                    // nearly the entire interpolation. Rejected neighbours have
+                    // already lost their weight. Don't count them as darkness
+                    // again when that surviving connection is reliable.
+                    float invW = 1.0 / max(totalW, 1e-4);
+                    float confidence = sqrt(visibilityConfidence);
+                    // Preserve the enclosure penalty near sky-lit openings and
+                    // when V2 sky energy is unavailable. Only relax it for strong
+                    // independent support in cells with substantial borrowing.
+                    float enclosedBounce = classifyEnable && openSkyV2
+                        ? 1.0 - smoothstep(0.01, 0.08, skySupport) : 0.0;
+                    float trust = smoothstep(0.06, 0.30, borrowed / max(confidenceBaseW, 1e-4))
+                        * smoothstep(0.20, 0.45, supportedScore * invW)
+                        * smoothstep(0.04, 0.18, totalW) * enclosedBounce;
+                    result *= mix(confidence, 1.0, trust);
+                } else {
+                    result *= visibilityConfidence;
+                }
+#else
                 // SDF confidence includes discretization error. Soften partial
                 // support without assigning any energy to unsupported pixels.
                 result *= sdfVisibility ? sqrt(visibilityConfidence) : visibilityConfidence;
+#endif
                 // B13 (2026-09-11): sky-leak ambient floor REMOVED — same B12
                 // rationale (fused-supply transport B11 made the leak proxies
                 // obsolete). The old max(result, 0.05) pre-π floored every

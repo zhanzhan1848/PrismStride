@@ -190,7 +190,7 @@ freshness_candidates_for_spv() {
         */CardCapture_writer.frag.spv|*/CardCapture_geometry.frag.spv)
             printf '%s\n' "$DEST_DIR/Nanite/CardCapture.frag"
             ;;
-        */DDGIGIGather_source.comp.spv)
+        */DDGIGIGather_source.comp.spv|*/DDGIGIGather_sdf.comp.spv)
             printf '%s\n' "$DEST_DIR/Lumen/DDGIGIGather.comp"
             ;;
         */DDGITraceFinalize_measured_geometry.comp.spv|*/DDGITraceFinalize_measured_geometry_pathdbg.comp.spv)

@@ -3164,7 +3164,12 @@ void StandardRenderPipeline::SelfLoadPipelineShaders() {
         load("Forward/Blit", nullptr, nullptr, "blit_vs", ShaderStage::Vertex, blit_vs_);
         load("Forward/Blit", nullptr, nullptr, "blit_ps", ShaderStage::Pixel, blit_ps_);
         load("ShadowFilter", nullptr, nullptr, "shadow_filter", ShaderStage::Compute, shadow_filter_shader_);
-        load("Lumen/DDGIGIGather.comp", nullptr, nullptr, "gi_gather", ShaderStage::Compute, gi_gather_shader_,
+        // Even an inactive SDF branch changes rounding on other MoltenVK
+        // paths. Keep their original gather module and descriptor layout.
+        const auto* rayMode = std::getenv("DDGI_RAY_SAMPLE");
+        const bool sdfGather = platform == rhi::RHIPlatform::Vulkan && rayMode && std::atoi(rayMode) == 8;
+        load(sdfGather ? "Lumen/DDGIGIGather_sdf.comp" : "Lumen/DDGIGIGather.comp",
+             nullptr, nullptr, "gi_gather", ShaderStage::Compute, gi_gather_shader_,
              "ddgi_gi_gather");
         load("Lumen/FusionIndirect", nullptr, nullptr, "fusion_indirect", ShaderStage::Pixel, fusion_indirect_ps_,
              "fusion_indirect");
@@ -3390,6 +3395,9 @@ void StandardRenderPipeline::InitializeSubsystems() {
         // suppress the SSGI pass. Play mode 3 uses the same comparison pair.
         settings_.lumen.axes.use_screen_probes = false;
         settings_.quality.enable_screen_probes = false;
+        // One sharp ray cannot represent a broad non-metallic specular lobe.
+        // Keep glossy and metallic response, including the environment term.
+        settings_.ssr.dielectric_max_roughness = 0.5f;
         play_diffuse_ = world_bounce_requested_ ? FusionInputs::RequiredDiffuse::WorldBounce
                                                : FusionInputs::RequiredDiffuse::ScreenAndProbes;
     }

@@ -39,7 +39,7 @@ layout(set = 0, binding = 5, std140) uniform SSRTraceParams {
     float farPlane;
     uint  hzbMipLevels;
     uint  frameIndex;
-    uint  _pad0;
+    float dielectricLimit;
     uint  _pad1;
 } params;
 
@@ -207,14 +207,11 @@ void main() {
         return;
     }
 
-    // ORM-based roughness early-out: rough surfaces do not reflect.
-    // maxRoughness is folded into the trace via a compile-time-ish gate using a
-    // uniform; we read it from the ormTex .g channel and compare against a
-    // constant threshold. The actual max_roughness value is applied in composite;
-    // here we use a hard cutoff at 0.98 to skip only fully-rough pixels and leave
-    // the soft falloff to the composite stage.
-    float roughness = texelFetch(ormTex, fullPos, 0).g;
-    if (roughness > 0.98) {
+    // Skip only when full-res composite would suppress the entire lobe.
+    vec4 orm = texelFetch(ormTex, fullPos, 0);
+    float roughness = orm.g;
+    if (roughness > 0.98 || (params.dielectricLimit > 0.0 &&
+        orm.b <= 0.0 && roughness >= params.dielectricLimit)) {
         imageStore(ssrOutput, ivec2(halfPos), vec4(0.0));
         return;
     }

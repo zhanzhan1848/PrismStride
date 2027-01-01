@@ -34,7 +34,7 @@ layout(set = 0, binding = 3, std140) uniform SSRCompositeParams {
     uint  halfHeight;
     float maxRoughness;        // roughness above which reflection is fully suppressed
     float reflectionStrength;  // global reflection strength multiplier
-    float _pad0;
+    float dielectricLimit;
     float _pad1;
 } params;
 
@@ -76,8 +76,15 @@ void main() {
 
     // Read full-res ORM and attenuate by roughness. maxRoughness defines the
     // upper bound of the soft falloff; below 0.5×maxRoughness reflection is full.
-    float roughness = texelFetch(ormTex, pixel, 0).g;
+    vec4 orm = texelFetch(ormTex, pixel, 0);
+    float roughness = orm.g;
     float roughFade = 1.0 - smoothstep(params.maxRoughness * 0.5, params.maxRoughness, roughness);
+    // Re-evaluate on the receiver after upsampling so nearby glossy pixels
+    // and reprojection history cannot paint rough fabric or stone.
+    if (params.dielectricLimit > 0.0) {
+        float fade = smoothstep(0.8 * params.dielectricLimit, params.dielectricLimit, roughness);
+        roughFade *= 1.0 - fade * (1.0 - clamp(orm.b, 0.0, 1.0));
+    }
 
     // ssr.a is the accumulated hit confidence from trace+temporal. Multiply by
     // roughness fade and global strength to get the final reflection strength.

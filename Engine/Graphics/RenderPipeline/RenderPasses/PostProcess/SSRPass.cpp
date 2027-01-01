@@ -490,9 +490,10 @@ const SSRPassData& AddSSRPass(RenderGraph& graph,
                     f32         farPlane;
                     u32         hzbMipLevels;
                     u32         frameIndex;
-                    u32         _pad0;
+                    f32         dielectricLimit;
                     u32         _pad1;
                 };
+                static_assert(offsetof(TraceParamsCPU, dielectricLimit) == 184);
                 static_assert(sizeof(TraceParamsCPU) == 192,
                               "TraceParamsCPU must be 192 bytes (16-byte aligned for uniform)");
 
@@ -519,7 +520,8 @@ const SSRPassData& AddSSRPass(RenderGraph& graph,
                     p->farPlane = -(z.z + w.z) / (z.w + w.w);
                     p->hzbMipLevels = hzbMipLevels;
                     p->frameIndex = frameIndex;
-                    p->_pad0 = 0; p->_pad1 = 0;
+                    p->dielectricLimit = ssrCfg.dielectric_max_roughness;
+                    p->_pad1 = 0;
                     device.SetBufferDirtySize(s_TraceParamsBuf[fi], sizeof(TraceParamsCPU));
                 }
 
@@ -645,10 +647,12 @@ const SSRPassData& AddSSRPass(RenderGraph& graph,
                     u32 halfHeight;
                     f32 maxRoughness;
                     f32 reflectionStrength;
-                    f32 _pad0;
+                    f32 dielectricLimit;
                     f32 _pad1;
                 };
 
+                static_assert(sizeof(UpsampleParamsCPU) == 32);
+                static_assert(offsetof(UpsampleParamsCPU, dielectricLimit) == 24);
                 if (s_UpsampleParamsMapped[fi]) {
                     auto* p = static_cast<UpsampleParamsCPU*>(s_UpsampleParamsMapped[fi]);
                     p->screenWidth = width;
@@ -657,7 +661,8 @@ const SSRPassData& AddSSRPass(RenderGraph& graph,
                     p->halfHeight = halfH;
                     p->maxRoughness = ssrCfg.max_roughness;
                     p->reflectionStrength = ssrCfg.reflection_strength;
-                    p->_pad0 = 0; p->_pad1 = 0;
+                    p->dielectricLimit = ssrCfg.dielectric_max_roughness;
+                    p->_pad1 = 0;
                     device.SetBufferDirtySize(s_UpsampleParamsBuf[fi], sizeof(UpsampleParamsCPU));
                 }
 

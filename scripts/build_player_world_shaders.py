@@ -288,6 +288,7 @@ def main():
         subprocess.run([args.naga, source, out / 'Nanite' / name], check=True)
     for name, entry in (('SSGITrace', 'ssgi_trace'), ('SSGIFilter', 'ssgi_filter'),
                         ('SSGITemporal', 'ssgi_temporal'),
+                        ('SSRTrace', 'ssr_trace'), ('SSRComposite', 'ssr_composite'),
                         ('SSAOFilter', 'ssao_filter'),
                         ('SurfaceCachePageClear', 'surface_cache_page_clear'),
                         ('DDGIUpdateIrradiance', 'ddgi_update_irradiance'),
@@ -297,6 +298,9 @@ def main():
         subprocess.run([args.glslang, '--quiet', '-V', '--source-entrypoint', 'main', '-e', entry,
                         '-D' + entry + '=main', VK / 'Lumen' / (name + '.comp'),
                         '-o', out / 'Lumen' / (name + '.comp.spv')], check=True)
+    subprocess.run([args.glslang, '--quiet', '-V', '--source-entrypoint', 'main', '-e', 'ddgi_gi_gather',
+                    '-Dddgi_gi_gather=main', '-DDDGI_SDF_BORROWED_SUPPORT', VK / 'Lumen/DDGIGIGather.comp',
+                    '-o', out / 'Lumen/DDGIGIGather_sdf.comp.spv'], check=True)
     reconstruct = VK / 'Lumen/WorldBounceReconstruct.comp'
     subprocess.run([args.glslang, '--quiet', '-V', reconstruct, '-o', out / 'Lumen/WorldBounceReconstruct.comp.spv'], check=True)
     bounce = VK / 'Lumen/WorldBounceReference.comp'

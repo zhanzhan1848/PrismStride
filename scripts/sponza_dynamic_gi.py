@@ -112,7 +112,7 @@ def play_environment(project, gi, follow=False):
                 PRIMAL_BATCH_VISIBILITY="1", PRIMAL_BATCH_FRUSTUM="1", PRIMAL_CULL_DENSE_EXPANSION="1",
                 PRIMAL_SC_PATCH_TRANSFORMS="1", PRIMAL_SC_SPARSE_UPLOAD="1",
                 PRIMAL_SC_RETAIN_STATIC_SURFACES="1", PRIMAL_SC_REFIT_TLAS="1", PRIMAL_SC_SAH12="1",
-                PRIMAL_SC_REUSE_SUN_RAYS="1", PRIMAL_SC_REUSE_PROBE_VISIBILITY="1",
+                PRIMAL_SC_REUSE_SUN_RAYS="1", PRIMAL_SC_REUSE_PROBE_VISIBILITY="1", PRIMAL_SC_EXACT_CARD_CHANGES="1",
                 PRIMAL_SDF_PARALLEL_MOTION="1", PRIMAL_SDF_LOCAL_REBIND="1", PRIMAL_PLAY_COLLISION_CACHE="1",
                 PRIMAL_SC_OWNER_CARD_DIRECTORY="1", PRIMAL_SC_INCLUDE_FALLBACK_CARDS="1",
                 PRIMAL_WORLD_BOUNCE_SAMPLES="256" if gi == "bounce" else "0",
@@ -147,8 +147,9 @@ def main():
                     "PRIMAL_DDGI_TRAVERSAL_AUDIT", "PRIMAL_DDGI_TRAVERSAL_AUDIT_FRAME"):
             env.pop(key, None)
         preset = play_environment(args.project.resolve(), args.gi, args.follow)
-        # Allow the individual geometry stages to be disabled for A/B runs.
-        for name in ("PRIMAL_NANITE_MIXED_STATIC", "PRIMAL_NANITE_ORDERED_63", "PRIMAL_NANITE_SKINNED_63"):
+        # Allow individual geometry and visibility caches to be disabled for A/B runs.
+        for name in ("PRIMAL_NANITE_MIXED_STATIC", "PRIMAL_NANITE_ORDERED_63", "PRIMAL_NANITE_SKINNED_63",
+                     "PRIMAL_SC_REUSE_PROBE_VISIBILITY", "PRIMAL_SC_EXACT_CARD_CHANGES"):
             if env.get(name) == "0":
                 preset[name] = "0"
         if env.get("PRIMAL_NANITE_STATIC_HZB") in ("0", "1"):

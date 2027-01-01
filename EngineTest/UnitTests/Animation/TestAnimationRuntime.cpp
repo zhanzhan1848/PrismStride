@@ -300,6 +300,31 @@ int main()
             CHECK(blob == again, "deterministic offline bake");
             const auto table = PoseDigestTable::decode(blob, bytes, skeleton);
             REQUIRE_CONT(table && table->count() > 1);
+            {
+                // Half-tick loop boundaries give a distinct second set of poses.
+                // 1,164 first-sweep rows leave only 31 extra ticks per clip.
+                std::vector<clip_data> loops(12);
+                for (size_t i = 0; i < loops.size(); ++i) {
+                    auto& clip = loops[i];
+                    clip.duration = (i % 2 ? 2.f : 1.f) + .5f / 60.f;
+                    const f32 y = static_cast<f32>(i);
+                    clip.tracks.push_back({0, 0, 1, {0.f, clip.duration}, {0.f, y, 0.f, 1.f, y, 0.f}});
+                }
+                REQUIRE_CONT(bake_pose_digests(skeleton, loops, kPositions, bind->geometry_digest, bytes, again));
+                const auto extended = PoseDigestTable::decode(again, bytes, skeleton);
+                REQUIRE_CONT(extended && extended->count() == 1536);
+                for (const auto& clip : loops) {
+                    for (f32 t = 0; t <= clip.duration + .5f; t += 1.f / 60.f) {
+                        evaluate_skinning_matrices(skeleton, clip, wrap_time(clip, t), matrices.data());
+                        skin_vertices_cpu(skeleton, skeleton.skin.data(), kPositions, kVertexCount,
+                                          matrices.data(), skinned.data(), nullptr);
+                        const auto expected = graphics::rhi::card_surface_identity::Hash(
+                            skinned.data(), skinned.size() * sizeof(f32), bind->geometry_digest);
+                        CHECK(extended->find(bind->geometry_digest, matrices) == expected,
+                              "every clip retains first-sweep poses and exact post-wrap player ticks");
+                    }
+                }
+            }
             auto altered = bytes;
             altered.back() ^= 1;
             CHECK(!PoseDigestTable::decode(blob, altered, skeleton), "reject changed skeleton or weights");

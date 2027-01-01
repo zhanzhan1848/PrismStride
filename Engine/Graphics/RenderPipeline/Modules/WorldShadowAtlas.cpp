@@ -77,7 +77,7 @@ std::vector<Page> AllocateViews(std::span<const WorldLightRecord> lights, const 
 }
 
 struct PageDraw {
-    u32 first{}, count{}, casters{};
+    u32 first{}, count{}, casters{}, opaqueStart{};
 };
 
 struct CasterStreams {
@@ -87,10 +87,20 @@ struct CasterStreams {
     bool culled{};
 
     bool Build(const nanite::GPUDrivenDrawPipeline& draw, const RenderSceneSnapshot& snapshot,
-               std::span<const WorldLightRecord> lights, std::span<const Page> pages, bool ordered) {
+               std::span<const WorldLightRecord> lights, std::span<const Page> pages, bool ordered, bool splitOpaque) {
         const auto meshlets = draw.GetVoxelizationMeshlets(snapshot);
         const auto indices = draw.GetClusterMeshletIndices();
         const auto active = snapshot.ActiveInstances();
+        // VisitCasters preserves cluster order. Split at most once per face:
+        // the opaque suffix (often a skinned character) needs neither vertex
+        // UVs nor a coverage fragment shader. Unknown materials stay masked.
+        u32 firstOpaque = snapshot.ActiveClusterCount();
+        if (splitOpaque) {
+            for (auto it = active.rbegin(); it != active.rend(); ++it) {
+                if (!draw.HasOpaqueMaterialCoverage(it->material_id)) break;
+                firstOpaque = it->cluster_start;
+            }
+        }
         const bool canCull = !ForceWorldShadowRedraw() && !meshlets.empty() &&
             !std::getenv("PRIMAL_SHADOW_NO_CULL");
         // AllocateViews emits a complete cube or a single spot, consecutively.
@@ -126,6 +136,7 @@ struct CasterStreams {
                     const u32 added = u32(entries.size() - oldSize);
                     if (added > maxWords - words) return false;
                     words += added;
+                    if (cluster < firstOpaque) draws[i].opaqueStart = u32(entries.size());
                     ++draws[i].casters;
                 }
                 return true;
@@ -222,12 +233,15 @@ WorldShadowPages WorldShadowAtlas::AddPass(RenderGraph& graph, nanite::GPUDriven
         slot.uniforms = UploadBuffer(d, kPages*kUniformStride, BufferType::Constant, "WorldLightShadowVPs");
     if (slot.views == handles::INVALID_RESOURCE || slot.uniforms == handles::INVALID_RESOURCE) return result;
 
+    auto opaque = draw.GetOpaqueShadowOrderedPipeline();
+    const bool splitOpaque = ordered && draw.HasWorldMaskedMaterials() &&
+        opaque != handles::INVALID_PIPELINE && !std::getenv("PRIMAL_SHADOW_FORCE_MASKED");
     CasterStreams streams;
     if (map) {
-        if (!streams.Build(draw, snapshot, lights, pages, ordered)) return result;
+        if (!streams.Build(draw, snapshot, lights, pages, ordered, splitOpaque)) return result;
     } else {
         streams.words = clusters;
-        streams.draws.fill({0, clusters, clusters});
+        streams.draws.fill({0, clusters, clusters, clusters});
     }
     // All pages in a completed physical frame slot share one immutable
     // upload. firstInstance selects that page's slice, including later batches.
@@ -257,13 +271,15 @@ WorldShadowPages WorldShadowAtlas::AddPass(RenderGraph& graph, nanite::GPUDriven
         slot.identity_stream = !map;
     }
     if (map && ((map_frames_++ % 60 == 0) || std::getenv("PRIMAL_VK_SHADOW_CULL_STATS"))) {
-        u64 candidates = 0, segments = 0, draws = 0;
+        u64 candidates = 0, segments = 0, draws = 0, opaqueSegments = 0;
         std::string faces;
         for (u32 i = 0; i < pages.size(); ++i) {
             const auto& page = streams.draws[i];
             candidates += page.casters;
             segments += page.count;
-            draws += page.count ? 1 + (page.count - 1) / batchSize : 0;
+            opaqueSegments += page.count - page.opaqueStart;
+            for (auto n : {page.opaqueStart, page.count - page.opaqueStart})
+                draws += n ? 1 + (n - 1) / batchSize : 0;
             if (i) faces += ',';
             faces += std::to_string(page.casters);
         }
@@ -271,7 +287,7 @@ WorldShadowPages WorldShadowAtlas::AddPass(RenderGraph& graph, nanite::GPUDriven
             << " clusters=" << clusters << " emitter_skipped=" << streams.skipped
             << " frustum=" << streams.culled << " ordered63=" << ordered << " candidates=" << candidates
             << " segments=" << segments << " draws=" << draws << " slots=" << vertices * segments
-            << " faces=" << faces;
+            << " faces=" << faces << " opaque_suffix=" << opaqueSegments;
     }
     auto* viewData = d.MapBuffer(slot.views);
     if (!viewData) return result;
@@ -345,23 +361,30 @@ WorldShadowPages WorldShadowAtlas::AddPass(RenderGraph& graph, nanite::GPUDriven
             builder.DeclareRenderPass(pass);
         },
         [sets=slot.sets, count=result.count, ranges=streams.draws, batchSize, vertices, noReuse, map,
-         pipeline, layout, dirty, clearAll, &slot, keys, geometryEpoch, geometryDigest, maskTable](const Data&, RenderGraphContext& ctx) {
+         pipeline, opaque, layout, dirty, clearAll, &slot, keys, geometryEpoch, geometryDigest, maskTable](const Data&, RenderGraphContext& ctx) {
             auto* cmd = ctx.cmdBuffer;
             if (!map && lumencompare::enabled && lumencompare::Selected("WorldLightShadowRaster"))
                 PRIMAL_LOG_STREAM(Info, "Render") << "[WorldLightShadowRaster] pages=" << count
                     << " caster_clusters=" << ranges[0].casters << " pipeline=" << pipeline
                     << " draws_per_page=" << (ranges[0].count ? 1 + (ranges[0].count - 1) / batchSize : 0);
-            cmd->BindGraphicsPipeline(pipeline);
+            auto bound = handles::INVALID_PIPELINE;
             for (u32 i=0; i<count; ++i) {
                 if ((dirty & (1u<<i))==0) continue;
                 const u32 x = (i % kColumns)*kPageSize, y = (i / kColumns)*kPageSize;
                 if (!clearAll) cmd->ClearDepthAttachmentRect(x,y,kPageSize,kPageSize);
                 cmd->SetViewport({{float(x),float(y)},{float(kPageSize),float(kPageSize)},0.f,1.f});
                 cmd->SetScissor({{s32(x),s32(y)},{kPageSize,kPageSize}});
-                cmd->BindDescriptorSets(PipelineBindPoint::Graphics, layout, 0, 1, &sets[i], 0, nullptr);
                 const auto& range = ranges[i];
                 for (u32 base = 0; base < range.count;) {
-                    const u32 size = std::min(batchSize, range.count - base);
+                    const bool suffix = base >= range.opaqueStart;
+                    const auto next = suffix ? opaque : pipeline;
+                    if (bound != next) {
+                        cmd->BindGraphicsPipeline(next);
+                        bound = next;
+                    }
+                    if (!base) cmd->BindDescriptorSets(PipelineBindPoint::Graphics, layout, 0, 1, &sets[i], 0, nullptr);
+                    const u32 end = suffix ? range.count : range.opaqueStart;
+                    const u32 size = std::min(batchSize, end - base);
                     cmd->Draw(vertices, 0, size, range.first + base);
                     base += size;
                 }

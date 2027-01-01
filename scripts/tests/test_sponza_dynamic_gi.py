@@ -65,6 +65,8 @@ class SponzaPreset(unittest.TestCase):
             self.assertEqual(a["PRIMAL_TONE_EV"], "-0.15")
             self.assertEqual(a["PRIMAL_TONE_ADAPT"], "1")
             self.assertEqual(a["PRIMAL_NANITE_STATIC_HZB"], "auto")
+            self.assertEqual(a["PRIMAL_SC_REUSE_PROBE_VISIBILITY"], "1")
+            self.assertEqual(a["PRIMAL_SC_EXACT_CARD_CHANGES"], "1")
             self.assertEqual(a["DDGI_RAY_SAMPLE"], "8")
             self.assertEqual(a["DDGI_LOWER_ENV_SCALE"], "0.1")
             self.assertEqual(a["PRIMAL_GI_SKY_INTENSITY"], "2")
@@ -91,6 +93,7 @@ class SponzaPreset(unittest.TestCase):
             preset.reference_scene(scene)
             preset.main_scene(project).write_text(json.dumps(scene))
             inherited = dict(PRIMAL_GI_SKY_INTENSITY="0", DDGI_LEGACY_CONSUMERS="1", PRIMAL_VK_WORLD_SKY_SAMPLES="32",
+                             PRIMAL_SC_EXACT_CARD_CHANGES="0", PRIMAL_SC_REUSE_PROBE_VISIBILITY="0",
                              PRIMAL_SC_TILE_SKY_OVERRIDE="1,1,1", PRIMAL_NANITE_STATIC_HZB="0",
                              DDGI_RAY_SAMPLE="7", DDGI_MEASURED_GEOMETRY="1", DDGI_PATH_DEBUG="1",
                              PRIMAL_DDGI_GEOMETRY_VISIBILITY="1", PRIMAL_DDGI_GEOMETRY_QUERY_KERNEL="1")
@@ -106,5 +109,7 @@ class SponzaPreset(unittest.TestCase):
                         "DDGI_PATH_DEBUG", "PRIMAL_DDGI_GEOMETRY_VISIBILITY", "PRIMAL_DDGI_GEOMETRY_QUERY_KERNEL"):
                 self.assertNotIn(key, env)
             self.assertEqual(env["PRIMAL_NANITE_STATIC_HZB"], "0")
+            self.assertEqual(env["PRIMAL_SC_EXACT_CARD_CHANGES"], "0")
+            self.assertEqual(env["PRIMAL_SC_REUSE_PROBE_VISIBILITY"], "0")
             self.assertEqual(env["PRIMAL_NANITE_MIXED_STATIC"], "1")
             self.assertEqual(env["PRIMAL_NANITE_ORDERED_63"], "1")

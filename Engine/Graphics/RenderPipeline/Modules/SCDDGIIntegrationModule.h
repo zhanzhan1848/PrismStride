@@ -89,7 +89,8 @@ private:
     bool EnsureResources(lumen::LumenDDGIPass* ddgi, lumen::SurfaceCachePass* sc, bool fixedSlots);
     struct ProjectionBounds;
     bool BuildCardProbeAssignment(lumen::LumenDDGIPass* ddgi, lumen::SurfaceCachePass* sc,
-                                  const std::vector<u8>& changedBlocks, const ProjectionBounds& changes);
+                                  const std::vector<u8>& dirtyMask, bool exactCards,
+                                  const ProjectionBounds& changes);
 
     rhi::RHIDeviceBase* device_ = nullptr;
 
@@ -134,7 +135,7 @@ private:
     std::weak_ptr<SCProbeBatchGroup> assignment_helpers_;
 
     // Only retain rays actually tested for a moving layout. A recorded blocker
-    // proves occlusion, while an unobstructed ray must check every changed block.
+    // proves occlusion, while an unobstructed ray must check every changed rectangle.
     struct ProbeVisibility {
         struct Ray { u32 target, blocker; };
         Ray rays[SC_MAX_CONTRIBS_PER_PROBE * 3];
@@ -142,6 +143,9 @@ private:
         // Selection slots before sorting, in the original replacement order.
         u32 ranked[SC_MAX_CONTRIBS_PER_PROBE * 3];
         u32 rankedCount{};
+        // Bounds of all previously clear ray segments, including the probe.
+        math::v3 clearLow{}, clearHigh{};
+        bool boundsValid{};
         // Geometry weights only. The GPU reads this frame's block radiance.
         SCProbeCardContrib entries[SC_MAX_CONTRIBS_PER_PROBE];
         u32 entryCount{}, visible{};

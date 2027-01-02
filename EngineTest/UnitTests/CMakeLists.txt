@@ -5690,7 +5690,7 @@ if(ENABLE_VULKAN OR (APPLE AND NOT IOS))
 endif()
 
 # GPU exact-oracle regression for runtime ClusterGroup DAG + 4-way BVH traversal
-if(ENABLE_VULKAN OR (APPLE AND NOT IOS))
+if((ENABLE_VULKAN OR (APPLE AND NOT IOS)) AND TARGET contenttools_cluster_dag AND TARGET ContentTools)
     add_executable(TestClusterDagGpu RHI/Core/TestClusterDagGpu.cpp)
     target_include_directories(TestClusterDagGpu PRIVATE
         ${CMAKE_SOURCE_DIR} ${CMAKE_SOURCE_DIR}/Engine ${CMAKE_SOURCE_DIR}/Engine/Common

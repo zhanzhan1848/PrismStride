@@ -1405,7 +1405,7 @@ void SCDDGIIntegrationModule::AddPass(rendergraph::RenderGraph& graph, const SCD
                                 const float* e = rays + r * 4;
                                 if (std::isnan(e[0]) || std::isnan(e[1]) ||
                                     std::isnan(e[2]) || std::isnan(e[3])) { ++nanCount; continue; }
-                                const u64 probe = r / rpp, lane = r % rpp;
+                                const u64 lane = r % rpp;
                                 if (lane == 0 && e[3] > -900.0f) { d0v.push_back(e[3]); continue; }
                                 if (lane == 1 && e[3] > -900.0f) { d1v.push_back(e[3]); continue; }
                                 if (lane <= 1u) continue;

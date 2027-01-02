@@ -1,3 +1,5 @@
+#include "CookedMeshAdapter.h"
+#include "MappedMeshFile.h"
 #include "ContentToEngine.h"
 #include "../Animation/AnimationRuntime.h"
 #include "Graphics/Renderer.h"
@@ -324,7 +326,8 @@ namespace prism::content
 			}
 		}
 
-		void parse_mesh_to_asset(utl::blob_stream_reader& blob, graphics::rhi::RHIMeshAsset& asset)
+		void parse_mesh_to_asset(utl::blob_stream_reader& blob, graphics::rhi::RHIMeshAsset& asset,
+                                 const std::shared_ptr<const graphics::rhi::DagPageFile>& file = {})
 		{
 			// Name (skip for now, RHIMeshAsset doesn't store name? Or maybe it should?)
 			// RHIMeshAsset doesn't have name field in my definition.
@@ -349,18 +352,16 @@ namespace prism::content
 			asset.num_indices = blob.read<u32>();
 			asset.lod_threshold = blob.read<f32>();
 
-			// Buffers
-			asset.position_buffer.resize(12 * asset.num_vertices);
-			memcpy(asset.position_buffer.data(), blob.position(), asset.position_buffer.size());
-			blob.skip((u32)asset.position_buffer.size());
-
-			asset.element_buffer.resize(elem_size * asset.num_vertices);
-			memcpy(asset.element_buffer.data(), blob.position(), asset.element_buffer.size());
-			blob.skip((u32)asset.element_buffer.size());
-
-			asset.index_buffer.resize(asset.index_size * asset.num_indices);
-			memcpy(asset.index_buffer.data(), blob.position(), asset.index_buffer.size());
-			blob.skip((u32)asset.index_buffer.size());
+			// Defer the copy decision until the trailing CDAG has been validated.
+			const auto* positions = blob.position();
+			const size_t positionBytes = size_t(12) * asset.num_vertices;
+			blob.skip(positionBytes);
+			const auto* elements = blob.position();
+			const size_t elementBytes = size_t(elem_size) * asset.num_vertices;
+			blob.skip(elementBytes);
+			const auto* indices = blob.position();
+			const size_t indexBytes = size_t(asset.index_size) * asset.num_indices;
+			blob.skip(indexBytes);
 
 			// Meshlets
 			const u32 magic_mshl{ blob.read<u32>() };
@@ -517,8 +518,7 @@ namespace prism::content
 					blob.skip((size_t)surfel_count * sizeof(graphics::rhi::RHICardBakeSurfel));
 				}
 
-				// [SC per-mesh 计划 P0 身份契约]：解析期固定几何/布局双摘要。
-				graphics::rhi::ComputeCardBakeDigests(asset);
+
 			}
 
 			if (has_cluster_dag)
@@ -526,11 +526,14 @@ namespace prism::content
 				const u8* cursor = blob.position();
 				skip_cluster_dag_section(blob);
 				if (!graphics::rhi::ParseClusterDagSection(cursor, blob.position(), &asset.cluster_dag,
-					{}, 0, asset.num_vertices)) {
+					file, cursor - blob.buffer_start(), asset.num_vertices)) {
 					asset.cluster_dag = {};
 					PRIMAL_LOG_STREAM(Warn, "Content") << "Invalid CDAG, using meshlets";
 				}
 			}
+			graphics::rhi::SetGeometrySource(asset, file, blob.buffer_start(), positions, positionBytes,
+				elements, elementBytes, elem_size, indices, indexBytes);
+			if (has_card_bake) graphics::rhi::ComputeCardBakeDigests(asset);
 		}
 
 		// NOTE: Expects the same data as create_geometry_resource()
@@ -633,17 +636,8 @@ namespace prism::content
 			return geometry_hierarchies.add(fake_pointer);
 		}
 
-		// RHI Implementation
-		id::id_type create_rhi_single_submesh(const void *const data)
-		{
-			assert(data);
-			utl::blob_stream_reader blob{ (const u8*)data };
-			// skip lod_count, lod_threshold, submesh_count and size_of_submeshes
-			blob.skip(sizeof(u32) + sizeof(f32) + sizeof(u32) + sizeof(u32));
-			
-			graphics::rhi::RHIMeshAsset asset;
-			parse_mesh_to_asset(blob, asset);
-			
+        id::id_type register_single_mesh(graphics::rhi::RHIMeshAsset&& asset)
+        {
             id::id_type rhi_id;
             {
                 std::lock_guard lock{ rhi_mesh_mutex };
@@ -657,6 +651,19 @@ namespace prism::content
 			std::lock_guard geometry_lock{ geometry_mutex };
 			return geometry_hierarchies.add(fake_pointer);
 		}
+
+		id::id_type create_rhi_single_submesh(const void *const data)
+		{
+			assert(data);
+			utl::blob_stream_reader blob{ (const u8*)data };
+			// skip lod_count, lod_threshold, submesh_count and size_of_submeshes
+			blob.skip(sizeof(u32) + sizeof(f32) + sizeof(u32) + sizeof(u32));
+
+			graphics::rhi::RHIMeshAsset asset;
+			parse_mesh_to_asset(blob, asset);
+
+            return register_single_mesh(std::move(asset));
+        }
 
 		id::id_type create_rhi_mesh_hierarchy(const void *const data)
 		{
@@ -1440,6 +1447,48 @@ namespace prism::content
 
 	} // anonymous namespace
 
+    id::id_type create_mapped_mesh_resource(const MappedMeshFile& file,
+        std::vector<CookedSurfaceEntry>& surfaces, std::string& error, u32* singleKey)
+    {
+        CookedMeshLayout levels;
+        if (!file.source || !file.data ||
+            !index_cooked_mesh_scene(file.data, file.source->Size(), levels, &error, &surfaces, singleKey))
+            return id::invalid_id;
+
+        auto parse = [&](size_t offset) {
+            utl::blob_stream_reader blob{static_cast<const u8*>(file.data)};
+            blob.skip(offset);
+            graphics::rhi::RHIMeshAsset asset;
+            parse_mesh_to_asset(blob, asset, file.source);
+            return asset;
+        };
+        if (levels.size() == 1 && levels[0].offsets.size() == 1)
+            return register_single_mesh(parse(levels[0].offsets[0]));
+
+        // The indexer bounds total submeshes to fit the u16 hierarchy.
+        size_t total = 0;
+        for (const auto& level : levels) total += level.offsets.size();
+        const size_t bytes = sizeof(u32) + levels.size() * (sizeof(f32) + sizeof(lod_offset))
+                           + total * sizeof(id::id_type);
+        auto* buffer = static_cast<u8*>(std::malloc(bytes));
+        if (!buffer) return id::invalid_id;
+        geometry_hierarchy_stream stream{buffer, static_cast<u32>(levels.size())};
+        u32 index = 0;
+        for (u32 lod = 0; lod < levels.size(); ++lod) {
+            const auto& level = levels[lod];
+            stream.thresholds()[lod] = level.threshold;
+            stream.lod_offsets()[lod] = {u16(index), u16(level.offsets.size())};
+            for (size_t offset : level.offsets) {
+                auto asset = parse(offset);
+                std::lock_guard lock{rhi_mesh_mutex};
+                stream.gpu_ids()[index++] = add_mesh_asset(std::move(asset));
+            }
+        }
+        std::lock_guard lock{geometry_mutex};
+        return geometry_hierarchies.add(buffer);
+    }
+
+
 	id::id_type create_resource(const void * const data, asset_type::type type, GraphicsAPI api,
 		graphics::rhi::RHIDeviceBase* preferred_device)
 	{
@@ -1631,7 +1680,7 @@ namespace prism::content
         }
         asset = *owner;
         asset.triangle_blas = std::move(blas);
-        return true;
+        return graphics::rhi::MaterializeVertexBuffers(asset);
     }
 
 	bool get_rhi_mesh_card_bake(id::id_type id, graphics::rhi::RHICardBakeData& out)

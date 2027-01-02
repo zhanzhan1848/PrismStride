@@ -130,21 +130,90 @@ namespace prism::graphics::rhi
         // 空 = 无烘焙数据，SurfaceCache CardGenerator 走 AABB fallback。
         RHICardBakeData card_bake;
         RHIClusterDagData cluster_dag;
+
+        // File-backed geometry can omit all three raw arrays. The digest
+        // still covers the original position, index and element bytes.
+        std::shared_ptr<const DagVertexPages> vertex_pages;
     };
+
+    // Legacy CPU readers own a temporary mesh copy. Never cache these arrays
+    // on the shared asset or publish a partial read to an existing consumer.
+    [[nodiscard]] inline bool MaterializeVertexBuffers(RHIMeshAsset& asset)
+    {
+        const auto& pages = asset.vertex_pages;
+        if (!pages) return true;
+        if (asset.num_vertices != pages->VertexCount()) return false;
+        utl::vector<u8> indices;
+        if (pages->IndexCount()) {
+            if (asset.num_indices != pages->IndexCount() || asset.index_size != pages->IndexStride()) return false;
+            indices.resize(size_t(asset.num_indices) * asset.index_size);
+            if (!pages->ReadIndices(indices.data(), indices.size())) return false;
+        }
+        utl::vector<u8> positions(size_t(asset.num_vertices) * 12);
+        utl::vector<u8> elements(size_t(asset.num_vertices) * pages->ElementStride());
+        if (!pages->ReadRange(0, asset.num_vertices, positions.data(), elements.data())) return false;
+        if (pages->IndexCount()) asset.index_buffer = std::move(indices);
+        asset.position_buffer = std::move(positions);
+        asset.element_buffer = std::move(elements);
+        asset.vertex_pages.reset();
+        return true;
+    }
 
     // [SC per-mesh 计划 P0 身份契约] 计算 geometry/layout 双摘要并写入
     // asset.card_bake。解析路径有二（ContentToEngine::parse_mesh_to_asset 与
     // SceneDataAdapter 的自解析注册），摘要必须单一事实源——离线
     // CardSurfaceBake 同约定生成：FNV-1a64(顶点数 | 索引数 | 位置字节 |
     // 索引字节) 与 FNV-1a64(卡片数组字节)。
-    inline u64 ComputeGeometryDigest(const RHIMeshAsset& asset)
+    inline u64 ComputeGeometryDigest(const RHIMeshAsset& asset, const u8* positions,
+                                     size_t positionBytes, const u8* elements, size_t elementBytes,
+                                     const u8* indices, size_t indexBytes)
     {
         using card_surface_identity::Hash;
         u64 h=Hash(&asset.num_vertices,sizeof(u32));
         h=Hash(&asset.num_indices,sizeof(u32),h);
-        h=Hash(asset.position_buffer.data(),asset.position_buffer.size(),h);
-        h=Hash(asset.index_buffer.data(),asset.index_buffer.size(),h);
-        return Hash(asset.element_buffer.data(),asset.element_buffer.size(),h);
+        h=Hash(positions,positionBytes,h);
+        h=Hash(indices,indexBytes,h);
+        return Hash(elements,elementBytes,h);
+    }
+    inline u64 ComputeGeometryDigest(const RHIMeshAsset& asset, const u8* positions,
+                                     size_t positionBytes, const u8* elements, size_t elementBytes)
+    {
+        return ComputeGeometryDigest(asset, positions, positionBytes, elements, elementBytes,
+                                     asset.index_buffer.data(), asset.index_buffer.size());
+    }
+    // A page-hinted file owns its source data past the parser mapping. Keep the
+    // same digest as the eager path without allocating a registered CPU mirror.
+    // Unsupported strides and legacy cooks keep the original contiguous buffers.
+    inline void SetGeometrySource(RHIMeshAsset& mesh, const std::shared_ptr<const DagPageFile>& file,
+                           const void* mapping, const u8* positions, size_t positionBytes,
+                           const u8* elements, size_t elementBytes, u32 stride,
+                           const u8* indices, size_t indexBytes, bool deferDigest = false) {
+        if (mesh.cluster_dag.page_source && file && positionBytes == u64(mesh.num_vertices) * 12 &&
+            elementBytes == u64(mesh.num_vertices) * stride && indexBytes == u64(mesh.num_indices) * mesh.index_size) {
+            const auto* base = static_cast<const u8*>(mapping);
+            mesh.vertex_pages = DagVertexPages::Create(file, positions - base, elements - base,
+                                                           mesh.num_vertices, stride, indices - base,
+                                                           mesh.num_indices, mesh.index_size);
+            if (mesh.vertex_pages) {
+                if (!deferDigest)
+                    mesh.card_bake.geometry_digest = ComputeGeometryDigest(
+                        mesh, positions, positionBytes, elements, elementBytes, indices, indexBytes);
+                return;
+            }
+        }
+        mesh.index_buffer.resize(indexBytes);
+        if (indexBytes) std::memcpy(mesh.index_buffer.data(), indices, indexBytes);
+        mesh.position_buffer.resize(positionBytes);
+        if (positionBytes) std::memcpy(mesh.position_buffer.data(), positions, positionBytes);
+        mesh.element_buffer.resize(elementBytes);
+        if (elementBytes) std::memcpy(mesh.element_buffer.data(), elements, elementBytes);
+    }
+
+    inline u64 ComputeGeometryDigest(const RHIMeshAsset& asset)
+    {
+        if (asset.vertex_pages) return asset.card_bake.geometry_digest;
+        return ComputeGeometryDigest(asset, asset.position_buffer.data(), asset.position_buffer.size(),
+                                     asset.element_buffer.data(), asset.element_buffer.size());
     }
     inline void ComputeCardBakeDigests(RHIMeshAsset& asset)
     {

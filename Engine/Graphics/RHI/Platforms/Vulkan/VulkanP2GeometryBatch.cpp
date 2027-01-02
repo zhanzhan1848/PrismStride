@@ -14,6 +14,11 @@
 namespace prism::graphics::rhi::p2_geometry {
 
 #if defined(ENABLE_VULKAN) && ENABLE_VULKAN
+bool CanStagePagedGeometry(RHIDeviceBase* device) {
+    auto* vk = dynamic_cast<VulkanDevice*>(device);
+    return vk && !vk->IsFrameRecording() && vk->GetStagingAllocator().GetMaxAvailablePoolSliceBytes() >= 4096ull;
+}
+
 bool SubmitDeviceGeometryCopies(RHIDeviceBase* device, const GeometryGpuCopy* copies, u32 count,
                                 u64& outTicket) {
     outTicket = 0;
@@ -195,7 +200,9 @@ bool VulkanDevice::SubmitGeometryCopyBatch(const P2GeometryCopyDesc* copies, u32
             VkBufferMemoryBarrier& barrier = barriers[i];
             barrier.sType = VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER;
             barrier.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+            const auto usage = chunkTargets[i]->UsageFlags();
             barrier.dstAccessMask = VK_ACCESS_VERTEX_ATTRIBUTE_READ_BIT;
+            if (usage & VK_BUFFER_USAGE_INDEX_BUFFER_BIT) barrier.dstAccessMask |= VK_ACCESS_INDEX_READ_BIT;
             barrier.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
             barrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
             barrier.buffer = chunkTargets[i]->GetNativeBuffer();

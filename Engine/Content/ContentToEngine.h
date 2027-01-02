@@ -14,6 +14,11 @@ namespace prism::graphics::rhi {
 
 namespace prism::content
 {
+    struct CookedSurfaceEntry;
+    struct MappedMeshFile;
+    id::id_type create_mapped_mesh_resource(const MappedMeshFile& file,
+        std::vector<CookedSurfaceEntry>& surfaces, std::string& error, u32* singleKey = nullptr);
+
 	struct asset_type
 	{
 		enum type : u32

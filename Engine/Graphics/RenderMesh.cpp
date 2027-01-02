@@ -67,6 +67,11 @@ RenderMesh* RenderMesh::CreateFromAsset(rhi::RHIDeviceBase* device,
 
 RenderMesh* RenderMesh::FromMeshAsset(rhi::RHIDeviceBase* device, const rhi::RHIMeshAsset& asset,
                                       id::id_type entity) {
+    if (asset.vertex_pages) {
+        auto copy = asset;
+        if (!rhi::MaterializeVertexBuffers(copy)) return nullptr;
+        return FromMeshAsset(device, copy, entity);
+    }
     if (asset.num_vertices == 0 || asset.position_buffer.empty()) {
         PRIMAL_LOG_STREAM(Error, "Engine") << "RenderMesh::CreateFromAsset: Empty asset for entity "
                   << entity << std::endl;
@@ -170,13 +175,23 @@ bool RenderMesh::Create(rhi::RHIDeviceBase* device,
                           indices, indexCount, indexType, true, true);
 }
 
+bool RenderMesh::CreateMapped(rhi::RHIDeviceBase* device, prism::id::id_type entityId,
+                              const u8* positions, const u8* elements, u32 elementStride,
+                              u32 vertexCount, const void* indices, u32 indexCount, rhi::DataIndexType indexType) {
+    if (!device || !elements || (elementStride != 20 && elementStride != 24) ||
+        (device->GetPlatform() != rhi::RHIPlatform::Metal && device->GetPlatform() != rhi::RHIPlatform::Vulkan))
+        return false;
+    return CreateInternal(device, entityId, positions, vertexCount, 32, indices, indexCount,
+                          indexType, true, true, elements, elementStride);
+}
+
 bool RenderMesh::CreateUnpublished(rhi::RHIDeviceBase* device,
-                                   primal::id::id_type entityId,
+                                   prism::id::id_type entityId,
                                    const void* vertices, u32 vertexCount, u32 vertexStride,
                                    const void* indices, u32 indexCount,
-                                   rhi::DataIndexType indexType) {
+                                   rhi::DataIndexType indexType, bool stageIndices) {
     return CreateInternal(device, entityId, vertices, vertexCount, vertexStride,
-                          indices, indexCount, indexType, false, false);
+                          indices, indexCount, indexType, false, false, nullptr, 0, stageIndices);
 }
 
 void RenderMesh::Publish() {
@@ -184,11 +199,11 @@ void RenderMesh::Publish() {
 }
 
 bool RenderMesh::CreateInternal(rhi::RHIDeviceBase* device,
-                                primal::id::id_type entityId,
+                                prism::id::id_type entityId,
                                 const void* vertices, u32 vertexCount, u32 vertexStride,
                                 const void* indices, u32 indexCount,
                                 rhi::DataIndexType indexType,
-                                bool uploadVertices, bool publish) {
+                                bool uploadVertices, bool publish, const u8* elements, u32 elementStride, bool stageIndices) {
     if (!device || !vertices || vertexCount == 0 || vertexStride == 0) {
         return false;
     }
@@ -206,9 +221,12 @@ bool RenderMesh::CreateInternal(rhi::RHIDeviceBase* device,
     // 计算AABB
     localAABB_ = rhi::AABB(); // 重置为无效
     const u8* vertexData = static_cast<const u8*>(vertices);
+    const bool mapped = elements != nullptr;
+    const size_t sourceStride = mapped ? 12 : vertexStride;
     for (u32 i = 0; i < vertexCount; ++i) {
-        // 假设前3个float是位置
-        const float* pos = reinterpret_cast<const float*>(vertexData + i * vertexStride);
+        // Model strings and packed streams need not end on float boundaries.
+        float pos[3];
+        std::memcpy(pos, vertexData + i * sourceStride, sizeof(pos));
         localAABB_.Expand(rhi::math::v3{pos[0], pos[1], pos[2]});
     }
 
@@ -216,7 +234,7 @@ bool RenderMesh::CreateInternal(rhi::RHIDeviceBase* device,
     // Metal要求缓冲区大小必须是256字节对齐，否则可能会导致访问越界或性能问题
     u64 vertexBufferSize = static_cast<u64>(vertexCount) * vertexStride;
     u64 alignedVertexSize = (vertexBufferSize + 255) & ~255;
-    vertexBuffer_ = CreateBuffer(device, vertices, alignedVertexSize, rhi::BufferType::Vertex);
+    vertexBuffer_ = CreateBuffer(device, stageIndices, alignedVertexSize, rhi::BufferType::Vertex);
 
     if (vertexBuffer_ == rhi::handles::INVALID_RESOURCE) return false;
 
@@ -228,24 +246,41 @@ bool RenderMesh::CreateInternal(rhi::RHIDeviceBase* device,
         // 对齐缓冲区大小到256字节，符合Metal最佳实践并避免越界警告
         u64 alignedSize = (indexBufferSize + 255) & ~255;
 
+        const auto memory = stageIndices ? rhi::GPUMemoryUsage::Static : rhi::GPUMemoryUsage::Dynamic;
         rhi::BufferDesc desc{
             .size = alignedSize,
             .type = rhi::BufferType::Index,
-            .usage = rhi::GPUMemoryUsage::Dynamic, // 使用动态内存以便调试
-            .memoryUsage = rhi::GPUMemoryUsage::Dynamic,
+            .usage = memory,
+            .memoryUsage = memory,
             .bindFlags = static_cast<u32>(rhi::ResourceUsage::IndexBuffer) | static_cast<u32>(rhi::ResourceUsage::CopyDest),
         };
 
         indexBuffer_ = device->CreateBuffer(desc);
 
         if (indexBuffer_ == rhi::handles::INVALID_RESOURCE ||
-            !device->UpdateBufferData(indexBuffer_, indices, indexBufferSize)) {
+            (!stageIndices && !device->UpdateBufferData(indexBuffer_, indices, indexBufferSize))) {
             Destroy(device);
             return false;
         }
     }
 
-    if (uploadVertices && !device->UpdateBufferData(vertexBuffer_, vertices, vertexBufferSize)) {
+    if (mapped) {
+        // Only a newly allocated, unpublished buffer may be written here.
+        // Dynamic memory is shared on Metal and flushed on Vulkan unmap.
+        auto* dst = static_cast<u8*>(device->MapBuffer(vertexBuffer_, 0, vertexBufferSize));
+        if (!dst) {
+            Destroy(device);
+            return false;
+        }
+        for (u32 i = 0; i < vertexCount; ++i) {
+            const auto* src = elements + size_t(i) * elementStride;
+            std::memcpy(dst, vertexData + size_t(i) * 12, 12);
+            std::memcpy(dst + 12, src, 12);
+            std::memcpy(dst + 24, src + elementStride - 8, 8);
+            dst += vertexStride;
+        }
+        device->UnmapBuffer(vertexBuffer_);
+    } else if (uploadVertices && !device->UpdateBufferData(vertexBuffer_, vertices, vertexBufferSize)) {
         Destroy(device);
         return false;
     }
@@ -419,7 +454,7 @@ void RenderMesh::Draw(rhi::RHICommandBuffer* cmdBuffer, u32 instanceCount, u32 s
     }
 }
 
-rhi::ResourceHandle RenderMesh::CreateBuffer(rhi::RHIDeviceBase* device, const void* data, u64 size, rhi::BufferType type) {
+rhi::ResourceHandle RenderMesh::CreateBuffer(rhi::RHIDeviceBase* device, bool stage, u64 size, rhi::BufferType type) {
     // Fresh mesh vertices can be initialized between frames, before the
     // per-frame staging ring exists. On Apple silicon the Vulkan static
     // upload would submit and drain the graphics queue for each new mesh.
@@ -427,7 +462,7 @@ rhi::ResourceHandle RenderMesh::CreateBuffer(rhi::RHIDeviceBase* device, const v
 #if defined(__APPLE__) && defined(__aarch64__)
     mapped = mapped || device->GetPlatform() == rhi::RHIPlatform::Vulkan;
 #endif
-    const auto memory = mapped
+    const auto memory = mapped && !stage
         ? rhi::GPUMemoryUsage::Dynamic : rhi::GPUMemoryUsage::Static;
     rhi::BufferDesc desc{
         .size = size,
@@ -444,17 +479,7 @@ rhi::ResourceHandle RenderMesh::CreateBuffer(rhi::RHIDeviceBase* device, const v
     // 添加复制目标标志，以便上传数据
     desc.bindFlags |= static_cast<u32>(rhi::ResourceUsage::CopyDest);
 
-    rhi::ResourceHandle handle = device->CreateBuffer(desc);
-
-    if (handle != rhi::handles::INVALID_RESOURCE && data) {
-        // Data is uploaded by the caller via device->UpdateBufferData(), which
-        // uses the device's own handle→buffer map (per-device allocator). Going
-        // through ResourceManager::Instance() is unsafe because each module
-        // gets its own Meyers singleton instance — buffers created in the
-        // executable can't be found from the dylib.
-    }
-
-    return handle;
+    return device->CreateBuffer(desc);
 }
 
 } // namespace prism::graphics

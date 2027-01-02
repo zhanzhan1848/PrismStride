@@ -13,6 +13,15 @@
 namespace prism::graphics::ray_geometry {
 static bool finite(float f) { volatile u32 bits=std::bit_cast<u32>(f); return (bits&0x7f800000u)!=0x7f800000u; }
 std::shared_ptr<const MeshBLAS> BuildMeshBLAS(const rhi::RHIMeshAsset& m) {
+    // LoadOrBuildMeshBLAS can satisfy a cache hit from the stored digest
+    // alone. Only a miss needs a temporary copy of this mesh's wire data.
+    if (m.vertex_pages) {
+        auto copy = m;
+        if (!rhi::MaterializeVertexBuffers(copy)) return {};
+        auto built = BuildMeshBLAS(copy);
+        if (!built || built->geometry_digest != rhi::ComputeGeometryDigest(m)) return {};
+        return built;
+    }
     if (!m.num_vertices || !m.num_indices || m.num_indices%3 ||
         (m.index_size!=2 && m.index_size!=4) ||
         m.position_buffer.size()!=u64(m.num_vertices)*12 ||

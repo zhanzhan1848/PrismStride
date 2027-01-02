@@ -3,6 +3,7 @@
 #include "../RHI/Core/RHIResource.h"
 #include "../RHI/Core/P1OnDemandLifecycle.h"
 #include <algorithm>
+#include <cmath>
 
 namespace prism::graphics::nanite {
 
@@ -21,14 +22,236 @@ bool NaniteStreamingManager::Initialize(rhi::RHIDeviceBase* device, const Nanite
 
     device_ = device;
     config_ = config;
+#if !defined(__EMSCRIPTEN__) || defined(__EMSCRIPTEN_PTHREADS__)
+    if (device->GetPlatform() == rhi::RHIPlatform::Dawn) config_.enable_dag_streaming = false;
+#else
+    config_.enable_dag_streaming = false;
+#endif
     if (!request_explicit_) on_demand_page_pool_requested_ = config.on_demand_page_pool;
-    if (!AllocateBuffers() || (!config.on_demand_page_pool && !AllocatePagePool(0))) {
+    // CDAG has its own compact buffers. Leave the separate meshlet pool
+    // lazy until LoadClusterToGPU actually needs a legacy page.
+    const bool lazy = config.on_demand_page_pool || (config_.enable_dag_streaming && !config.enable_meshlet_page_draw);
+    if (!AllocateBuffers() || (!lazy && !AllocatePagePool(0))) {
         DestroyBuffers();
         device_ = nullptr;
         return false;
     }
     initialized_ = true;
     return true;
+}
+
+void NaniteStreamingManager::ClearDagGroups() {
+    std::lock_guard lock(mutex_);
+    dag_groups_.clear();
+    dag_fine_to_coarse_.clear();
+    ++dag_residency_generation_;
+}
+
+u64 NaniteStreamingManager::DagPayloadBudgetBytes() const {
+    std::lock_guard lock(mutex_);
+    return config_.dag_payload_budget_bytes ? config_.dag_payload_budget_bytes
+                                            : config_.page_pool_size_bytes;
+}
+
+bool NaniteStreamingManager::RegisterDagGroup(u32 global_group, id::id_type geometry, u32 local_group,
+                                              u32 depth, u64 payload_bytes, bool pinned) {
+    std::lock_guard lock(mutex_);
+    if (!initialized_ || geometry == id::invalid_id || global_group == UINT32_MAX) return false;
+    if (global_group >= dag_groups_.size()) dag_groups_.resize(global_group + 1u);
+    if (dag_candidates_.capacity() < dag_groups_.size()) {
+        const auto capacity = dag_groups_.capacity();
+        dag_candidates_.reserve(capacity);
+        dag_selected_.reserve(capacity);
+        dag_fine_to_coarse_.reserve(capacity);
+    }
+    auto& g = dag_groups_[global_group];
+    if (g.geometry_id != id::invalid_id) return false;
+    dag_fine_to_coarse_.clear();
+    g.geometry_id = geometry;
+    g.local_group = local_group;
+    g.global_group = global_group;
+    g.depth = depth;
+    g.payload_bytes = payload_bytes;
+    g.pinned = pinned;
+    g.resident = pinned;
+    g.requested = false;
+    g.pending_priority = 0;
+    g.last_access_frame = current_frame_;
+    ++dag_residency_generation_;
+    return true;
+}
+
+bool NaniteStreamingManager::RegisterDagDependency(u32 child, u32 parent) {
+    std::lock_guard lock(mutex_);
+    if (child >= dag_groups_.size() || parent >= dag_groups_.size()) return false;
+    auto& finer = dag_groups_[child];
+    const auto& coarser = dag_groups_[parent];
+    if (finer.geometry_id == id::invalid_id || finer.geometry_id != coarser.geometry_id ||
+        finer.pinned || finer.depth >= coarser.depth) return false;
+    // Several clusters can replace different parts of the same finer group.
+    auto& parents = finer.parents;
+    if (std::find(parents.begin(), parents.end(), parent) == parents.end()) parents.push_back(parent);
+    return true;
+}
+
+bool NaniteStreamingManager::RequestDagGroup(u32 global_group, u32 priority) {
+    std::lock_guard lock(mutex_);
+    const DagGroupRequest request{global_group, priority};
+    RequestDagGroupsLocked({&request, 1});
+    return initialized_ && config_.enable_dag_streaming && global_group < dag_groups_.size() &&
+           dag_groups_[global_group].resident;
+}
+
+u32 NaniteStreamingManager::RequestDagGroupsLocked(std::span<const DagGroupRequest> requests) {
+    if (!initialized_ || !config_.enable_dag_streaming) return 0;
+    u32 accepted = 0;
+    for (const auto& r : requests) {
+        if (r.global_group >= dag_groups_.size()) continue;
+        auto& g = dag_groups_[r.global_group];
+        if (g.geometry_id == id::invalid_id) continue;
+        accepted += !g.requested;
+        g.requested = true;
+        g.pending_priority = std::max(g.pending_priority, r.priority);
+    }
+    return accepted;
+}
+
+u32 NaniteStreamingManager::RequestDagGroupsBatch(std::span<const DagGroupRequest> requests) {
+    std::lock_guard lock(mutex_);
+    return RequestDagGroupsLocked(requests);
+}
+
+u64 NaniteStreamingManager::SubmitDagRequestsAndProcess(u64 frame,
+        std::span<const DagGroupRequest> requests, bool* out_changed) {
+    std::lock_guard lock(mutex_);
+    RequestDagGroupsLocked(requests);
+    const bool changed = ProcessDagResidencyLocked(frame);
+    if (out_changed) *out_changed = changed;
+    return dag_residency_generation_;
+}
+
+bool NaniteStreamingManager::IsDagGroupResident(u32 global_group) const {
+    std::lock_guard lock(mutex_);
+    return global_group < dag_groups_.size() && dag_groups_[global_group].resident;
+}
+
+u64 NaniteStreamingManager::DagResidentPayloadBytes() const {
+    std::lock_guard lock(mutex_);
+    u64 bytes = 0;
+    for (const auto& g : dag_groups_) if (g.resident) bytes += g.payload_bytes;
+    return bytes;
+}
+
+u32 NaniteStreamingManager::DagResidentGroupCount() const {
+    std::lock_guard lock(mutex_);
+    u32 n = 0;
+    for (const auto& g : dag_groups_) if (g.resident) ++n;
+    return n;
+}
+
+u32 NaniteStreamingManager::DagRegisteredGroupCount() const {
+    std::lock_guard lock(mutex_);
+    return static_cast<u32>(dag_groups_.size());
+}
+
+u32 NaniteStreamingManager::CopyDagResidencyBits(u32* out_bits, u32 count) const {
+    std::lock_guard lock(mutex_);
+    if (!out_bits) return 0;
+    const u32 n = std::min(count, static_cast<u32>(dag_groups_.size()));
+    for (u32 i = 0; i < n; ++i) out_bits[i] = dag_groups_[i].resident ? 1u : 0u;
+    for (u32 i = n; i < count; ++i) out_bits[i] = 1u;
+    return n;
+}
+
+bool NaniteStreamingManager::ProcessDagResidency(u64 frame) {
+    std::lock_guard lock(mutex_);
+    return ProcessDagResidencyLocked(frame);
+}
+
+bool NaniteStreamingManager::ProcessDagResidencyLocked(u64 frame) {
+    if (!initialized_ || !config_.enable_dag_streaming) return false;
+    current_frame_ = frame;
+    const u64 budget = config_.dag_payload_budget_bytes ? config_.dag_payload_budget_bytes
+                                                        : config_.page_pool_size_bytes;
+    if (dag_fine_to_coarse_.empty()) {
+        for (const auto& g : dag_groups_) {
+            if (g.geometry_id != id::invalid_id) dag_fine_to_coarse_.push_back(g.global_group);
+        }
+        std::sort(dag_fine_to_coarse_.begin(), dag_fine_to_coarse_.end(), [&](u32 a, u32 b) {
+            return dag_groups_[a].depth < dag_groups_[b].depth;
+        });
+    }
+
+    // Propagate demand up *every* path. A finer group can span several parent
+    // groups. Dropping even one parent would draw an ancestor over that child.
+    u64 remaining = budget;
+    u64 full_remaining = budget;
+    bool full_fit = true;
+    for (u32 index : dag_fine_to_coarse_) {
+        auto& g = dag_groups_[index];
+        if (g.payload_bytes > full_remaining) full_fit = false;
+        else full_remaining -= g.payload_bytes;
+        // The covering roots are mandatory even below the minimum budget.
+        if (g.pinned) remaining -= std::min(remaining, g.payload_bytes);
+        if (!g.requested) continue;
+        g.last_access_frame = frame;
+        for (u32 parent : g.parents) {
+            auto& p = dag_groups_[parent];
+            p.requested = true;
+            p.pending_priority = std::max(p.pending_priority, g.pending_priority);
+        }
+    }
+
+    auto& candidates = dag_candidates_;
+    candidates.clear();
+    auto& selected = dag_selected_;
+    selected.assign(dag_groups_.size(), 0);
+    for (u32 index : dag_fine_to_coarse_) {
+        const auto& g = dag_groups_[index];
+        if (full_fit || g.pinned) selected[index] = 1;
+        else if (g.requested || g.resident) candidates.push_back(index);
+    }
+    // Parent demand dominates its children. At equal priority coarser groups
+    // go first, then a stable ID breaks ties regardless of request order.
+    std::sort(candidates.begin(), candidates.end(), [&](u32 a, u32 b) {
+        const auto& x = dag_groups_[a];
+        const auto& y = dag_groups_[b];
+        if (x.requested != y.requested) return x.requested;
+        if (x.pending_priority != y.pending_priority) return x.pending_priority > y.pending_priority;
+        if (x.last_access_frame != y.last_access_frame) return x.last_access_frame > y.last_access_frame;
+        if (x.depth != y.depth) return x.depth > y.depth;
+        return a < b;
+    });
+
+    const float threshold = config_.eviction_threshold;
+    const u64 water = threshold >= 1.f ? budget :
+        (threshold > 0.f ? static_cast<u64>(static_cast<double>(budget) * threshold) : 0u);
+    for (u32 index : candidates) {
+        const auto& g = dag_groups_[index];
+        if (g.payload_bytes > remaining) continue;
+        // Only idle cache entries need to fit the low water mark.
+        if (!g.requested && remaining - g.payload_bytes < budget - water) continue;
+        if (!std::all_of(g.parents.begin(), g.parents.end(), [&](u32 p) { return selected[p]; })) continue;
+        selected[index] = 1;
+        remaining -= g.payload_bytes;
+    }
+
+    bool changed = false;
+    for (u32 index : dag_fine_to_coarse_) {
+        auto& g = dag_groups_[index];
+        g.requested = false;
+        g.pending_priority = 0; // Rejected demand expires too (camera may have moved).
+        if (g.resident == bool(selected[index])) continue;
+        g.resident = selected[index] != 0;
+        if (g.resident) ++stats_.total_clusters_streamed;
+        else {
+            ++stats_.total_clusters_evicted;
+            ++stats_.eviction_count;
+        }
+        changed = true;
+    }
+    if (changed) ++dag_residency_generation_;
+    return changed;
 }
 
 bool NaniteStreamingManager::Shutdown() {
@@ -60,7 +283,8 @@ bool NaniteStreamingManager::SetOnDemandPagePoolEnabled(bool enabled, u64 frame)
     // Rebinding the same policy can start a separate generation immediately.
     // A policy change still requires the host to drain all previous work.
     if (enabled != config_.on_demand_page_pool && !retiring_page_pools_.empty()) return false;
-    if (!enabled && !meshlet_pool_suspended_ && !AllocatePagePool(frame)) return false;
+    if (!enabled && !meshlet_pool_suspended_ &&
+        (!config_.enable_dag_streaming || config_.enable_meshlet_page_draw) && !AllocatePagePool(frame)) return false;
     if (enabled && IsPagePoolAllocated() && cluster_page_info_.empty() && pending_requests_.empty())
         BeginSceneUnload(frame, 0, 0);
     if (enabled) meshlet_pool_suspended_ = false;
@@ -120,6 +344,7 @@ bool NaniteStreamingManager::BeginSceneUnload(u64 frame, u32 slot, u64 retire_ti
     std::lock_guard lock(mutex_);
     if (pending_draw_.slot != UINT32_MAX) return false;
     ResetPoolPages();
+    ClearDagGroups();
     if (IsPagePoolAllocated()) {
         const auto ticket = std::max(retire_ticket, pool_last_use_);
         if (ledger_ && page_pool_ledger_handle_)

@@ -226,13 +226,14 @@ namespace prism::content
         }
 
         bool validate_normalized_geometry(const std::uint8_t* data, std::size_t size,
-                                          std::uint32_t* single_material_key)
+                                          std::uint32_t* single_material_key, CookedMeshLayout* layout)
         {
             cursor input{ data, size };
             std::uint32_t lod_count{};
             if (!input.read_u32(lod_count) || lod_count == 0 || lod_count >= (1u << 16))
                 return false;
 
+            std::size_t total = 0;
             float previous_threshold{};
             bool have_previous_threshold = false;
             for (std::uint32_t lod = 0; lod < lod_count; ++lod)
@@ -249,11 +250,16 @@ namespace prism::content
                 previous_threshold = threshold;
                 have_previous_threshold = true;
 
+                if (layout) {
+                    if ((total += mesh_count) >= (1u << 16)) return false;
+                    layout->push_back({threshold, {}});
+                }
                 const auto bodies_begin = input.offset;
                 for (std::uint32_t mesh = 0; mesh < mesh_count; ++mesh)
                 {
                     mesh_record record{};
                     if (!read_mesh(input, record)) return false;
+                    if (layout) layout->back().offsets.push_back(record.begin);
                     if (single_material_key && lod_count == 1 && mesh_count == 1 && threshold == -1.f &&
                         record.lod_id == 0 && declared_body_size == size - bodies_begin && input.offset == size)
                         *single_material_key = record.material_index;
@@ -291,11 +297,11 @@ namespace prism::content
         }
     }
 
-    bool normalize_cooked_mesh_scene(
+    static bool parse_cooked_mesh_scene(
         const void* data,
         std::size_t size,
         std::vector<std::uint8_t>& geometry_blob,
-        std::string* error, std::vector<CookedSurfaceEntry>* surfaces, std::uint32_t* single_material_key)
+        std::string* error, std::vector<CookedSurfaceEntry>* surfaces, std::uint32_t* single_material_key, CookedMeshLayout* layout)
     {
         geometry_blob.clear();
         if (surfaces) surfaces->clear();
@@ -307,12 +313,13 @@ namespace prism::content
         }
 
         const auto* bytes = static_cast<const std::uint8_t*>(data);
-        if (validate_normalized_geometry(bytes, size, single_material_key))
+        if (validate_normalized_geometry(bytes, size, single_material_key, layout))
         {
-            geometry_blob.assign(bytes, bytes + size);
+            if (!layout) geometry_blob.assign(bytes, bytes + size);
             return true;
         }
 
+        if (layout) layout->clear();
         cursor input{ bytes, size };
         if (!input.skip_string())
         {
@@ -383,7 +390,7 @@ namespace prism::content
         }
         float previous_threshold{};
         bool have_previous_threshold = false;
-        append_value(geometry_blob, static_cast<std::uint32_t>(levels.size()));
+        if (!layout) append_value(geometry_blob, static_cast<std::uint32_t>(levels.size()));
         for (const auto& [level, meshes] : levels) {
             const float threshold = meshes.front().threshold;
             if (have_previous_threshold && threshold <= previous_threshold) {
@@ -400,6 +407,11 @@ namespace prism::content
                 geometry_blob.clear();
                 return false;
             }
+            if (layout) {
+                layout->push_back({threshold, {}});
+                for (const auto& mesh : meshes) layout->back().offsets.push_back(mesh.begin);
+                continue;
+            }
             append_value(geometry_blob, threshold);
             append_value(geometry_blob, static_cast<std::uint32_t>(meshes.size()));
             append_value(geometry_blob, static_cast<std::uint32_t>(bodies_size));
@@ -412,6 +424,22 @@ namespace prism::content
             *surfaces = std::move(entries);
         }
         return true;
+    }
+
+    bool normalize_cooked_mesh_scene(const void* data, std::size_t size, std::vector<std::uint8_t>& blob,
+                                     std::string* error, std::vector<CookedSurfaceEntry>* surfaces, std::uint32_t* single_material_key)
+    {
+        return parse_cooked_mesh_scene(data, size, blob, error, surfaces, single_material_key, nullptr);
+    }
+
+    bool index_cooked_mesh_scene(const void* data, std::size_t size, CookedMeshLayout& layout,
+                                 std::string* error, std::vector<CookedSurfaceEntry>* surfaces, std::uint32_t* single_material_key)
+    {
+        layout.clear();
+        std::vector<std::uint8_t> unused;
+        if (parse_cooked_mesh_scene(data, size, unused, error, surfaces, single_material_key, &layout)) return true;
+        layout.clear();
+        return false;
     }
 
     // 3d-printing S1 资产桥接（2026-10-15）：cooked 容器 → 三角形汤。

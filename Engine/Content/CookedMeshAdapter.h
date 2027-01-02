@@ -14,6 +14,17 @@ namespace prism::content
         ModelSurfaceMaterial surface;
     };
 
+    // Absolute offsets into the original file. LOD normalization may
+    // reorder records, so offsets in a normalized copy cannot be reused.
+    struct CookedMeshLevel {
+        float threshold;
+        std::vector<std::size_t> offsets;
+    };
+    using CookedMeshLayout = std::vector<CookedMeshLevel>;
+    bool index_cooked_mesh_scene(const void* data, std::size_t size, CookedMeshLayout& layout,
+        std::string* error = nullptr, std::vector<CookedSurfaceEntry>* surfaces = nullptr,
+        std::uint32_t* single_material_key = nullptr);
+
     // Convert ContentTools' cooked scene container into the geometry blob
     // consumed by create_resource(asset_type::mesh). The parser is fully
     // bounds checked so untrusted/truncated files never reach assert-driven

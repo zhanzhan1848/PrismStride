@@ -1,4 +1,5 @@
 #pragma once
+#include <span>
 
 #include "CommonHeaders.h"
 #include "../RHI/Core/RHIDevice.h"
@@ -8,6 +9,7 @@
 #include <mutex>
 #include <span>
 #include <unordered_map>
+#include <vector>
 
 namespace prism::graphics::nanite {
 
@@ -22,6 +24,27 @@ struct NaniteStreamingConfig {
     bool on_demand_page_pool{ false };
     // Explicit workload, independent of eager vs lazy pool allocation.
     bool enable_meshlet_page_draw{ false };
+    // ClusterDAG group-page residency. Default off: the draw pipeline keeps
+    // uploading the full fine+coarse payload. When on, only pinned coarse
+    // groups start resident and finer groups stream in under the byte budget.
+    bool enable_dag_streaming{ false };
+    u64 dag_payload_budget_bytes{ 0 }; // 0 = page_pool_size_bytes
+};
+
+struct DagGroupRequest { u32 global_group{0}; u32 priority{0}; };
+
+struct DagGroupResidency {
+    id::id_type geometry_id{ id::invalid_id };
+    u32 local_group{ 0 };
+    u32 global_group{ 0 };
+    u32 depth{ 0 };
+    u64 payload_bytes{ 0 };
+    u64 last_access_frame{ 0 };
+    u32 pending_priority{ 0 };
+    bool pinned{ false };
+    bool resident{ false };
+    bool requested{ false };
+    std::vector<u32> parents; // All coarser groups containing a replacement for this group.
 };
 
 struct ClusterPageInfo {
@@ -120,6 +143,25 @@ public:
     bool VerifyMeshletTableForDraw(id::id_type geometry, u64 completed_ticket) const;
     bool CanWithdrawPagePool() const;
     bool IsPagePoolAllocated() const { return page_pool_buffer_ != rhi::handles::INVALID_RESOURCE; }
+
+    void ClearDagGroups();
+    bool RegisterDagGroup(u32 global_group, id::id_type geometry, u32 local_group,
+                          u32 depth, u64 payload_bytes, bool pinned);
+    // Register all groups before edges. Strictly increasing depth excludes cycles.
+    bool RegisterDagDependency(u32 child, u32 parent);
+    // Counts distinct, newly requested valid groups. Duplicate priorities merge by max.
+    u32 RequestDagGroupsBatch(std::span<const DagGroupRequest> requests);
+    u64 SubmitDagRequestsAndProcess(u64 frame, std::span<const DagGroupRequest> requests,
+                                    bool* out_changed = nullptr);
+    bool RequestDagGroup(u32 global_group, u32 priority);
+    bool IsDagGroupResident(u32 global_group) const;
+    bool ProcessDagResidency(u64 frame);
+    u32 CopyDagResidencyBits(u32* out_bits, u32 count) const;
+    u64 DagResidentPayloadBytes() const;
+    u64 DagPayloadBudgetBytes() const;
+    u32 DagResidentGroupCount() const;
+    u32 DagRegisteredGroupCount() const;
+    u64 DagResidencyGeneration() const { std::lock_guard lock(mutex_); return dag_residency_generation_; }
     u32 GetPagePoolGeneration() const { return page_pool_generation_; }
     u64 GetPagePoolLedgerHandle() const { return page_pool_ledger_handle_; }
     
@@ -200,6 +242,13 @@ private:
     std::unordered_map<u64, ClusterPageInfo> cluster_page_info_;
     
     utl::vector<StreamingRequest> pending_requests_;
+    u32 RequestDagGroupsLocked(std::span<const DagGroupRequest> requests);
+    bool ProcessDagResidencyLocked(u64 frame);
+    std::vector<u32> dag_candidates_;
+    std::vector<u8> dag_selected_;
+    std::vector<DagGroupResidency> dag_groups_;
+    std::vector<u32> dag_fine_to_coarse_;
+    u64 dag_residency_generation_{ 0 };
     
     StreamingStats stats_;
     

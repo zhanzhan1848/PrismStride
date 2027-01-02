@@ -77,13 +77,20 @@ public:
                 const void* indices = nullptr, u32 indexCount = 0, 
                 rhi::DataIndexType indexType = rhi::DataIndexType::Unknown);
 
-    /// Allocates buffers and writes indices through the mapped path, but does not
-    /// upload vertices and does not Register(). Publish() after the batch fence.
+    /// Interleave an unaligned packed float3 stream and 20/24-byte elements
+    /// directly into a new host-visible vertex buffer. Caller selects a UMA
+    /// backend and retries Create() if allocation or mapping fails.
+    bool CreateMapped(rhi::RHIDeviceBase* device, prism::id::id_type entityId,
+                      const u8* positions, const u8* elements, u32 elementStride,
+                      u32 vertexCount, const void* indices, u32 indexCount, rhi::DataIndexType indexType);
+
+    /// The batch owns vertex upload. With stageIndices it also owns the
+    /// index transfer into a static buffer. Publish() only after both complete.
     bool CreateUnpublished(rhi::RHIDeviceBase* device,
-                           primal::id::id_type entityId,
+                           prism::id::id_type entityId,
                            const void* vertices, u32 vertexCount, u32 vertexStride,
                            const void* indices, u32 indexCount,
-                           rhi::DataIndexType indexType);
+                           rhi::DataIndexType indexType, bool stageIndices = false);
 
     /// Inserts this mesh into the entity registry. Call once, after vertex data is visible.
     void Publish();
@@ -180,22 +187,23 @@ private:
     /**
      * @brief 创建缓冲区辅助函数
      * @param device 设备指针
-     * @param data 数据指针
+     * @param stage Use static storage for batched transfers
      * @param size 数据大小
      * @param type 缓冲区类型
      * @return 资源句柄
      */
-    rhi::ResourceHandle CreateBuffer(rhi::RHIDeviceBase* device, const void* data, u64 size, rhi::BufferType type);
+    rhi::ResourceHandle CreateBuffer(rhi::RHIDeviceBase* device, bool stage, u64 size, rhi::BufferType type);
 
     // An invalid entity keeps a fully uploaded reserve out of the registry.
     static RenderMesh* FromMeshAsset(rhi::RHIDeviceBase* device, const rhi::RHIMeshAsset& asset,
                                     id::id_type entity);
     bool CreateInternal(rhi::RHIDeviceBase* device,
-                        primal::id::id_type entityId,
+                        prism::id::id_type entityId,
                         const void* vertices, u32 vertexCount, u32 vertexStride,
                         const void* indices, u32 indexCount,
                         rhi::DataIndexType indexType,
-                        bool uploadVertices, bool publish);
+                        bool uploadVertices, bool publish,
+                        const u8* elements = nullptr, u32 elementStride = 0, bool stageIndices = false);
 
     friend class RenderMeshTestHelper;
     friend class ForwardSceneRenderer;  // needs Register/Unregister to re-tag entity id

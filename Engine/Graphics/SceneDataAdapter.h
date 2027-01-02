@@ -9,7 +9,9 @@
 #include "Utilities/Vector.h"
 #include <string>
 
+namespace prism::content { struct ModelMapping; }
 namespace prism::graphics {
+namespace rhi { class DagPageFile; }
 
 struct SceneDataMeshInfo {
     std::string name;
@@ -76,6 +78,11 @@ public:
     utl::vector<SceneDataMeshInfo> LoadRenderItemData(rhi::RHIDeviceBase* device, const void* data, u32 size,
                                                     bool pipelineBaseLodOnly = false);
 
+    // With PRIMAL_DAG_STREAMING=1, keep a shared file handle for paged
+    // CDAG sections. The in-memory API above always owns eager payloads.
+    utl::vector<SceneDataMeshInfo> LoadRenderItemFile(rhi::RHIDeviceBase* device, const std::string& path,
+                                                    bool pipelineBaseLodOnly = false);
+
     /**
      * @brief Parse binary scene data and return content IDs (no GPU resource creation)
      * @details Parses the same binary format as LoadRenderItemData but only registers
@@ -108,11 +115,17 @@ public:
     std::shared_ptr<Material> LoadMaterial(rhi::RHIDeviceBase* device, const void* data, u32 size);
 
 private:
+    using ModelMapping = content::ModelMapping;
+    utl::vector<SceneDataMeshInfo> LoadRenderItemDataImpl(
+        rhi::RHIDeviceBase* device, const void* data, u32 size, bool pipelineBaseLodOnly,
+        const std::shared_ptr<const rhi::DagPageFile>& file, ModelMapping* mapping = nullptr);
+
     /// Parse the asset-pipeline-phase1 model format (scene_name first,
     /// 3-field materials, LOD groups with names, meshlet+SDF per mesh).
     /// Returns empty vector on failure (caller falls back to old format).
     utl::vector<SceneDataMeshInfo> LoadPipelineFormat(
-        rhi::RHIDeviceBase* device, const void* data, u32 size, bool& cardBakeError, bool baseLodOnly);
+        rhi::RHIDeviceBase* device, const void* data, u32 size, bool& cardBakeError, bool baseLodOnly,
+        const std::shared_ptr<const rhi::DagPageFile>& file, ModelMapping* mapping = nullptr);
 };
 
 } // namespace prism::graphics

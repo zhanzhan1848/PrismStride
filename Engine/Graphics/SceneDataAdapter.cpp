@@ -17,6 +17,13 @@
 #include "Graphics/RHI/Core/P2UploadFeatures.h"
 #include "Engine/Common/CoreLogStream.h"
 #include <vector>
+#if defined(__APPLE__)
+#include <dispatch/dispatch.h>
+#include <atomic>
+#endif
+#include <cstdlib>
+#include <fstream>
+#include "Content/MappedMeshFile.h"
 
 namespace prism::graphics {
 
@@ -84,18 +91,21 @@ private:
 
 // Consume a length-delimited optional section even if its contents are invalid,
 // so the next mesh starts at the same offset as in the hierarchy pre-scan.
-void ReadClusterDag(BlobReader& reader, rhi::RHIClusterDagData& dag, u32 vertices) {
+bool ReadClusterDag(BlobReader& reader, rhi::RHIClusterDagData& dag, u32 vertices,
+                    const std::shared_ptr<const rhi::DagPageFile>& file = {}) {
+    const auto offset = reader.GetOffset();
     const auto* cursor = static_cast<const u8*>(reader.GetCurrentPtr());
     if (reader.Remaining() >= 12) {
         const auto bytes = ReadPackedValue<u32>(cursor + 8);
         if (bytes <= reader.Remaining() - 12) {
             reader.Skip(12 + static_cast<size_t>(bytes));
             if (rhi::ParseClusterDagSection(cursor, static_cast<const u8*>(reader.GetCurrentPtr()),
-                                            &dag, {}, 0, vertices) && dag.HasDag()) return;
+                                            &dag, file, offset, vertices) && dag.HasDag()) return true;
         }
     }
     dag = {};
     PRIMAL_LOG_STREAM(Warn, "Scene") << "Invalid CDAG, using meshlets";
+    return reader.GetOffset() != offset;
 }
 
 // Helper for alignment
@@ -120,6 +130,119 @@ void DestroyUnpublishedMesh(rhi::RHIDeviceBase* device, SceneDataMeshInfo& entry
         entry.meshEntityId = id::invalid_id;
     }
 }
+
+// Use the same static heap for both streams. Keeping a separate pool of
+// dynamic indices can make even the last small mesh allocate another block.
+// Source pointers are borrowed only until the synchronous flush. The parser
+// releases the consumed mapping prefix after all readers have joined.
+class PagedGeometryBatch {
+    struct Pending {
+        SceneDataMeshInfo info;
+        rhi::RHIMeshAsset asset;
+        const u8 *positions, *elements, *indices;
+        u8* output;
+        size_t vertexBytes, indexBytes;
+        u32 stride;
+
+        void Pack() {
+            const size_t count = asset.num_vertices;
+            asset.card_bake.geometry_digest = rhi::ComputeGeometryDigest(
+                asset, positions, count * 12, elements, count * stride, indices, indexBytes);
+            rhi::ComputeCardBakeDigests(asset);
+            // The file lease guarantees a 20- or 24-byte element stride.
+            auto* dst = output;
+            for (size_t i = 0; i < count; ++i, dst += 32) {
+                const u8* src = elements + i * stride;
+                std::memcpy(dst, positions + i * 12, 12);
+                std::memcpy(dst + 12, src, 12);
+                std::memcpy(dst + 24, src + stride - 8, 8);
+            }
+            std::memcpy(dst, indices, indexBytes);
+            std::memset(dst + indexBytes, 0, IndexTransferSize(indexBytes) - indexBytes);
+        }
+    };
+
+public:
+    explicit PagedGeometryBatch(rhi::RHIDeviceBase* device) : device_(device) {}
+    ~PagedGeometryBatch() {
+        for (auto& job : pending_) DestroyUnpublishedMesh(device_, job.info);
+    }
+
+    static constexpr size_t Window = 4u << 20;
+    static size_t IndexTransferSize(size_t bytes) { return (bytes + 3) & ~size_t(3); }
+    bool Empty() const { return pending_.empty(); }
+    bool Fits(size_t bytes) const { return bytes <= Window - used_ && pending_.size() < 256; }
+    void ReleaseWindow() { assert(Empty()); packed_.reset(); }
+
+    void Add(SceneDataMeshInfo info, rhi::RHIMeshAsset&& asset, const u8* positions,
+             const u8* elements, const u8* indices, u32 stride) {
+        const size_t vb = size_t(asset.num_vertices) * 32;
+        const size_t ib = size_t(asset.num_indices) * asset.index_size;
+        assert(Fits(vb + IndexTransferSize(ib)));
+        if (!packed_) packed_.reset(new u8[Window]);
+        pending_.push_back({std::move(info), std::move(asset), positions, elements, indices,
+                            packed_.get() + used_, vb, ib, stride});
+        used_ += vb + IndexTransferSize(ib);
+    }
+
+    bool Flush(utl::vector<SceneDataMeshInfo>& result) {
+        if (Empty()) return true;
+#if defined(__APPLE__)
+        // Only independent per-mesh CPU work runs on helpers. Resource IDs,
+        // buffer creation and publication follow the original model order.
+        std::atomic<size_t> cursor{};
+        auto pack = [&] {
+            for (;;) {
+                const size_t i = cursor.fetch_add(1, std::memory_order_relaxed);
+                if (i >= pending_.size()) break;
+                pending_[i].Pack();
+            }
+        };
+        dispatch_apply_f(std::min<size_t>(pending_.size(), 4), DISPATCH_APPLY_AUTO, &pack,
+                         [](void* ctx, size_t) { (*static_cast<decltype(pack)*>(ctx))(); });
+#else
+        for (auto& job : pending_) job.Pack();
+#endif
+        for (auto& job : pending_) {
+            auto& info = job.info;
+            const auto type = job.asset.index_size == 2 ? rhi::DataIndexType::UInt16 : rhi::DataIndexType::UInt32;
+            const u32 nv = job.asset.num_vertices, ni = job.asset.num_indices;
+            info.meshEntityId = content::register_mesh_asset(job.asset);
+            info.ownsMeshContentResource = true;
+            info.mesh = new RenderMesh();
+            auto* indices = job.output + job.vertexBytes;
+            if (!info.mesh->CreateUnpublished(device_, info.meshEntityId, job.output, nv, 32,
+                                               indices, ni, type, true)) return false;
+            copies_.push_back({info.mesh->GetVertexBuffer(), 0, job.vertexBytes, job.output});
+            copies_.push_back({info.mesh->GetIndexBuffer(), 0, IndexTransferSize(job.indexBytes), indices});
+        }
+        u64 ticket = 0;
+        if (!rhi::p2_geometry::SubmitDeviceGeometryCopies(device_, copies_.data(),
+                                                          static_cast<u32>(copies_.size()), ticket) || !ticket) {
+            PRIMAL_LOG_STREAM(Error, "Scene") << "[Pipeline] paged geometry transfer failed" << std::endl;
+            return false;
+        }
+        for (auto& job : pending_) {
+            job.info.mesh->Publish();
+            result.push_back(std::move(job.info));
+        }
+        ++batches;
+        meshes += static_cast<u32>(pending_.size());
+        pending_.clear();
+        copies_.clear();
+        used_ = 0;
+        return true;
+    }
+
+    u32 batches = 0;
+    u32 meshes = 0;
+private:
+    rhi::RHIDeviceBase* device_;
+    std::unique_ptr<u8[]> packed_;
+    size_t used_ = 0;
+    std::vector<Pending> pending_;
+    std::vector<rhi::p2_geometry::GeometryGpuCopy> copies_;
+};
 
 class PipelineBatchSession {
 public:
@@ -254,6 +377,21 @@ private:
 
 } // namespace
 
+utl::vector<SceneDataMeshInfo> SceneDataAdapter::LoadRenderItemFile(
+    rhi::RHIDeviceBase* device, const std::string& path, bool pipelineBaseLodOnly) {
+    if (!device) return {};
+    content::MappedMeshFile file;
+    if (device->GetPlatform() != rhi::RHIPlatform::Dawn && file.OpenForStreaming(path))
+        return LoadRenderItemDataImpl(device, file.data, u32(file.source->Size()), pipelineBaseLodOnly,
+                                      file.source, file.mapping.get());
+    std::ifstream stream(path, std::ios::binary | std::ios::ate);
+    const std::streamoff size = stream.tellg();
+    if (size <= 0 || u64(size) > UINT32_MAX || !stream.seekg(0)) return {};
+    std::vector<char> data(static_cast<size_t>(size));
+    if (!stream.read(data.data(), size)) return {};
+    return LoadRenderItemData(device, data.data(), static_cast<u32>(size), pipelineBaseLodOnly);
+}
+
 // 函数说明: 从二进制数据中加载渲染项数据（网格）。
 // 参数:
 //   device: RHI 设备指针
@@ -262,6 +400,12 @@ private:
 // 返回: 加载的网格信息列表
 utl::vector<SceneDataMeshInfo> SceneDataAdapter::LoadRenderItemData(rhi::RHIDeviceBase* device, const void* data, u32 size,
                                                                   bool pipelineBaseLodOnly) {
+    return LoadRenderItemDataImpl(device, data, size, pipelineBaseLodOnly, {});
+}
+
+utl::vector<SceneDataMeshInfo> SceneDataAdapter::LoadRenderItemDataImpl(
+    rhi::RHIDeviceBase* device, const void* data, u32 size, bool pipelineBaseLodOnly,
+    const std::shared_ptr<const rhi::DagPageFile>& file, ModelMapping* mapping) {
     utl::vector<SceneDataMeshInfo> result;
     if (!data || !device) return result;
 
@@ -293,11 +437,17 @@ utl::vector<SceneDataMeshInfo> SceneDataAdapter::LoadRenderItemData(rhi::RHIDevi
 
         if (isPipelineFormat) {
             bool cardBakeError = false;
-            auto pipelineResult = LoadPipelineFormat(device, data, size, cardBakeError, pipelineBaseLodOnly);
+            auto pipelineResult = LoadPipelineFormat(device, data, size, cardBakeError, pipelineBaseLodOnly, file, mapping);
             if (!pipelineResult.empty()) {
                 return pipelineResult;
             }
             if (cardBakeError) return {};
+#if defined(__APPLE__) || defined(__linux__)
+            if (mapping) {
+                if (!mapping->Rewind()) return {};
+                parseData = static_cast<const u8*>(mapping->data);
+            }
+#endif
             PRIMAL_LOG_STREAM(Error, "Scene") << "[SceneData] Pipeline-format parse failed; trying legacy parser" << std::endl;
         }
     }
@@ -691,18 +841,6 @@ utl::vector<SceneDataMeshInfo> SceneDataAdapter::LoadRenderItemData(rhi::RHIDevi
              meshAsset.num_indices = indexCount;
              meshAsset.SetCookedElementsType(elementsType);
              
-             // Copy position buffer (12 bytes per vertex)
-             meshAsset.position_buffer.resize(positionSize);
-             memcpy(meshAsset.position_buffer.data(), posPtr, positionSize);
-             
-             // Copy element buffer
-             meshAsset.element_buffer.resize(elementBufferSize);
-             memcpy(meshAsset.element_buffer.data(), elemPtr, elementBufferSize);
-             
-             // Copy index buffer
-             meshAsset.index_buffer.resize(indexBufferSize);
-             memcpy(meshAsset.index_buffer.data(), idxPtr, indexBufferSize);
-             
              reader.Skip(totalSize);
              
              // Parse MSHL (Meshlets) section
@@ -844,8 +982,8 @@ utl::vector<SceneDataMeshInfo> SceneDataAdapter::LoadRenderItemData(rhi::RHIDevi
              // the UVLM block above; cards/surfels go straight into the asset
              // (32 B wire records). v2 ("CDB2") prepends a version u32;
              // legacy "CDBK" sections have no version field.
+             bool cardBakeConsumed = false;
              if (hasCardBake) {
-                 bool cardBakeConsumed = false;
                  if (reader.Remaining() >= 8) {
                      const u8* cdbkPeek = static_cast<const u8*>(reader.GetCurrentPtr());
                      u32 cdbkMagic = ReadPackedValue<u32>(cdbkPeek);
@@ -865,8 +1003,6 @@ utl::vector<SceneDataMeshInfo> SceneDataAdapter::LoadRenderItemData(rhi::RHIDevi
                                  meshAsset.card_bake.surfels.resize(surfelCount);
                                  reader.Read(meshAsset.card_bake.surfels.data(),
                                              surfelCount * sizeof(rhi::RHICardBakeSurfel));
-                                              // [SC per-mesh 计划 P0 身份契约] 双摘要随解析固定。
-                                             rhi::ComputeCardBakeDigests(meshAsset);
                                  cardBakeConsumed = true;
                              }
                          }
@@ -880,7 +1016,7 @@ utl::vector<SceneDataMeshInfo> SceneDataAdapter::LoadRenderItemData(rhi::RHIDevi
                  }
              }
 
-             if (hasClusterDag) ReadClusterDag(reader, meshAsset.cluster_dag, vertexCount);
+             if (hasClusterDag) ReadClusterDag(reader, meshAsset.cluster_dag, vertexCount, file);
 
              // Pipeline format LOD filtering: the pipeline model contains
              // multiple LODs per mesh (lodId 0xFFFFFFFF=LOD0, 1=LOD1, etc).
@@ -893,6 +1029,9 @@ utl::vector<SceneDataMeshInfo> SceneDataAdapter::LoadRenderItemData(rhi::RHIDevi
                  continue;
              }
 
+             SetGeometrySource(meshAsset, file, data, posPtr, positionSize, elemPtr, elementBufferSize,
+                               elementSize, idxPtr, indexBufferSize);
+             if (cardBakeConsumed) rhi::ComputeCardBakeDigests(meshAsset);
              // Register mesh asset to content system
              id::id_type meshEntityId = content::register_mesh_asset(meshAsset);
              
@@ -1658,20 +1797,22 @@ ImportedResources SceneDataAdapter::ImportResources(const void* data, u32 size) 
 // ============================================================================
 
 utl::vector<SceneDataMeshInfo> SceneDataAdapter::LoadPipelineFormat(
-    rhi::RHIDeviceBase* device, const void* data, u32 size, bool& cardBakeError, bool baseLodOnly) {
+    rhi::RHIDeviceBase* device, const void* data, u32 size, bool& cardBakeError, bool baseLodOnly,
+    const std::shared_ptr<const rhi::DagPageFile>& file, ModelMapping* mapping) {
 
     utl::vector<SceneDataMeshInfo> result;
     cardBakeError = false;
     const bool batchOn = device && device->GetPlatform() == rhi::RHIPlatform::Vulkan &&
                          rhi::p2_upload::QueryFeatures().gRequested;
     PipelineBatchSession batchSession(device, batchOn, cardBakeError);
-    auto rejectCardBake = [&]() {
+    PagedGeometryBatch geometry(device);
+    bool staticPaged = false;
+#if defined(ENABLE_VULKAN) && ENABLE_VULKAN && defined(__APPLE__) && (defined(__aarch64__) || defined(__arm64__))
+    staticPaged = file && !batchOn && rhi::p2_geometry::CanStagePagedGeometry(device);
+#endif
+    auto rejectPipeline = [&]() {
         cardBakeError = true;
-        for (auto& entry : result) {
-            if (entry.mesh) { entry.mesh->Destroy(device); delete entry.mesh; entry.mesh = nullptr; }
-            if (entry.ownsMeshContentResource && entry.meshEntityId != id::invalid_id)
-                content::destroy_resource(entry.meshEntityId, content::asset_type::mesh, content::GraphicsAPI::RHI);
-        }
+        for (auto& entry : result) DestroyUnpublishedMesh(device, entry);
         result.clear();
     };
     BlobReader reader(static_cast<const u8*>(data), size);
@@ -1742,6 +1883,17 @@ utl::vector<SceneDataMeshInfo> SceneDataAdapter::LoadPipelineFormat(
         }
     }
 
+    auto setMaterial = [&](SceneDataMeshInfo& info, s32 index) {
+        if (index < 0 || size_t(index) >= materials.size()) return;
+        info.materialIndex = index;
+        info.materialInstance = matInsts[index];
+        info.material = matObjs[index];
+        if (!surfaces.empty()) info.surface = surfaces[index];
+        info.diffuseTexturePath = materials[index].diffuse;
+        info.normalTexturePath = materials[index].normal;
+
+    };
+
     // 3. LOD groups
     u32 numLods = readU32();
     if (numLods > 100000 || numLods == 0) {
@@ -1752,6 +1904,8 @@ utl::vector<SceneDataMeshInfo> SceneDataAdapter::LoadPipelineFormat(
 
     constexpr u32 TARGET_VERTEX_STRIDE = 32;
     constexpr u32 TARGET_ELEMENT_SIZE = 20;
+    u64 mappedBytes = 0, fileIndexBytes = 0, peakInterleaved = 0;
+    u32 mappedMeshes = 0, pagedMeshes = 0;
 
     for (u32 lod = 0; lod < numLods; ++lod) {
         std::string lodName = readString();
@@ -1759,11 +1913,15 @@ utl::vector<SceneDataMeshInfo> SceneDataAdapter::LoadPipelineFormat(
         if (meshCount > 100000) {
             PRIMAL_LOG_STREAM(Error, "Scene") << "[Pipeline] Invalid mesh count: " << meshCount
                       << " at LOD group " << lod << std::endl;
+            if (!result.empty() || pagedMeshes) rejectPipeline();
             return {};
         }
 
         for (u32 m = 0; m < meshCount; ++m) {
-            if (reader.Remaining() < 4) break;
+            if (reader.Remaining() < 4) {
+                if (staticPaged && pagedMeshes) { rejectPipeline(); return {}; }
+                break;
+            }
 
             // --- pack_mesh_data (Compact Format) ---
             std::string meshName = readString();
@@ -1805,18 +1963,20 @@ utl::vector<SceneDataMeshInfo> SceneDataAdapter::LoadPipelineFormat(
                 (idxSize != 2 && idxSize != 4)) {
                 PRIMAL_LOG_STREAM(Error, "Scene") << "[Pipeline] Bad mesh header at LOD " << lod
                           << " mesh " << m << std::endl;
-                return result; // partial result
+                if (staticPaged && pagedMeshes) rejectPipeline();
+                return result;
             }
 
             // Buffers
-            u32 posSize = 12 * vertCount;
-            u32 elemBufSize = elemSize * vertCount;
-            u32 idxBufSize = idxSize * idxCount;
+            const u32 posSize = 12 * vertCount;
+            const u64 elemBufSize = u64(elemSize) * vertCount;
+            const u32 idxBufSize = idxSize * idxCount;
 
             // SceneBlobWriter serializes all three buffers tightly packed.
             if (reader.Remaining() < posSize + elemBufSize + idxBufSize) {
                 PRIMAL_LOG_STREAM(Error, "Scene") << "[Pipeline] Insufficient data for mesh buffers at LOD "
                           << lod << " mesh " << m << std::endl;
+                if (staticPaged && pagedMeshes) rejectPipeline();
                 return result;
             }
 
@@ -1920,37 +2080,22 @@ utl::vector<SceneDataMeshInfo> SceneDataAdapter::LoadPipelineFormat(
                 if (!cardBakeConsumed) {
                     PRIMAL_LOG_STREAM(Error, "Scene") << "[Pipeline] flagged card bake section missing/invalid for \""
                               << meshName << "\"; rejecting entire pipeline load" << std::endl;
-                    rejectCardBake();
+                    rejectPipeline();
                     return {};
                 }
             }
 
             rhi::RHIClusterDagData parsedClusterDag;
-            if (hasClusterDag) ReadClusterDag(reader, parsedClusterDag, vertCount);
-
-            if (baseLodOnly && lodId != 0 && lodId != u32_invalid_id) continue;
-            // --- Create RenderMesh (same as old parser) ---
-            // Interleave position + element data into TARGET_VERTEX_STRIDE.
-            utl::vector<u8> interleaved(vertCount * TARGET_VERTEX_STRIDE, 0);
-            for (u32 v = 0; v < vertCount; ++v) {
-                u8* dst = interleaved.data() + v * TARGET_VERTEX_STRIDE;
-                memcpy(dst, posPtr + v * 12, 12);
-                if (elemSize > 0) {
-                    const u8* srcElem = elemPtr + v * elemSize;
-                    if (elemSize >= 24) {
-                        // macOS C++ layout: packed normal/tangent bytes (12),
-                        // 4 bytes of alignment padding, then float2 UV (8).
-                        memcpy(dst + 12, srcElem, 12);
-                        memcpy(dst + 24, srcElem + 16, 8);
-                    } else {
-                        u32 copySize = std::min(elemSize, TARGET_ELEMENT_SIZE);
-                        memcpy(dst + 12, srcElem, copySize);
-                    }
-                }
+            if (hasClusterDag && !ReadClusterDag(reader, parsedClusterDag, vertCount, file) && file) {
+                rejectPipeline();
+                return {};
             }
 
+            if (baseLodOnly && lodId != 0 && lodId != u32_invalid_id) continue;
             // Register mesh asset (for SDF/meshlet debug support).
-            rhi::RHIMeshAsset meshAsset;
+            // RHIGpuMesh also reads resolution and bounds for meshes without
+            // an SDF. Keep the empty-field sentinel identical on both paths.
+            rhi::RHIMeshAsset meshAsset{};
             meshAsset.lod_id = lodId;
             meshAsset.material_idx = (matIdx >= 0) ? matIdx : 0;
             meshAsset.lod_threshold = lodThreshold;
@@ -1961,12 +2106,6 @@ utl::vector<SceneDataMeshInfo> SceneDataAdapter::LoadPipelineFormat(
             meshAsset.card_bake.cards = std::move(bakedCards);
             meshAsset.card_bake.surfels = std::move(bakedSurfels);
             meshAsset.cluster_dag = std::move(parsedClusterDag);
-            meshAsset.position_buffer.resize(posSize);
-            memcpy(meshAsset.position_buffer.data(), posPtr, posSize);
-            meshAsset.element_buffer.resize(elemBufSize);
-            memcpy(meshAsset.element_buffer.data(), elemPtr, elemBufSize);
-            meshAsset.index_buffer.resize(idxBufSize);
-            memcpy(meshAsset.index_buffer.data(), idxPtr, idxBufSize);
             meshAsset.lightmap_uv_buffer = std::move(lightmapUVs);
             // T4.3: activate per-mesh SDF (upload happens in RHIGpuMesh).
             if (!sdfData.empty()) {
@@ -1979,6 +2118,35 @@ utl::vector<SceneDataMeshInfo> SceneDataAdapter::LoadPipelineFormat(
                 meshAsset.sdf.signed_encoding = hasSdfSigned ? u8(1) : u8(0);
             }
 
+            const size_t vertexBytes = size_t(vertCount) * TARGET_VERTEX_STRIDE;
+            const size_t transferBytes = vertexBytes + PagedGeometryBatch::IndexTransferSize(idxBufSize);
+            const bool candidate = staticPaged && transferBytes <= PagedGeometryBatch::Window;
+            SetGeometrySource(meshAsset, file, data, posPtr, posSize, elemPtr, static_cast<std::size_t>(elemBufSize), elemSize,
+                              idxPtr, idxBufSize, candidate);
+            const bool paged = bool(meshAsset.vertex_pages);
+            const bool stage = candidate && paged;
+            if (!geometry.Empty() && (!stage || !geometry.Fits(transferBytes))) {
+                if (!geometry.Flush(result)) { rejectPipeline(); return {}; }
+#if defined(__APPLE__) || defined(__linux__)
+                if (mapping) mapping->Consume(size_t(posPtr - static_cast<const u8*>(data)));
+#endif
+            }
+            if (paged) {
+                fileIndexBytes += idxBufSize;
+                ++pagedMeshes;
+            }
+            SceneDataMeshInfo info{};
+            info.lodId = lodId;
+            info.lodThreshold = lodThreshold;
+            info.hasTangentFrame = meshAsset.has_tangent_frame;
+            info.name = meshName;
+            setMaterial(info, matIdx);
+            if (stage) {
+                peakInterleaved = std::max(peakInterleaved, u64(PagedGeometryBatch::Window));
+                geometry.Add(std::move(info), std::move(meshAsset), posPtr, elemPtr, idxPtr, elemSize);
+                continue;
+            }
+            geometry.ReleaseWindow();
             // [SC per-mesh 计划 P0 身份契约] 全部缓冲就绪后固定双摘要。
             rhi::ComputeCardBakeDigests(meshAsset);
             id::id_type meshEntityId = content::register_mesh_asset(meshAsset);
@@ -1987,29 +2155,50 @@ utl::vector<SceneDataMeshInfo> SceneDataAdapter::LoadPipelineFormat(
             rhi::DataIndexType idxType = (idxSize == 2)
                 ? rhi::DataIndexType::UInt16 : rhi::DataIndexType::UInt32;
 
-            const bool created = batchOn
-                ? mesh->CreateUnpublished(device, meshEntityId, interleaved.data(), vertCount,
-                                          TARGET_VERTEX_STRIDE, idxPtr, idxCount, idxType)
-                : mesh->Create(device, meshEntityId, interleaved.data(), vertCount,
-                               TARGET_VERTEX_STRIDE, idxPtr, idxCount, idxType);
+            // Keep direct writes for Metal and when the staging ring is
+            // unavailable. Oversized staged meshes use the regular static path.
+            bool created = false;
+#if defined(__APPLE__) && (defined(__aarch64__) || defined(__arm64__))
+            if (paged && !batchOn && !staticPaged) {
+                created = mesh->CreateMapped(device, meshEntityId, posPtr, elemPtr, elemSize,
+                                             vertCount, idxPtr, idxCount, idxType);
+                if (created) {
+                    mappedBytes += u64(vertCount) * TARGET_VERTEX_STRIDE;
+                    ++mappedMeshes;
+                }
+            }
+#endif
+            utl::vector<u8> interleaved;
+            if (!created) {
+                interleaved.resize(vertexBytes, 0);
+                u8* packed = interleaved.data();
+                peakInterleaved = std::max(peakInterleaved, u64(vertexBytes));
+                for (u32 v = 0; v < vertCount; ++v) {
+                    u8* dst = packed + v * TARGET_VERTEX_STRIDE;
+                    memcpy(dst, posPtr + v * 12, 12);
+                    if (elemSize > 0) {
+                        const u8* srcElem = elemPtr + v * elemSize;
+                        if (elemSize >= 24) {
+                            // macOS C++ layout: packed normal/tangent bytes (12),
+                            // 4 bytes of alignment padding, then float2 UV (8).
+                            memcpy(dst + 12, srcElem, 12);
+                            memcpy(dst + 24, srcElem + 16, 8);
+                        } else {
+                            u32 copySize = std::min(elemSize, TARGET_ELEMENT_SIZE);
+                            memcpy(dst + 12, srcElem, copySize);
+                        }
+                    }
+                }
+                created = batchOn
+                    ? mesh->CreateUnpublished(device, meshEntityId, packed, vertCount,
+                                              TARGET_VERTEX_STRIDE, idxPtr, idxCount, idxType)
+                    : mesh->Create(device, meshEntityId, packed, vertCount,
+                                   TARGET_VERTEX_STRIDE, idxPtr, idxCount, idxType);
+            }
             if (created) {
-                SceneDataMeshInfo info;
                 info.mesh = mesh;
                 info.meshEntityId = meshEntityId;
                 info.ownsMeshContentResource = true;
-                info.lodId = lodId;
-                info.lodThreshold = lodThreshold;
-                info.materialIndex = matIdx;
-                info.name = meshName;
-                if (matIdx >= 0 && (size_t)matIdx < matInsts.size())
-                    info.materialInstance = matInsts[matIdx];
-                if (matIdx >= 0 && (size_t)matIdx < matObjs.size())
-                    info.material = matObjs[matIdx];
-                if (matIdx >= 0 && (size_t)matIdx < materials.size()) {
-                    if (!surfaces.empty()) info.surface = surfaces[matIdx];
-                    info.diffuseTexturePath = materials[matIdx].diffuse;
-                    info.normalTexturePath = materials[matIdx].normal;
-                }
                 if (batchOn) {
                     const u64 payload = static_cast<u64>(vertCount) * TARGET_VERTEX_STRIDE;
                     u64 capacity = 0;
@@ -2024,16 +2213,32 @@ utl::vector<SceneDataMeshInfo> SceneDataAdapter::LoadPipelineFormat(
                 PRIMAL_LOG_STREAM(Error, "Scene") << "[Pipeline] Failed to create RenderMesh for \""
                           << meshName << "\"" << std::endl;
                 delete mesh;
-                if (batchOn) {
-                    content::destroy_resource(meshEntityId, content::asset_type::mesh, content::GraphicsAPI::RHI);
-                    cardBakeError = true;
+                content::destroy_resource(meshEntityId, content::asset_type::mesh, content::GraphicsAPI::RHI);
+                if (batchOn || (staticPaged && pagedMeshes)) {
+                    rejectPipeline();
                     return {};
                 }
             }
+#if defined(__APPLE__) || defined(__linux__)
+            if (paged && mapping) mapping->Consume(reader.GetOffset());
+#endif
         }
     }
 
+    if (!geometry.Flush(result)) { rejectPipeline(); return {}; }
+#if defined(__APPLE__) || defined(__linux__)
+    if (geometry.meshes && mapping) mapping->Consume(reader.GetOffset());
+#endif
     if (batchOn && !batchSession.Commit(result)) return {};
+    if (pagedMeshes && std::getenv("PRIMAL_DAG_STREAM_STATS"))
+        PRIMAL_LOG_STREAM(Info, "Scene") << "[DagMeshLoad] paged=" << pagedMeshes << " mapped=" << mappedMeshes
+            << " mapped_vertex_bytes=" << mappedBytes << " file_index_bytes=" << fileIndexBytes
+            << " static_meshes=" << geometry.meshes << " batches=" << geometry.batches
+            << " peak_interleaved_bytes=" << peakInterleaved
+#if defined(__APPLE__) || defined(__linux__)
+            << " unmapped_bytes=" << (mapping ? mapping->released : 0)
+#endif
+            << std::endl;
     return result;
 }
 

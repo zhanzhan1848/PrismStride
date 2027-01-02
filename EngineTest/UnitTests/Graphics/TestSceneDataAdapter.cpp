@@ -7,6 +7,11 @@
 #include "Graphics/RHI/Core/RHIMeshAsset.h"
 #include "Graphics/RenderMesh.h"
 #include <utility>
+#if defined(__APPLE__) || defined(__linux__)
+#include <cstdio>
+#include <cstdlib>
+#include <unistd.h>
+#endif
 // LoadRenderItemData registers meshes in the Content-layer static free_list
 // registry; drain it before exit or ~free_list asserts !_size at teardown.
 #include "Content/ContentToEngine.h"
@@ -168,6 +173,105 @@ private:
     }
 
 public:
+#if defined(__APPLE__) || defined(__linux__)
+    TestResult PagedModelPastReleasedPrefix() {
+        // The first mesh alone exceeds the parser's 4 MiB unmap threshold.
+        // The next mesh and its CDAG still use offsets from the original base.
+        std::vector<u8> data;
+        auto word = [&](u32 n) { Write(data, n); };
+        WriteString(data, "scene"); word(0); word(1);
+        WriteString(data, "LOD0"); word(2);
+        constexpr u32 big = 131073;
+        for (u32 count : {big, 3u}) {
+            WriteString(data, count == big ? "large" : "tail");
+            word(0); word(UINT32_MAX); word(24); word(kClusterDagFlag);
+            word(count); word(4); word(3); word(0);
+            Write(data, float(count));
+            data.resize(data.size() + 12 * count - 4);
+            data.resize(data.size() + 24 * count, u8(count));
+            word(0); word(1); word(count - 1);
+            word(0x4c48534d); word(0); word(0); word(0); // empty MSHL
+            word(0x20464453);
+            for (int i = 0; i < 12; ++i) word(0); // empty SDF
+            word(kClusterDagMagic); word(kClusterDagVersion);
+            const size_t sizeAt = data.size();
+            word(0); word(kDagBuildFlagGroupPages); word(0);
+            word(1); word(1); word(1); word(3); word(4);
+            for (int i = 0; i < 13; ++i) word(0); // digest, bounds, buckets
+            RHIDagHierarchyNode node{};
+            for (auto& child : node.children) child.child_ref = kClusterDagInvalidRef;
+            node.children[0].child_ref = 0x81000000u;
+            RHIDagClusterGroup group{}; group.cluster_count = 1;
+            RHIDagCluster cluster{};
+            cluster.vertex_count = 3; cluster.triangle_count = 1; cluster.page_hint = 1;
+            cluster.refined_group_id = kClusterDagInvalidRef;
+            cluster.flags = kDagClusterFlagLeaf | kDagClusterFlagTerminal;
+            Write(data, node); Write(data, group); Write(data, cluster);
+            word(0); word(1); word(count - 1); word(0x00020100);
+            const u32 bytes = u32(data.size() - sizeAt - 4);
+            std::memcpy(data.data() + sizeAt, &bytes, 4);
+        }
+
+        const char* old = std::getenv("PRIMAL_DAG_STREAMING");
+        const std::string previous = old ? old : "";
+        const bool restore = old != nullptr;
+        if (::setenv("PRIMAL_DAG_STREAMING", "1", 1)) return TestResult::Failed;
+        struct Device : MockDevice {
+            RHIPlatform GetPlatform() const override { return RHIPlatform::Metal; }
+        } device;
+        SceneDataAdapter adapter;
+        bool ok = true;
+        for (bool truncated : {false, true}) {
+            char path[] = "/tmp/primal-paged-model-XXXXXX";
+            const int fd = ::mkstemp(path);
+            if (fd < 0) { ok = false; break; }
+            auto* f = ::fdopen(fd, "wb");
+            if (!f) { ::close(fd); ::unlink(path); ok = false; break; }
+            const size_t n = data.size() - size_t(truncated);
+            const bool wrote = std::fwrite(data.data(), 1, n, f) == n;
+            if (std::fclose(f) || !wrote) { ::unlink(path); ok = false; break; }
+            const auto before = device.buffersCreated;
+            auto meshes = adapter.LoadRenderItemFile(&device, path);
+            ok &= ::unlink(path) == 0; // only the pinned descriptor can supply subsequent reads
+            ok &= device.buffersCreated > before && meshes.size() == (truncated ? 0u : 2u);
+            for (auto& item : meshes) {
+                const u32 count = item.name == "large" ? big : 3u;
+                const auto id = prism::content::get_rhi_mesh_id(item.meshEntityId);
+                auto registered = prism::content::acquire_rhi_mesh_asset(id);
+                RHIMeshAsset decoded{};
+                std::vector<u32> verts;
+                std::vector<u8> tris;
+                const u32 indices[] = {0, 1, count - 1};
+                const float x = float(count);
+                ok &= registered && registered->vertex_pages && registered->index_buffer.empty() &&
+                      registered->cluster_dag.page_source &&
+                      registered->cluster_dag.page_source->ReadGroup(0, verts, tris) &&
+                      verts.size() == 3 && verts.back() == count - 1 && tris.size() == 4 && tris[2] == 2 &&
+                      prism::content::get_rhi_mesh_asset(id, decoded) &&
+                      decoded.position_buffer.size() == count * 12 && !std::memcmp(decoded.position_buffer.data(), &x, 4) &&
+                      decoded.element_buffer.size() == count * 24 && decoded.element_buffer.back() == u8(count) &&
+                      decoded.index_buffer.size() == sizeof(indices) &&
+                      !std::memcmp(decoded.index_buffer.data(), indices, sizeof(indices)) &&
+                      ComputeGeometryDigest(decoded) == ComputeGeometryDigest(*registered);
+                // Empty SDF sections must never inject stale stack bounds
+                // into the fallback Surface Cache card generator.
+                for (int axis = 0; axis != 3; ++axis)
+                    ok &= decoded.sdf.resolution[axis] == 0 && decoded.sdf.bounds_min[axis] == 0.f &&
+                          decoded.sdf.bounds_max[axis] == 0.f;
+                if (item.mesh) { item.mesh->Destroy(&device); delete item.mesh; }
+                if (item.ownsMeshContentResource)
+                    prism::content::destroy_resource(item.meshEntityId, prism::content::asset_type::mesh,
+                                                      prism::content::GraphicsAPI::RHI);
+                ok &= !prism::content::acquire_rhi_mesh_asset(id);
+            }
+            ok &= device.buffersCreated == device.buffersDestroyed;
+        }
+        ok &= (restore ? ::setenv("PRIMAL_DAG_STREAMING", previous.c_str(), 1)
+                       : ::unsetenv("PRIMAL_DAG_STREAMING")) == 0;
+        return ok ? TestResult::Passed : TestResult::Failed;
+    }
+#endif
+
     TestResult PipelineCardBakeVersionsAndTruncation() {
         MockDevice device; SceneDataAdapter adapter;
         auto build=[&](uint32_t version, unsigned truncate) {
@@ -517,6 +621,12 @@ int main() {
     TestSceneDataAdapter test;
     int result = 0;
 
+#if defined(__APPLE__) || defined(__linux__)
+    if (test.PagedModelPastReleasedPrefix() == TestResult::Failed) {
+        std::cerr << "PagedModelPastReleasedPrefix Failed" << std::endl;
+        result = 1;
+    }
+#endif
     if (test.PipelineCardBakeVersionsAndTruncation() == TestResult::Failed) {
         std::cerr << "PipelineCardBakeVersionsAndTruncation Failed" << std::endl;
         result = 1;

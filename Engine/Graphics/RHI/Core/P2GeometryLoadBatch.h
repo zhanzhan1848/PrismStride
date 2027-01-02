@@ -71,6 +71,11 @@ GeometryBatchReport RunGeometryLoadBatch(
 bool RecordAndSubmitPoolBatch(P2GeometryPagePool& pool, const u32* requestIds, u32 requestCount,
                               u32 frameSlot, u64& outTicket);
 
+#if defined(ENABLE_VULKAN) && ENABLE_VULKAN
+// The automatic paged loader may keep direct writes when a frame owns the ring.
+bool CanStagePagedGeometry(RHIDeviceBase* device);
+#endif
+
 bool SubmitDeviceGeometryCopies(RHIDeviceBase* device, const GeometryGpuCopy* copies, u32 count,
                                 u64& outTicket);
 

@@ -101,6 +101,9 @@ void foreach_gpu_mesh(GpuMeshCallback callback) {
     for (auto& [id, mesh] : bucket->second) callback(id, mesh.get());
 }
 
+id::id_type create_mapped_mesh_resource(const MappedMeshFile&,
+        std::vector<CookedSurfaceEntry>&, std::string&, u32*) { return id::invalid_id; }
+
 std::shared_ptr<const graphics::rhi::RHIMeshAsset> acquire_rhi_mesh_asset(id::id_type id) {
     std::lock_guard<std::mutex> lock(asset_mutex());
     auto it = asset_table().find(id);

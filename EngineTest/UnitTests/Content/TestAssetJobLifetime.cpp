@@ -1,12 +1,14 @@
 // The process-local job pool has to finish callbacks before content / RHI teardown.
 // Exercise the actual loader with a missing file so that no GPU is required.
 #include "Content/AsyncResourceLoader.h"
+#include "Content/ContentToEngine.h"
+#include <cstdlib>
 #include "Common/CoreLogStream.h"
 #include <atomic>
 #include <thread>
 
-using primal::content::AsyncResourceLoader;
-using primal::jobsystem::JobSystem;
+using prism::content::AsyncResourceLoader;
+using prism::jobsystem::JobSystem;
 
 #define CHECK_LIFETIME(expr) do { if (!(expr)) { \
     PRIMAL_LOG_STREAM(Error, "Test") << "Asset lifetime check failed at " << __LINE__ << ": " #expr; \
@@ -16,6 +18,32 @@ int main()
 {
     CHECK_LIFETIME(!JobSystem::IsRunning());
     AsyncResourceLoader::Shutdown();
+    // Optional real cook, exercised with streaming both off and on. The
+    // completion runs on the main thread after the loader releases its map.
+    if (const char* model = std::getenv("PRIMAL_TEST_PAGED_MODEL")) {
+        using namespace prism;
+        CHECK_LIFETIME(AsyncResourceLoader::Initialize());
+        id::id_type geometry = id::invalid_id;
+        AsyncResourceLoader::Get()->LoadMeshAsync(model, [&](auto id) { geometry = id; });
+        AsyncResourceLoader::Shutdown();
+        CHECK_LIFETIME(id::is_valid(geometry));
+        auto asset = content::acquire_rhi_mesh_asset(content::get_rhi_mesh_id(geometry));
+        content::destroy_resource(geometry, content::asset_type::mesh);
+        CHECK_LIFETIME(asset && asset->cluster_dag.HasDag());
+        const auto* enabled = std::getenv("PRIMAL_DAG_STREAMING");
+        const bool paged = enabled && std::string(enabled) == "1";
+        CHECK_LIFETIME(bool(asset->vertex_pages) == paged && bool(asset->cluster_dag.page_source) == paged);
+        auto copy = *asset;
+        CHECK_LIFETIME(graphics::rhi::MaterializeVertexBuffers(copy));
+        if (paged) {
+            std::vector<u32> vertices;
+            std::vector<u8> triangles;
+            for (u32 g = 0; g < asset->cluster_dag.groups.size(); ++g)
+                CHECK_LIFETIME(asset->cluster_dag.page_source->ReadGroup(g, vertices, triangles));
+            CHECK_LIFETIME(graphics::rhi::ComputeGeometryDigest(copy) == asset->card_bake.geometry_digest);
+        }
+        content::shutdown();
+    }
     for (int cycle = 0; cycle < 2; ++cycle) {
         CHECK_LIFETIME(AsyncResourceLoader::Initialize());
         CHECK_LIFETIME(AsyncResourceLoader::Initialize());
@@ -24,7 +52,7 @@ int main()
         std::atomic<int> completed{};
         auto* loader = AsyncResourceLoader::Get();
         auto mesh = loader->LoadMeshAsync("", [&](auto id) {
-            if (id == primal::id::invalid_id && std::this_thread::get_id() == caller &&
+            if (id == prism::id::invalid_id && std::this_thread::get_id() == caller &&
                 AsyncResourceLoader::Get() == loader) ++completed;
             // Submitting a continuation while the callback mutex is held deadlocks.
             JobSystem::ScheduleOnMainThread([&] {
@@ -58,7 +86,7 @@ int main()
 
     // A borrowed pool remains usable. Unrelated queued main-thread work is its
     // owner's responsibility, and must not be run as part of loader shutdown.
-    auto config = primal::jobsystem::JobSchedulerConfig::Default();
+    auto config = prism::jobsystem::JobSchedulerConfig::Default();
     config.core_thread_count = 2;
     CHECK_LIFETIME(JobSystem::Initialize(config) && AsyncResourceLoader::Initialize());
     bool borrowedCallback = false;

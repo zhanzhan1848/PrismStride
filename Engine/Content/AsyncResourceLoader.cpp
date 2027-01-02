@@ -1,3 +1,4 @@
+#include "MappedMeshFile.h"
 #include "AsyncResourceLoader.h"
 #include "CookedMeshAdapter.h"
 #include "Graphics/Scene/WorldSurfaceMaterial.h"
@@ -352,60 +353,39 @@ jobsystem::JobHandle AsyncResourceLoader::LoadMeshAsync(
     
     auto handle = jobsystem::JobSystem::Schedule([path, complete_callback]()
     {
-        std::ifstream file(path, std::ios::binary | std::ios::ate);
-        if (!file.is_open())
-        {
-            if (complete_callback)
-            {
-                jobsystem::JobSystem::ScheduleOnMainThread([complete_callback]()
-                {
-                    complete_callback(id::invalid_id);
-                });
-            }
-            return;
-        }
-        
-        std::streamsize size = file.tellg();
-        file.seekg(0, std::ios::beg);
-        
-        utl::vector<u8> buffer(size);
-        if (!file.read(reinterpret_cast<char*>(buffer.data()), size))
-        {
-            if (complete_callback)
-            {
-                jobsystem::JobSystem::ScheduleOnMainThread([complete_callback]()
-                {
-                    complete_callback(id::invalid_id);
-                });
-            }
-            return;
-        }
-        
-        std::vector<u8> geometry_blob;
-        std::string parse_error;
-        id::id_type mesh_id = id::invalid_id;
         std::vector<CookedSurfaceEntry> surfaces;
-        u32 singleKey{};
-        if (normalize_cooked_mesh_scene(buffer.data(), buffer.size(), geometry_blob, &parse_error, &surfaces, &singleKey))
-        {
+        std::string error;
+        u32 singleKey = UINT32_MAX;
+        auto load = [&]() -> id::id_type {
+            MappedMeshFile mapping;
+            if (mapping.OpenForStreaming(path))
+                return create_mapped_mesh_resource(mapping, surfaces, error, &singleKey);
+            std::ifstream file(path, std::ios::binary | std::ios::ate);
+            const std::streamoff size = file.tellg();
+            if (size <= 0 || u64(size) > UINT32_MAX || !file.seekg(0)) return id::invalid_id;
+            std::vector<u8> buffer(static_cast<size_t>(size)), geometry;
+            if (!file.read(reinterpret_cast<char*>(buffer.data()), size) ||
+                !normalize_cooked_mesh_scene(buffer.data(), buffer.size(), geometry, &error, &surfaces, &singleKey))
+                return id::invalid_id;
+            return create_resource(geometry.data(), asset_type::mesh);
+        };
+        auto mesh_id = load();
+        if (mesh_id == id::invalid_id) {
+            PRIMAL_LOG_STREAM(Error, "Asset") << "[AsyncResourceLoader] Invalid cooked mesh '" << path
+                      << "': " << error << std::endl;
+        } else {
             WorldSurfaceTable materials;
-            if (decode_model_surface(path, surfaces, materials)) {
-                // A split primitive uses local slot zero. Preserve its original
-                // key in the mesh and use the existing key-to-slot lookup.
+            if (!decode_model_surface(path, surfaces, materials)) {
+                destroy_resource(mesh_id, asset_type::mesh);
+                mesh_id = id::invalid_id;
+            } else {
                 if (singleKey != UINT32_MAX) {
                     materials.slots.resize(1);
                     if (singleKey) materials.names.emplace(singleKey, MeshSurfaceBinding{0, 1, {}});
                 }
-                mesh_id = create_resource(geometry_blob.data(), asset_type::mesh);
-                if (mesh_id != id::invalid_id && !materials.slots.empty()) attach_mesh_surfaces(mesh_id, materials);
+                if (!materials.slots.empty()) attach_mesh_surfaces(mesh_id, materials);
             }
         }
-        else
-        {
-            PRIMAL_LOG_STREAM(Error, "Asset") << "[AsyncResourceLoader] Invalid cooked mesh '" << path
-                      << "': " << parse_error << std::endl;
-        }
-        
         if (complete_callback)
         {
             jobsystem::JobSystem::ScheduleOnMainThread([complete_callback, mesh_id]()

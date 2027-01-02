@@ -569,6 +569,80 @@ int main() {
     bool loaded=false;
     auto cached=ray_geometry::LoadOrBuildMeshBLAS(mesh,dir,&loaded);check(cached&&!loaded,"cold mesh cache builds");
     cached=ray_geometry::LoadOrBuildMeshBLAS(mesh,dir,&loaded);check(cached&&loaded,"warm mesh cache loads");
+    {
+        auto paged = mesh;
+        paged.element_buffer.resize(3 * 20, 0u);
+        rhi::ComputeCardBakeDigests(paged);
+        const auto source = [&](size_t written) {
+            auto* f = std::tmpfile();
+            if (!f) return std::shared_ptr<const rhi::DagVertexPages>{};
+            auto file = std::make_shared<rhi::DagPageFile>(f, sizeof(v) + 60);
+            const u8 elements[60]{};
+            if (std::fwrite(v, 1, sizeof(v), f) != sizeof(v) ||
+                std::fwrite(elements, 1, written, f) != written || std::fflush(f))
+                return std::shared_ptr<const rhi::DagVertexPages>{};
+            return rhi::DagVertexPages::Create(file, 0, sizeof(v), 3, 20);
+        };
+        paged.position_buffer.clear();
+        paged.element_buffer.clear();
+        paged.vertex_pages = source(60);
+        auto built = ray_geometry::LoadOrBuildMeshBLAS(paged, dir, &loaded);
+        check(paged.vertex_pages && built && !loaded && built->geometry_digest == paged.card_bake.geometry_digest &&
+              built->triangles.size() == 1 && !std::memcmp(built->triangles.data(), blas->triangles.data(), 48) &&
+              paged.position_buffer.empty() && paged.element_buffer.empty(), "cold paged BLAS uses a temporary source");
+        paged.vertex_pages = source(59);
+        check(paged.vertex_pages && !ray_geometry::BuildMeshBLAS(paged), "short vertex read rejects paged BLAS");
+        check(ray_geometry::LoadOrBuildMeshBLAS(paged, dir, &loaded) && loaded,
+              "cached paged BLAS uses original digest without materializing vertices");
+    }
+    for (u32 width : {2u, 4u}) {
+        // A mapped legacy index stream can be unaligned and separated by
+        // padding. A truncated stream must not materialize any of the arrays.
+        constexpr size_t prefix = 5, elements = prefix + sizeof(v), indexStart = elements + 3 * 24 + 3;
+        std::vector<u8> wire(indexStart + 3 * width, 0xa5);
+        std::memcpy(wire.data() + prefix, v, sizeof(v));
+        for (size_t i = 0; i < 3; ++i)
+            std::memcpy(wire.data() + indexStart + i * width, &indices[i], width);
+        auto file = [&](size_t bytes) -> std::shared_ptr<const rhi::DagPageFile> {
+            auto* f = std::tmpfile();
+            if (!f) return {};
+            auto source = std::make_shared<rhi::DagPageFile>(f, wire.size());
+            if (std::fwrite(wire.data(), 1, bytes, f) != bytes || std::fflush(f)) return {};
+            return source;
+        };
+        auto source = file(wire.size());
+        auto paged = mesh;
+        paged.index_size = width;
+        paged.vertex_pages = rhi::DagVertexPages::Create(source, prefix, elements, 3, 24, indexStart, 3, width);
+        paged.position_buffer.clear();
+        paged.index_buffer.clear();
+        paged.card_bake.geometry_digest = rhi::ComputeGeometryDigest(paged, wire.data() + prefix, sizeof(v),
+            wire.data() + elements, 3 * 24, wire.data() + indexStart, 3 * width);
+        check(paged.vertex_pages &&
+              !rhi::DagVertexPages::Create(source, prefix, elements, 3, 24, indexStart - 4, 3, width) &&
+              !rhi::DagVertexPages::Create(source, prefix, elements, 3, 24, indexStart + 1, 3, width) &&
+              !rhi::DagVertexPages::Create(source, prefix, elements, 3, 24, indexStart, 3, 1),
+              "legacy index source validates overlap, extent and stride");
+        auto decoded = paged;
+        check(rhi::MaterializeVertexBuffers(decoded) && !decoded.vertex_pages &&
+              decoded.index_buffer.size() == 3 * width &&
+              !std::memcmp(decoded.index_buffer.data(), wire.data() + indexStart, 3 * width) &&
+              rhi::ComputeGeometryDigest(decoded) == paged.card_bake.geometry_digest,
+              "materialized legacy indices retain wire bytes and geometry identity");
+        auto built = ray_geometry::BuildMeshBLAS(paged);
+        check(built && built->triangles.size() == 1 &&
+              !std::memcmp(built->triangles.data(), blas->triangles.data(), 48) && paged.index_buffer.empty(),
+              "file-backed legacy indices preserve cold BLAS without changing registration");
+        auto bad = paged;
+        bad.num_indices++;
+        check(!rhi::MaterializeVertexBuffers(bad), "index count mismatch rejected");
+        bad = paged;
+        bad.vertex_pages = rhi::DagVertexPages::Create(file(wire.size() - 1), prefix, elements,
+                                                     3, 24, indexStart, 3, width);
+        check(bad.vertex_pages && !rhi::MaterializeVertexBuffers(bad) && bad.vertex_pages &&
+              bad.position_buffer.empty() && bad.element_buffer.empty() && bad.index_buffer.empty(),
+              "short index read cannot publish partial geometry");
+    }
     auto materialGeometry=mesh;materialGeometry.element_buffer.resize(4);materialGeometry.element_buffer[0]=1;
     auto modified=ray_geometry::LoadOrBuildMeshBLAS(materialGeometry,dir,&loaded);
     check(modified&&!loaded&&modified->geometry_digest!=blas->geometry_digest,"normal/UV source changes invalidate shared SC/BVH identity");

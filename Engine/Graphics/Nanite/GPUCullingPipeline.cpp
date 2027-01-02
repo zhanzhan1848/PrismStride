@@ -128,6 +128,7 @@ bool GPUCullingPipeline::Initialize(rhi::RHIDeviceBase* device, const CullingCon
     // 12); small clusters fall under Stage5's conservative 0.08 screen-space
     // threshold and skip HZB entirely.
 
+    dag_shaders_.fill(rhi::handles::INVALID_SHADER);
     stage_shaders_.fill(rhi::handles::INVALID_SHADER);
     allocated_clusters_ = std::min(config_.max_clusters_per_dispatch, kMaxClusters);
     allocated_instances_ = std::min(config_.max_instances_per_dispatch, kMaxInstances);
@@ -138,6 +139,20 @@ bool GPUCullingPipeline::Initialize(rhi::RHIDeviceBase* device, const CullingCon
     }
     
     const auto platform = device_->GetPlatform();
+    const char* dagEnv = std::getenv("PRIMAL_DAG_TRAVERSAL");
+    dag_traversal_enabled_ = !(dagEnv && dagEnv[0] == '0');
+    const char* dagHzbEnv = std::getenv("PRIMAL_DAG_HZB");
+    dag_hzb_enabled_ = !(dagHzbEnv && dagHzbEnv[0] == '0');
+    const char* dagTwoPassEnv = std::getenv("PRIMAL_DAG_TWO_PASS_HZB");
+    dag_two_pass_hzb_enabled_ = !(dagTwoPassEnv && dagTwoPassEnv[0] == '0');
+    dag_pixel_error_ = config_.dag_pixel_error;
+    if (const char* pxEnv = std::getenv("PRIMAL_DAG_PIXEL_ERROR")) {
+        const float v = std::strtof(pxEnv, nullptr);
+        if (std::isfinite(v) && v >= 0.0f) dag_pixel_error_ = v;
+    }
+    dag_pipelines_ready_ = false;
+    dag_resources_created_ = false;
+    has_prev_camera_ = hzb_two_pass_pending_ = hzb_two_pass_ran_ = false;
     const char* buckets = std::getenv("PRIMAL_DRAW_BUCKETS");
     draw_buckets_ = stable_compaction_ && (!buckets || *buckets != '0') &&
         platform != rhi::RHIPlatform::D3D12 && platform != rhi::RHIPlatform::Dawn;
@@ -483,6 +498,11 @@ bool GPUCullingPipeline::CreateBuffers() {
 void GPUCullingPipeline::Shutdown() {
     if (!device_) return;
 
+    DestroyDagResources();
+    if (visible_counter_zeros_ != rhi::handles::INVALID_RESOURCE) {
+        device_->DestroyBuffer(visible_counter_zeros_);
+        visible_counter_zeros_ = rhi::handles::INVALID_RESOURCE;
+    }
     if (streaming_feedback_pipeline_ != rhi::handles::INVALID_PIPELINE) {
         device_->DestroyPipeline(streaming_feedback_pipeline_);
         streaming_feedback_pipeline_ = rhi::handles::INVALID_PIPELINE;
@@ -846,6 +866,7 @@ bool GPUCullingPipeline::ExecuteBatched(rhi::RHICommandBuffer* cmd, const Render
                                          const math::m4x4& view, const math::m4x4& projection, u32 slot,
                                          math::v2 jitter) {
     results_ = {};
+    hzb_two_pass_pending_ = hzb_two_pass_ran_ = has_prev_camera_ = false;
     const auto prepared = prepared_;
     prepared_ = {};
     if (!initialized_ || slot >= batches_.size() || snapshot.NeedsFullRebuild()) return false;
@@ -1052,6 +1073,7 @@ bool GPUCullingPipeline::Execute(rhi::RHICommandBuffer* cmdBuffer,
         !(lumencompare::enabled && (std::getenv("LUMEN_COMPARE_CULL_STAGES") ||
                                    lumencompare::Selected("Culling.Result"))) &&
         CanBatch(snapshot);
+    hzb_two_pass_pending_ = hzb_two_pass_ran_ = false;
     const bool mapReady = parallel || (gpuDrawPipeline_ && gpuDrawPipeline_->GetCullingMeshletCount(snapshot));
     if (!mapReady && placeholder_meshlet_buffer_ == rhi::handles::INVALID_RESOURCE) {
         rhi::BufferDesc desc{};
@@ -1093,7 +1115,16 @@ bool GPUCullingPipeline::Execute(rhi::RHICommandBuffer* cmdBuffer,
 
     // Update culling constants data
     auto constants = MakeCullingConstants(snapshot, viewMatrix, projectionMatrix, viewProjection, cameraPos, bufferIndex, jitter);
-    if (parallel) {
+    const bool useDag = mapReady && dag_traversal_enabled_ && gpuDrawPipeline_->HasDagGeometry() &&
+                        !gpuDrawPipeline_->NeedsMaterialBatches();
+    if (useDag) {
+        if (!dag_pipelines_ready_) {
+            if (!CreateDagPipelines()) { DestroyDagResources(); return false; }
+            dag_pipelines_ready_ = true;
+        }
+        constants.enable_occlusion_culling = 0;
+        constants.b1_flags |= kCullFlagParallelExpand;
+    } else if (parallel) {
         constants.b1_flags |= kCullFlagParallelExpand;
         constants.enable_debug_output = 0;
         if (std::getenv("PRIMAL_PRESENT_DIAG"))
@@ -1197,7 +1228,18 @@ bool GPUCullingPipeline::Execute(rhi::RHICommandBuffer* cmdBuffer,
 
     // Distance filtering and LOD selection are not scheduled in this pipeline.
     // === STAGE 4: Cluster Expansion ===
-    if (!Stage4_ClusterExpansion(cmdBuffer, dispatch.set, parallel ? dispatch.clusters : dispatch.instances)) {
+    if (useDag) {
+        const bool retest = dag_two_pass_hzb_enabled_ && dag_hzb_enabled_ && has_prev_camera_ &&
+            config_.enable_occlusion_culling && !force_pass_all_debug_ && hzb_system_ &&
+            hzb_system_->HasValidMaxHistory();
+        last_dag_hzb_active_ = retest;
+        last_dag_hzb_dilation_px_ = 1;
+        if (!Stage4_DagTraversal(cmdBuffer, snapshot, viewMatrix, projectionMatrix, viewProjection,
+                                 cameraPos, stamped, meshlets, bufferIndex, retest, 1u, retest)) return false;
+        hzb_two_pass_pending_ = retest;
+        if (retest && std::getenv("PRIMAL_NANITE_RASTER_STATS"))
+            PRIMAL_LOG_STREAM(Info, "Render") << "[GPUCulling] ClusterDAG hierarchical BVH4 + cluster MAX-HZB active";
+    } else if (!Stage4_ClusterExpansion(cmdBuffer, dispatch.set, parallel ? dispatch.clusters : dispatch.instances)) {
         PRIMAL_LOG_STREAM(Error, "Render") << "GPUCullingPipeline: Stage 4 failed" << std::endl;
         return false;
     }
@@ -1333,7 +1375,9 @@ bool GPUCullingPipeline::Execute(rhi::RHICommandBuffer* cmdBuffer,
     // The render graph will handle GPU execution and synchronization
     // Mark that we need to update results when GPU finishes
     results_.needs_readback = true;
-
+    has_prev_camera_ = useDag;
+    prev_view_matrix_ = viewMatrix;
+    prev_projection_matrix_ = projectionMatrix;
     return true;
 }
 
@@ -2248,6 +2292,749 @@ bool GPUCullingPipeline::UpdateHZBBinding(u32 slot) {
     write.imageInfo = &image;
     device_->UpdateDescriptorSets(1, &write);
     bound_hzb_[slot] = texture;
+    return true;
+}
+
+bool GPUCullingPipeline::CreateDagPipelines() {
+    if (!device_) return false;
+    const auto platform = device_->GetPlatform();
+    const bool exact = ExactNaniteComputeViews(platform);
+
+    // Layout A: 1 UBO + 8 SSBOs + 1 SampledImage (strict WebGPU <= 8 storage buffers per stage).
+    rhi::DescriptorSetLayoutBinding travBindings[10] = {
+        { 0, rhi::DescriptorType::StorageBuffer, 1, rhi::ShaderStage::Compute, nullptr },
+        { 1, rhi::DescriptorType::StorageBuffer, 1, rhi::ShaderStage::Compute, nullptr },
+        { 2, rhi::DescriptorType::UniformBuffer, 1, rhi::ShaderStage::Compute, nullptr },
+        { 3, rhi::DescriptorType::StorageBuffer, 1, rhi::ShaderStage::Compute, nullptr },
+        { 4, rhi::DescriptorType::StorageBuffer, 1, rhi::ShaderStage::Compute, nullptr },
+        { 5, rhi::DescriptorType::StorageBuffer, 1, rhi::ShaderStage::Compute, nullptr },
+        { 6, rhi::DescriptorType::StorageBuffer, 1, rhi::ShaderStage::Compute, nullptr },
+        { 7, rhi::DescriptorType::StorageBuffer, 1, rhi::ShaderStage::Compute, nullptr },
+        { 8, rhi::DescriptorType::StorageBuffer, 1, rhi::ShaderStage::Compute, nullptr },
+        { 10, rhi::DescriptorType::SampledImage, 1, rhi::ShaderStage::Compute, nullptr },
+    };
+    travBindings[0].readonly = true; // instances
+    travBindings[1].readonly = true; // instance_visibility
+    travBindings[3].readonly = true; // dag_data
+    travBindings[4].readonly = true; // meshlets
+    travBindings[9].unfilterableFloat = true; // conservative MAX-HZB R32Float
+    if (exact) {
+        for (auto& b : travBindings) {
+            if (b.descriptorType != rhi::DescriptorType::UniformBuffer)
+                b.flags = rhi::DescriptorBindingFlags::ExactAccess;
+        }
+    }
+
+    // Layout B: 1 UBO + 2 SSBOs (owns dag_dispatch_args as UAV, isolated from Layout A).
+    rhi::DescriptorSetLayoutBinding prepBindings[3] = {
+        { 2, rhi::DescriptorType::UniformBuffer, 1, rhi::ShaderStage::Compute, nullptr },
+        { 5, rhi::DescriptorType::StorageBuffer, 1, rhi::ShaderStage::Compute, nullptr },
+        { 9, rhi::DescriptorType::StorageBuffer, 1, rhi::ShaderStage::Compute, nullptr },
+    };
+    if (exact) {
+        prepBindings[1].flags = rhi::DescriptorBindingFlags::ExactAccess;
+        prepBindings[2].flags = rhi::DescriptorBindingFlags::ExactAccess;
+    }
+
+    dag_traversal_dsl_ = device_->CreateDescriptorSetLayout({10u, travBindings});
+    dag_prepare_dsl_   = device_->CreateDescriptorSetLayout({3u, prepBindings});
+    if (dag_traversal_dsl_ == rhi::handles::INVALID_DESCRIPTOR_SET_LAYOUT ||
+        dag_prepare_dsl_ == rhi::handles::INVALID_DESCRIPTOR_SET_LAYOUT) {
+        DestroyDagResources();
+        return false;
+    }
+
+    dag_traversal_layout_ = device_->CreatePipelineLayout({1u, &dag_traversal_dsl_, 0u, nullptr});
+    dag_prepare_layout_   = device_->CreatePipelineLayout({1u, &dag_prepare_dsl_, 0u, nullptr});
+    if (dag_traversal_layout_ == rhi::handles::INVALID_PIPELINE_LAYOUT ||
+        dag_prepare_layout_ == rhi::handles::INVALID_PIPELINE_LAYOUT) {
+        DestroyDagResources();
+        return false;
+    }
+
+    struct DagStage {
+        const char* entry;
+        rhi::PipelineHandle& pipeline;
+        rhi::PipelineLayoutHandle layout;
+    };
+    const DagStage stages[7] = {
+        {"dag_reset",            dag_reset_pipeline_,            dag_prepare_layout_},
+        {"dag_seed_roots",       dag_seed_roots_pipeline_,       dag_traversal_layout_},
+        {"dag_prepare_nodes",    dag_prepare_nodes_pipeline_,    dag_prepare_layout_},
+        {"dag_traverse_bvh4",    dag_traverse_bvh4_pipeline_,    dag_traversal_layout_},
+        {"dag_prepare_leaves",   dag_prepare_leaves_pipeline_,   dag_prepare_layout_},
+        {"dag_eval_clusters",    dag_eval_clusters_pipeline_,    dag_traversal_layout_},
+        {"dag_reseed_occluded",  dag_reseed_occluded_pipeline_,  dag_traversal_layout_},
+    };
+
+    utl::vector<u8> code;
+    for (u32 i = 0; i < 7u; ++i) {
+        if (code.empty() || platform == rhi::RHIPlatform::D3D12) {
+            code = LoadShaderBytecode("ClusterDagTraversal", stages[i].entry, platform);
+        }
+        if (code.empty()) {
+            DestroyDagResources();
+            return false;
+        }
+        dag_shaders_[i] = device_->CreateShader(code.data(), code.size(),
+                                                rhi::ShaderStage::Compute, stages[i].entry);
+        if (dag_shaders_[i] == rhi::handles::INVALID_SHADER) {
+            DestroyDagResources();
+            return false;
+        }
+        rhi::ComputePipelineDesc desc{};
+        desc.layout = stages[i].layout;
+        desc.computeShader = dag_shaders_[i];
+        desc.threadGroupSize = {64, 1, 1};
+        stages[i].pipeline = device_->CreateComputePipeline(desc);
+        if (stages[i].pipeline == rhi::handles::INVALID_PIPELINE) {
+            DestroyDagResources();
+            return false;
+        }
+    }
+    PRIMAL_LOG_STREAM(Info, "Render") << "[GPUCulling] ClusterDAG 4-way BVH GPU traversal ready (pixel_error="
+                                      << dag_pixel_error_ << " dag_hzb=" << u32(dag_hzb_enabled_) << ")" << std::endl;
+    return true;
+}
+
+bool GPUCullingPipeline::EnsureDagFrameResources(rhi::ResourceHandle instances,
+                                                 rhi::ResourceHandle dagData,
+                                                 rhi::ResourceHandle meshlets) {
+    if (dag_resources_created_) return true;
+    if (!device_ || !dag_pipelines_ready_) return false;
+
+    {
+        rhi::BufferDesc zeroDesc{};
+        zeroDesc.size = sizeof(u32) * kVisibleCounterWords;
+        zeroDesc.type = rhi::BufferType::Structured;
+        zeroDesc.memoryUsage = rhi::GPUMemoryUsage::Dynamic;
+        zeroDesc.bindFlags = static_cast<u32>(rhi::BufferUsageFlags::TransferSrc) |
+                             static_cast<u32>(rhi::BufferUsageFlags::TransferDst);
+        visible_counter_zeros_ = device_->CreateBuffer(zeroDesc);
+        if (visible_counter_zeros_ == rhi::handles::INVALID_RESOURCE) return false;
+        std::vector<u32> zeros(kVisibleCounterWords, 0u);
+        if (!device_->UpdateBufferData(visible_counter_zeros_, zeros.data(),
+                                       zeros.size() * sizeof(u32), 0)) {
+            return false;
+        }
+    }
+
+    dag_max_nodes_queue_  = std::max(4096u, allocated_clusters_);
+    dag_max_leaf_batches_ = std::max(4096u, allocated_clusters_);
+    const u64 queueWords = u64(dag_max_nodes_queue_) * 4u + u64(dag_max_leaf_batches_) * 4u
+                         + u64(dag_max_nodes_queue_) * 4u; // occ_nodes + occ_clusters tails
+
+    for (u32 i = 0; i < 3u; ++i) {
+        auto& df = dag_frames_[i];
+        auto& fr = frame_resources_[i];
+
+        rhi::BufferDesc cbDesc{};
+        cbDesc.size = sizeof(DagTraversalUniforms);
+        cbDesc.type = rhi::BufferType::Constant;
+        cbDesc.memoryUsage = rhi::GPUMemoryUsage::Dynamic;
+        cbDesc.bindFlags = u32(rhi::ResourceUsage::ConstantBuffer) | u32(rhi::BufferUsageFlags::TransferDst);
+        df.constants_buffer = device_->CreateBuffer(cbDesc);
+        df.constants_buffer_pass2 = device_->CreateBuffer(cbDesc);
+
+        rhi::BufferDesc cntDesc{};
+        cntDesc.size = sizeof(u32) * 16u;
+        cntDesc.type = rhi::BufferType::Structured;
+        cntDesc.memoryUsage = rhi::GPUMemoryUsage::Dynamic;
+        cntDesc.bindFlags = u32(rhi::ResourceUsage::UnorderedAccess) | u32(rhi::BufferUsageFlags::TransferDst);
+        df.counters_buffer = device_->CreateBuffer(cntDesc);
+
+        rhi::BufferDesc argsDesc{};
+        argsDesc.size = sizeof(u32) * 8u;
+        argsDesc.type = rhi::BufferType::Structured;
+        argsDesc.memoryUsage = rhi::GPUMemoryUsage::Dynamic;
+        argsDesc.bindFlags = u32(rhi::ResourceUsage::IndirectArg) |
+                             u32(rhi::ResourceUsage::UnorderedAccess) |
+                             u32(rhi::BufferUsageFlags::TransferDst);
+        df.dispatch_args_buffer = device_->CreateBuffer(argsDesc);
+
+        rhi::BufferDesc qDesc{};
+        qDesc.size = queueWords * sizeof(u32);
+        qDesc.type = rhi::BufferType::Structured;
+        qDesc.memoryUsage = rhi::GPUMemoryUsage::Dynamic;
+        qDesc.bindFlags = u32(rhi::ResourceUsage::UnorderedAccess) | u32(rhi::BufferUsageFlags::TransferDst);
+        df.queues_buffer = device_->CreateBuffer(qDesc);
+
+        df.traversal_set = device_->CreateDescriptorSet({dag_traversal_dsl_});
+        df.prepare_set   = device_->CreateDescriptorSet({dag_prepare_dsl_});
+        df.traversal_set_pass2 = device_->CreateDescriptorSet({dag_traversal_dsl_});
+        df.prepare_set_pass2   = device_->CreateDescriptorSet({dag_prepare_dsl_});
+
+        if (df.constants_buffer == rhi::handles::INVALID_RESOURCE ||
+            df.constants_buffer_pass2 == rhi::handles::INVALID_RESOURCE ||
+            df.counters_buffer == rhi::handles::INVALID_RESOURCE ||
+            df.dispatch_args_buffer == rhi::handles::INVALID_RESOURCE ||
+            df.queues_buffer == rhi::handles::INVALID_RESOURCE ||
+            df.traversal_set == rhi::handles::INVALID_DESCRIPTOR_SET ||
+            df.prepare_set == rhi::handles::INVALID_DESCRIPTOR_SET ||
+            df.traversal_set_pass2 == rhi::handles::INVALID_DESCRIPTOR_SET ||
+            df.prepare_set_pass2 == rhi::handles::INVALID_DESCRIPTOR_SET) {
+            return false;
+        }
+
+        // Write Layout A (10 bindings: 0..8 buffers + 10 HZB sampled image)
+        rhi::ResourceHandle hzbTex = hiz_buffer_;
+        if (hzb_system_ && hzb_system_->IsReady()) {
+            const auto candidate = hzb_system_->GetMaxHZBTexture();
+            if (candidate != rhi::handles::INVALID_RESOURCE) hzbTex = candidate;
+        }
+        rhi::DescriptorImageInfo hzbInfo{};
+        hzbInfo.imageView = hzbTex;
+        hzbInfo.imageLayout = rhi::ResourceState::ShaderResource;
+        const rhi::DescriptorSetHandle travSets[2] = {df.traversal_set, df.traversal_set_pass2};
+        const rhi::DescriptorSetHandle prepSets[2] = {df.prepare_set, df.prepare_set_pass2};
+        const rhi::ResourceHandle constBufs[2] = {df.constants_buffer, df.constants_buffer_pass2};
+        for (u32 s = 0; s < 2u; ++s) {
+            rhi::DescriptorBufferInfo tInfos[9] = {
+                {instances, 0, ~0ull},
+                {fr.instance_visibility_buffer, 0, ~0ull},
+                {constBufs[s], 0, sizeof(DagTraversalUniforms)},
+                {dagData, 0, ~0ull},
+                {meshlets, 0, ~0ull},
+                {df.counters_buffer, 0, sizeof(u32) * 16u},
+                {df.queues_buffer, 0, ~0ull},
+                {fr.cluster_visibility_buffer, 0, ~0ull},
+                {fr.cluster_visibility_counter_buffer, 0, sizeof(u32)},
+            };
+            rhi::WriteDescriptorSet tWrites[10]{};
+            for (u32 b = 0; b < 9u; ++b) {
+                tWrites[b].dstSet = travSets[s];
+                tWrites[b].dstBinding = b;
+                tWrites[b].descriptorCount = 1;
+                tWrites[b].descriptorType = (b == 2u) ? rhi::DescriptorType::UniformBuffer
+                                                      : rhi::DescriptorType::StorageBuffer;
+                tWrites[b].bufferInfo = &tInfos[b];
+            }
+            tWrites[9].dstSet = travSets[s];
+            tWrites[9].dstBinding = 10u;
+            tWrites[9].descriptorCount = 1;
+            tWrites[9].descriptorType = rhi::DescriptorType::SampledImage;
+            tWrites[9].imageInfo = &hzbInfo;
+            device_->UpdateDescriptorSets(10u, tWrites);
+
+            rhi::DescriptorBufferInfo pInfos[3] = {
+                {constBufs[s], 0, sizeof(DagTraversalUniforms)},
+                {df.counters_buffer, 0, sizeof(u32) * 16u},
+                {df.dispatch_args_buffer, 0, sizeof(u32) * 8u},
+            };
+            constexpr u32 pBindings[3] = {2u, 5u, 9u};
+            rhi::WriteDescriptorSet pWrites[3]{};
+            for (u32 k = 0; k < 3u; ++k) {
+                pWrites[k].dstSet = prepSets[s];
+                pWrites[k].dstBinding = pBindings[k];
+                pWrites[k].descriptorCount = 1;
+                pWrites[k].descriptorType = (pBindings[k] == 2u) ? rhi::DescriptorType::UniformBuffer
+                                                                 : rhi::DescriptorType::StorageBuffer;
+                pWrites[k].bufferInfo = &pInfos[k];
+            }
+            device_->UpdateDescriptorSets(3u, pWrites);
+        }
+        df.bound_geometry = {instances, dagData, meshlets};
+        df.bound_geometry_pass2 = df.bound_geometry;
+        df.bound_hzb = hzbTex;
+        df.bound_hzb_pass2 = hzbTex;
+    }
+
+    dag_resources_created_ = true;
+    return true;
+}
+
+void GPUCullingPipeline::DestroyDagResources() {
+    if (!device_) return;
+    for (auto& df : dag_frames_) {
+        if (df.traversal_set != rhi::handles::INVALID_DESCRIPTOR_SET) {
+            device_->DestroyDescriptorSet(df.traversal_set);
+            df.traversal_set = rhi::handles::INVALID_DESCRIPTOR_SET;
+        }
+        if (df.prepare_set != rhi::handles::INVALID_DESCRIPTOR_SET) {
+            device_->DestroyDescriptorSet(df.prepare_set);
+            df.prepare_set = rhi::handles::INVALID_DESCRIPTOR_SET;
+        }
+        if (df.traversal_set_pass2 != rhi::handles::INVALID_DESCRIPTOR_SET) {
+            device_->DestroyDescriptorSet(df.traversal_set_pass2);
+            df.traversal_set_pass2 = rhi::handles::INVALID_DESCRIPTOR_SET;
+        }
+        if (df.prepare_set_pass2 != rhi::handles::INVALID_DESCRIPTOR_SET) {
+            device_->DestroyDescriptorSet(df.prepare_set_pass2);
+            df.prepare_set_pass2 = rhi::handles::INVALID_DESCRIPTOR_SET;
+        }
+        auto destroyBuf = [this](rhi::ResourceHandle& h) {
+            if (h != rhi::handles::INVALID_RESOURCE) {
+                device_->DestroyBuffer(h);
+                h = rhi::handles::INVALID_RESOURCE;
+            }
+        };
+        destroyBuf(df.constants_buffer);
+        destroyBuf(df.constants_buffer_pass2);
+        destroyBuf(df.counters_buffer);
+        destroyBuf(df.dispatch_args_buffer);
+        destroyBuf(df.queues_buffer);
+        df.bound_geometry = {};
+        df.bound_geometry_pass2 = {};
+        df.bound_hzb = rhi::handles::INVALID_RESOURCE;
+        df.bound_hzb_pass2 = rhi::handles::INVALID_RESOURCE;
+    }
+    auto destroyPipe = [this](rhi::PipelineHandle& p) {
+        if (p != rhi::handles::INVALID_PIPELINE) {
+            device_->DestroyPipeline(p);
+            p = rhi::handles::INVALID_PIPELINE;
+        }
+    };
+    destroyPipe(dag_reset_pipeline_);
+    destroyPipe(dag_seed_roots_pipeline_);
+    destroyPipe(dag_prepare_nodes_pipeline_);
+    destroyPipe(dag_traverse_bvh4_pipeline_);
+    destroyPipe(dag_prepare_leaves_pipeline_);
+    destroyPipe(dag_eval_clusters_pipeline_);
+    destroyPipe(dag_reseed_occluded_pipeline_);
+    for (auto& s : dag_shaders_) {
+        if (s != rhi::handles::INVALID_SHADER) {
+            device_->DestroyShader(s);
+            s = rhi::handles::INVALID_SHADER;
+        }
+    }
+    if (dag_traversal_layout_ != rhi::handles::INVALID_PIPELINE_LAYOUT) {
+        device_->DestroyPipelineLayout(dag_traversal_layout_);
+        dag_traversal_layout_ = rhi::handles::INVALID_PIPELINE_LAYOUT;
+    }
+    if (dag_prepare_layout_ != rhi::handles::INVALID_PIPELINE_LAYOUT) {
+        device_->DestroyPipelineLayout(dag_prepare_layout_);
+        dag_prepare_layout_ = rhi::handles::INVALID_PIPELINE_LAYOUT;
+    }
+    if (dag_traversal_dsl_ != rhi::handles::INVALID_DESCRIPTOR_SET_LAYOUT) {
+        device_->DestroyDescriptorSetLayout(dag_traversal_dsl_);
+        dag_traversal_dsl_ = rhi::handles::INVALID_DESCRIPTOR_SET_LAYOUT;
+    }
+    if (dag_prepare_dsl_ != rhi::handles::INVALID_DESCRIPTOR_SET_LAYOUT) {
+        device_->DestroyDescriptorSetLayout(dag_prepare_dsl_);
+        dag_prepare_dsl_ = rhi::handles::INVALID_DESCRIPTOR_SET_LAYOUT;
+    }
+    dag_pipelines_ready_ = false;
+    dag_resources_created_ = false;
+    dag_max_nodes_queue_ = 0;
+    dag_max_leaf_batches_ = 0;
+}
+
+bool GPUCullingPipeline::Stage4_DagTraversal(rhi::RHICommandBuffer* cmdBuffer,
+                                             const RenderSceneSnapshot& snapshot,
+                                             const math::m4x4& viewMatrix,
+                                             const math::m4x4& projectionMatrix,
+                                             const math::m4x4& viewProjection,
+                                             const math::v3& cameraPos,
+                                             rhi::ResourceHandle instances,
+                                             rhi::ResourceHandle meshlets,
+                                             u32 bufferIndex,
+                                             bool enableHzb,
+                                             u32 hzbDilationPx,
+                                             bool twoPassRecord) {
+    if (!gpuDrawPipeline_ || !gpuDrawPipeline_->HasDagGeometry()) return false;
+    const auto& dag = gpuDrawPipeline_->GetGlobalDagLayout();
+    if (!EnsureDagFrameResources(instances, dag.buffer, meshlets)) return false;
+
+    auto& df = dag_frames_[bufferIndex];
+    const std::array<rhi::ResourceHandle, 3> geom{instances, dag.buffer, meshlets};
+    if (df.bound_geometry != geom) {
+        constexpr u32 bindings[3] = {0u, 3u, 4u};
+        rhi::DescriptorBufferInfo infos[3]{};
+        rhi::WriteDescriptorSet writes[3]{};
+        for (u32 k = 0; k < 3u; ++k) {
+            infos[k] = {geom[k], 0, ~0ull};
+            writes[k].dstSet = df.traversal_set;
+            writes[k].dstBinding = bindings[k];
+            writes[k].descriptorCount = 1;
+            writes[k].descriptorType = rhi::DescriptorType::StorageBuffer;
+            writes[k].bufferInfo = &infos[k];
+        }
+        device_->UpdateDescriptorSets(3u, writes);
+        df.bound_geometry = geom;
+    }
+
+    rhi::ResourceHandle hzbTex = hiz_buffer_;
+    if (hzb_system_ && hzb_system_->IsReady()) {
+        const auto candidate = hzb_system_->GetMaxHZBTexture();
+        if (candidate != rhi::handles::INVALID_RESOURCE) hzbTex = candidate;
+    }
+    // Even when sampling is disabled Vulkan validates the bound image layout.
+    if (!enableHzb) {
+        rhi::ResourceBarrier barrier{};
+        barrier.resource = hzbTex;
+        barrier.afterState = rhi::ResourceState::ShaderResource;
+        cmdBuffer->InsertBarrier(&barrier, 1);
+    }
+    // Pass 1 records traversal_set in this command buffer. Updating the Pass 2
+    // set here is fine, but Pass 2 must not rewrite traversal_set afterwards.
+    if (df.bound_hzb != hzbTex && hzbTex != rhi::handles::INVALID_RESOURCE) {
+        rhi::DescriptorImageInfo img{};
+        img.imageView = hzbTex;
+        img.imageLayout = rhi::ResourceState::ShaderResource;
+        rhi::WriteDescriptorSet w{};
+        w.dstSet = df.traversal_set;
+        w.dstBinding = 10u;
+        w.descriptorCount = 1;
+        w.descriptorType = rhi::DescriptorType::SampledImage;
+        w.imageInfo = &img;
+        device_->UpdateDescriptorSets(1u, &w);
+        df.bound_hzb = hzbTex;
+    }
+
+    const u32 viewportH = std::max(1u, gpuDrawPipeline_->GetViewportHeight());
+    const float projY = std::max(1e-4f, std::abs(math::elem(projectionMatrix, 1, 1)));
+    const float pixelErr = std::max(0.0f, dag_pixel_error_ * config_.lod_bias);
+
+    DagTraversalUniforms u{};
+    u.view_matrix = viewMatrix;
+    u.projection_matrix = projectionMatrix;
+    u.view_projection_matrix = viewProjection;
+    u.camera_position = math::v4{cameraPos.x, cameraPos.y, cameraPos.z, projY};
+    u.near_plane = 0.1f;
+    u.far_plane = 1000.0f;
+    u.error_threshold = pixelErr / static_cast<float>(viewportH);
+    {
+        auto clipDepth = [&projectionMatrix](float z) {
+            const float zc = math::elem(projectionMatrix, 2, 2) * z + math::elem(projectionMatrix, 3, 2);
+            const float wc = math::elem(projectionMatrix, 2, 3) * z + math::elem(projectionMatrix, 3, 3);
+            return (wc > 1e-6f) ? (zc / wc) : -1.0f;
+        };
+        const float dPlus = clipDepth(1.0f);
+        const float dMinus = clipDepth(-1.0f);
+        const bool plusFront = (dPlus >= 0.0f && dPlus <= 1.0f);
+        const bool minusFront = (dMinus >= 0.0f && dMinus <= 1.0f);
+        u.view_forward_sign = (plusFront && !minusFront) ? 1.0f : -1.0f;
+    }
+    u.instance_count = snapshot.GetInstanceCount();
+    u.max_clusters = allocated_clusters_;
+    u.max_nodes_queue = dag_max_nodes_queue_;
+    u.max_leaf_batches = dag_max_leaf_batches_;
+    u.frame_index = bufferIndex;
+    u.force_pass_all = force_pass_all_debug_ ? 1u : 0u;
+    u.total_meshlet_count = gpuDrawPipeline_->GetTotalMeshletCount();
+    // bit 3 = K_PASS_FLAG_HZB_OCCLUSION, bits 8..15 = hzb_dilation_px
+    u.pass_index = enableHzb ? (8u | ((hzbDilationPx & 0xFFu) << 8u)) : 0u;
+    if (enableHzb && twoPassRecord) u.pass_index |= 16u;
+    u.nodes_word_offset = dag.nodes_word_offset;
+    u.groups_word_offset = dag.groups_word_offset;
+    u.clusters_word_offset = dag.clusters_word_offset;
+    u.queue_b_word_offset = dag_max_nodes_queue_ * 2u;
+    u.leaf_queue_word_offset = dag_max_nodes_queue_ * 4u;
+    u.enable_frustum_cull = 1u;
+    u.enable_backface_cull = 1u;
+    u.prev_view_matrix = has_prev_camera_ ? prev_view_matrix_ : viewMatrix;
+    u.prev_projection_matrix = has_prev_camera_ ? prev_projection_matrix_ : projectionMatrix;
+
+    if (void* mapped = device_->MapBuffer(df.constants_buffer)) {
+        std::memcpy(mapped, &u, sizeof(u));
+        device_->UnmapBuffer(df.constants_buffer);
+    } else if (!device_->UpdateBufferData(df.constants_buffer, &u, sizeof(u), 0)) {
+        return false;
+    }
+    cmdBuffer->MemoryBarrier(
+        rhi::PipelineStage::Host,
+        rhi::PipelineStage::ComputeShader,
+        rhi::AccessFlag::HostWrite,
+        rhi::AccessFlag::UniformRead);
+
+    const bool exact = ExactNaniteComputeViews(device_->GetPlatform());
+    auto barrierCompute = [&]() {
+        cmdBuffer->MemoryBarrier(
+            rhi::PipelineStage::ComputeShader,
+            rhi::PipelineStage::ComputeShader,
+            rhi::AccessFlag::ShaderWrite,
+            rhi::AccessFlag::ShaderRead | rhi::AccessFlag::ShaderWrite);
+    };
+    auto barrierIndirect = [&]() {
+        cmdBuffer->MemoryBarrier(
+            rhi::PipelineStage::ComputeShader,
+            rhi::PipelineStage::DrawIndirect | rhi::PipelineStage::ComputeShader,
+            rhi::AccessFlag::ShaderWrite,
+            rhi::AccessFlag::IndirectCommandRead | rhi::AccessFlag::ShaderRead | rhi::AccessFlag::ShaderWrite);
+    };
+
+    // 1. Reset DAG counters & dispatch args
+    if (exact) cmdBuffer->RequireBufferState(df.dispatch_args_buffer, rhi::ResourceState::UnorderedAccess);
+    cmdBuffer->BindComputePipeline(dag_reset_pipeline_);
+    cmdBuffer->BindDescriptorSets(rhi::PipelineBindPoint::Compute, dag_prepare_layout_,
+                                  0, 1, &df.prepare_set, 0, nullptr);
+    cmdBuffer->Dispatch(1, 1, 1);
+    barrierCompute();
+
+    // 2. Seed visible DAG root nodes & non-DAG fallback leaf batches
+    cmdBuffer->BindComputePipeline(dag_seed_roots_pipeline_);
+    cmdBuffer->BindDescriptorSets(rhi::PipelineBindPoint::Compute, dag_traversal_layout_,
+                                  0, 1, &df.traversal_set, 0, nullptr);
+    cmdBuffer->Dispatch((u.instance_count + 63u) / 64u, 1, 1);
+    barrierCompute();
+
+    // 3. Ping-pong 4-way BVH traversal via DispatchIndirect (exact scene max BVH4 height)
+    const u32 estHeight = static_cast<u32>(std::ceil(std::log2(std::max(4.0, double(dag.node_count))) / 2.0)) + 2u;
+    const u32 bvhPasses = (dag.max_bvh_height > 0u)
+        ? std::clamp(dag.max_bvh_height, 1u, 10u)
+        : std::clamp(estHeight, 4u, 10u);
+    for (u32 p = 0; p < bvhPasses; ++p) {
+        if (exact) cmdBuffer->RequireBufferState(df.dispatch_args_buffer, rhi::ResourceState::UnorderedAccess);
+        cmdBuffer->BindComputePipeline(dag_prepare_nodes_pipeline_);
+        cmdBuffer->BindDescriptorSets(rhi::PipelineBindPoint::Compute, dag_prepare_layout_,
+                                      0, 1, &df.prepare_set, 0, nullptr);
+        cmdBuffer->Dispatch(1, 1, 1);
+        barrierIndirect();
+
+        if (exact) cmdBuffer->RequireBufferState(df.dispatch_args_buffer, rhi::ResourceState::IndirectArgument);
+        cmdBuffer->BindComputePipeline(dag_traverse_bvh4_pipeline_);
+        cmdBuffer->BindDescriptorSets(rhi::PipelineBindPoint::Compute, dag_traversal_layout_,
+                                      0, 1, &df.traversal_set, 0, nullptr);
+        cmdBuffer->DispatchIndirect(df.dispatch_args_buffer, 0);
+        barrierCompute();
+    }
+
+    // 4. Prepare leaf batch indirect dispatch & evaluate watertight DAG cut
+    if (exact) cmdBuffer->RequireBufferState(df.dispatch_args_buffer, rhi::ResourceState::UnorderedAccess);
+    cmdBuffer->BindComputePipeline(dag_prepare_leaves_pipeline_);
+    cmdBuffer->BindDescriptorSets(rhi::PipelineBindPoint::Compute, dag_prepare_layout_,
+                                  0, 1, &df.prepare_set, 0, nullptr);
+    cmdBuffer->Dispatch(1, 1, 1);
+    barrierIndirect();
+
+    if (exact) cmdBuffer->RequireBufferState(df.dispatch_args_buffer, rhi::ResourceState::IndirectArgument);
+    cmdBuffer->BindComputePipeline(dag_eval_clusters_pipeline_);
+    cmdBuffer->BindDescriptorSets(rhi::PipelineBindPoint::Compute, dag_traversal_layout_,
+                                  0, 1, &df.traversal_set, 0, nullptr);
+    cmdBuffer->DispatchIndirect(df.dispatch_args_buffer, 16);
+    barrierCompute();
+
+    return true;
+}
+
+bool GPUCullingPipeline::ExecuteHzbOcclusionPass2(rhi::RHICommandBuffer* cmdBuffer,
+                                                  const RenderSceneSnapshot& snapshot,
+                                                  const math::m4x4& viewMatrix,
+                                                  const math::m4x4& projectionMatrix,
+                                                  u32 bufferIndex) {
+    if (!hzb_two_pass_pending_) return true;
+    hzb_two_pass_pending_ = false;
+    if (!initialized_ || !cmdBuffer || cmdBuffer->GetState() != rhi::CommandBufferState::Recording)
+        return false;
+    if (bufferIndex >= frame_resources_.size() || !gpuDrawPipeline_ || !gpuDrawPipeline_->HasDagGeometry())
+        return false;
+    if (!hzb_system_ || !hzb_system_->IsReady() || !hzb_system_->HasValidMaxHistory() || !last_dag_hzb_active_) return false;
+
+    const auto& dag = gpuDrawPipeline_->GetGlobalDagLayout();
+    const auto instBuf = gpuDrawPipeline_->GetGlobalInstanceDataBuffer();
+    const auto meshlets = gpuDrawPipeline_->GetGlobalMeshletBuffer();
+    if (!EnsureDagFrameResources(instBuf, dag.buffer, meshlets)) return false;
+
+    current_frame_resource_ = bufferIndex;
+    auto& current_frame_res = frame_resources_[bufferIndex];
+    auto& df = dag_frames_[bufferIndex];
+
+    const std::array<rhi::ResourceHandle, 3> geom{instBuf, dag.buffer, meshlets};
+    if (df.bound_geometry_pass2 != geom) {
+        constexpr u32 bindings[3] = {0u, 3u, 4u};
+        rhi::DescriptorBufferInfo infos[3]{};
+        rhi::WriteDescriptorSet writes[3]{};
+        for (u32 k = 0; k < 3u; ++k) {
+            infos[k] = {geom[k], 0, ~0ull};
+            writes[k].dstSet = df.traversal_set_pass2;
+            writes[k].dstBinding = bindings[k];
+            writes[k].descriptorCount = 1;
+            writes[k].descriptorType = rhi::DescriptorType::StorageBuffer;
+            writes[k].bufferInfo = &infos[k];
+        }
+        device_->UpdateDescriptorSets(3u, writes);
+        df.bound_geometry_pass2 = geom;
+    }
+
+    rhi::ResourceHandle hzbTex = hzb_system_->GetMaxHZBTexture();
+    if (hzbTex == rhi::handles::INVALID_RESOURCE) return false;
+    // Pass 1 has already recorded traversal_set in this command buffer.
+    if (df.bound_hzb_pass2 != hzbTex) {
+        rhi::DescriptorImageInfo img{};
+        img.imageView = hzbTex;
+        img.imageLayout = rhi::ResourceState::ShaderResource;
+        rhi::WriteDescriptorSet w{};
+        w.dstSet = df.traversal_set_pass2;
+        w.dstBinding = 10u;
+        w.descriptorCount = 1;
+        w.descriptorType = rhi::DescriptorType::SampledImage;
+        w.imageInfo = &img;
+        device_->UpdateDescriptorSets(1u, &w);
+        df.bound_hzb_pass2 = hzbTex;
+    }
+
+    const math::m4x4 viewProjection = projectionMatrix * viewMatrix;
+    const math::v3 cameraPos = extract_camera_position(viewMatrix);
+    const u32 viewportH = std::max(1u, gpuDrawPipeline_->GetViewportHeight());
+    const float projY = std::max(1e-4f, std::abs(math::elem(projectionMatrix, 1, 1)));
+    const float pixelErr = std::max(0.0f, dag_pixel_error_ * config_.lod_bias);
+
+    DagTraversalUniforms u{};
+    u.view_matrix = viewMatrix;
+    u.projection_matrix = projectionMatrix;
+    u.view_projection_matrix = viewProjection;
+    u.camera_position = math::v4{cameraPos.x, cameraPos.y, cameraPos.z, projY};
+    u.near_plane = 0.1f;
+    u.far_plane = 1000.0f;
+    u.error_threshold = pixelErr / static_cast<float>(viewportH);
+    {
+        auto clipDepth = [&projectionMatrix](float z) {
+            const float zc = math::elem(projectionMatrix, 2, 2) * z + math::elem(projectionMatrix, 3, 2);
+            const float wc = math::elem(projectionMatrix, 2, 3) * z + math::elem(projectionMatrix, 3, 3);
+            return (wc > 1e-6f) ? (zc / wc) : -1.0f;
+        };
+        const float dPlus = clipDepth(1.0f);
+        const float dMinus = clipDepth(-1.0f);
+        const bool plusFront = (dPlus >= 0.0f && dPlus <= 1.0f);
+        const bool minusFront = (dMinus >= 0.0f && dMinus <= 1.0f);
+        u.view_forward_sign = (plusFront && !minusFront) ? 1.0f : -1.0f;
+    }
+    u.instance_count = snapshot.GetInstanceCount();
+    u.max_clusters = allocated_clusters_;
+    u.max_nodes_queue = dag_max_nodes_queue_;
+    u.max_leaf_batches = dag_max_leaf_batches_;
+    u.frame_index = bufferIndex;
+    u.force_pass_all = force_pass_all_debug_ ? 1u : 0u;
+    u.total_meshlet_count = gpuDrawPipeline_->GetTotalMeshletCount();
+    // Pass 2 tests the rebuilt current-frame MAX-HZB with the current camera.
+    u.pass_index = 8u | 32u | ((last_dag_hzb_dilation_px_ & 0xFFu) << 8u);
+    u.nodes_word_offset = dag.nodes_word_offset;
+    u.groups_word_offset = dag.groups_word_offset;
+    u.clusters_word_offset = dag.clusters_word_offset;
+    u.queue_b_word_offset = dag_max_nodes_queue_ * 2u;
+    u.leaf_queue_word_offset = dag_max_nodes_queue_ * 4u;
+    u.enable_frustum_cull = 1u;
+    u.enable_backface_cull = 1u;
+    u.prev_view_matrix = viewMatrix;
+    u.prev_projection_matrix = projectionMatrix;
+
+    if (void* mapped = device_->MapBuffer(df.constants_buffer_pass2)) {
+        std::memcpy(mapped, &u, sizeof(u));
+        device_->UnmapBuffer(df.constants_buffer_pass2);
+    } else if (!device_->UpdateBufferData(df.constants_buffer_pass2, &u, sizeof(u), 0)) {
+        return false;
+    }
+    cmdBuffer->MemoryBarrier(
+        rhi::PipelineStage::Host | rhi::PipelineStage::ComputeShader,
+        rhi::PipelineStage::ComputeShader,
+        rhi::AccessFlag::HostWrite | rhi::AccessFlag::ShaderWrite,
+        rhi::AccessFlag::UniformRead | rhi::AccessFlag::ShaderRead);
+
+    const bool exact = ExactNaniteComputeViews(device_->GetPlatform());
+    auto barrierCompute = [&]() {
+        cmdBuffer->MemoryBarrier(
+            rhi::PipelineStage::ComputeShader,
+            rhi::PipelineStage::ComputeShader,
+            rhi::AccessFlag::ShaderWrite,
+            rhi::AccessFlag::ShaderRead | rhi::AccessFlag::ShaderWrite);
+    };
+    auto barrierIndirect = [&]() {
+        cmdBuffer->MemoryBarrier(
+            rhi::PipelineStage::ComputeShader,
+            rhi::PipelineStage::DrawIndirect | rhi::PipelineStage::ComputeShader,
+            rhi::AccessFlag::ShaderWrite,
+            rhi::AccessFlag::IndirectCommandRead | rhi::AccessFlag::ShaderRead | rhi::AccessFlag::ShaderWrite);
+    };
+
+    // Stage 6/7 will overwrite Pass 1's list and commands. Order these
+    // writes after both rasters and the optional transfer readback.
+    cmdBuffer->MemoryBarrier(
+        rhi::PipelineStage::Transfer | rhi::PipelineStage::DrawIndirect |
+            rhi::PipelineStage::VertexShader | rhi::PipelineStage::ComputeShader,
+        rhi::PipelineStage::Transfer | rhi::PipelineStage::ComputeShader,
+        rhi::AccessFlag::TransferRead | rhi::AccessFlag::IndirectCommandRead |
+            rhi::AccessFlag::ShaderRead | rhi::AccessFlag::ShaderWrite,
+        rhi::AccessFlag::TransferWrite | rhi::AccessFlag::ShaderRead | rhi::AccessFlag::ShaderWrite);
+
+    // Start an empty output list for the retest, preserving dag_counters[13:14]
+    // and both occlusion queues. Reset the compaction scratch in the same blit.
+    if (visible_counter_zeros_ == rhi::handles::INVALID_RESOURCE) return false;
+    if (exact) {
+        cmdBuffer->RequireBufferState(visible_counter_zeros_, rhi::ResourceState::CopySource);
+        cmdBuffer->RequireBufferState(current_frame_res.cluster_visibility_counter_buffer, rhi::ResourceState::CopyDest);
+        cmdBuffer->RequireBufferState(current_frame_res.visible_counter_buffer, rhi::ResourceState::CopyDest);
+    }
+    cmdBuffer->CopyBuffer(visible_counter_zeros_, current_frame_res.cluster_visibility_counter_buffer,
+                          0, 0, sizeof(u32));
+    cmdBuffer->CopyBuffer(visible_counter_zeros_, current_frame_res.visible_counter_buffer,
+                          0, 0, sizeof(u32) * u64(kVisibleCounterWords));
+    cmdBuffer->MemoryBarrier(
+        rhi::PipelineStage::Transfer, rhi::PipelineStage::ComputeShader,
+        rhi::AccessFlag::TransferWrite, rhi::AccessFlag::ShaderRead | rhi::AccessFlag::ShaderWrite);
+    if (exact) {
+        cmdBuffer->RequireBufferState(current_frame_res.cluster_visibility_counter_buffer, rhi::ResourceState::UnorderedAccess);
+        cmdBuffer->RequireBufferState(current_frame_res.visible_counter_buffer, rhi::ResourceState::UnorderedAccess);
+        cmdBuffer->RequireBufferState(current_frame_res.visible_cluster_list_buffer, rhi::ResourceState::UnorderedAccess);
+        cmdBuffer->RequireBufferState(current_frame_res.indirect_args_buffer, rhi::ResourceState::UnorderedAccess);
+    }
+
+    if (exact) cmdBuffer->RequireBufferState(df.dispatch_args_buffer, rhi::ResourceState::UnorderedAccess);
+    cmdBuffer->BindComputePipeline(dag_reset_pipeline_);
+    cmdBuffer->BindDescriptorSets(rhi::PipelineBindPoint::Compute, dag_prepare_layout_,
+                                  0, 1, &df.prepare_set_pass2, 0, nullptr);
+    cmdBuffer->Dispatch(1, 1, 1);
+    barrierIndirect();
+
+    if (exact) cmdBuffer->RequireBufferState(df.dispatch_args_buffer, rhi::ResourceState::IndirectArgument);
+    cmdBuffer->BindComputePipeline(dag_reseed_occluded_pipeline_);
+    cmdBuffer->BindDescriptorSets(rhi::PipelineBindPoint::Compute, dag_traversal_layout_,
+                                  0, 1, &df.traversal_set_pass2, 0, nullptr);
+    cmdBuffer->DispatchIndirect(df.dispatch_args_buffer, 0);
+    barrierCompute();
+
+    const u32 estHeight = static_cast<u32>(std::ceil(std::log2(std::max(4.0, double(dag.node_count))) / 2.0)) + 2u;
+    const u32 bvhPasses = (dag.max_bvh_height > 0u)
+        ? std::clamp(dag.max_bvh_height, 1u, 10u)
+        : std::clamp(estHeight, 4u, 10u);
+    for (u32 p = 0; p < bvhPasses; ++p) {
+        if (exact) cmdBuffer->RequireBufferState(df.dispatch_args_buffer, rhi::ResourceState::UnorderedAccess);
+        cmdBuffer->BindComputePipeline(dag_prepare_nodes_pipeline_);
+        cmdBuffer->BindDescriptorSets(rhi::PipelineBindPoint::Compute, dag_prepare_layout_,
+                                      0, 1, &df.prepare_set_pass2, 0, nullptr);
+        cmdBuffer->Dispatch(1, 1, 1);
+        barrierIndirect();
+
+        if (exact) cmdBuffer->RequireBufferState(df.dispatch_args_buffer, rhi::ResourceState::IndirectArgument);
+        cmdBuffer->BindComputePipeline(dag_traverse_bvh4_pipeline_);
+        cmdBuffer->BindDescriptorSets(rhi::PipelineBindPoint::Compute, dag_traversal_layout_,
+                                      0, 1, &df.traversal_set_pass2, 0, nullptr);
+        cmdBuffer->DispatchIndirect(df.dispatch_args_buffer, 0);
+        barrierCompute();
+    }
+
+    if (exact) cmdBuffer->RequireBufferState(df.dispatch_args_buffer, rhi::ResourceState::UnorderedAccess);
+    cmdBuffer->BindComputePipeline(dag_prepare_leaves_pipeline_);
+    cmdBuffer->BindDescriptorSets(rhi::PipelineBindPoint::Compute, dag_prepare_layout_,
+                                  0, 1, &df.prepare_set_pass2, 0, nullptr);
+    cmdBuffer->Dispatch(1, 1, 1);
+    barrierIndirect();
+
+    if (exact) cmdBuffer->RequireBufferState(df.dispatch_args_buffer, rhi::ResourceState::IndirectArgument);
+    cmdBuffer->BindComputePipeline(dag_eval_clusters_pipeline_);
+    cmdBuffer->BindDescriptorSets(rhi::PipelineBindPoint::Compute, dag_traversal_layout_,
+                                  0, 1, &df.traversal_set_pass2, 0, nullptr);
+    cmdBuffer->DispatchIndirect(df.dispatch_args_buffer, 16);
+    barrierCompute();
+
+    const Dispatch dispatch{GetCurrentFrameDescriptorSet(bufferIndex), snapshot.GetInstanceCount(),
+                            snapshot.GetClusterRefCount()};
+    if (!Stage6_Compaction(cmdBuffer, dispatch)) return false;
+    if (!Stage7_BuildIndirectCommands(cmdBuffer, dispatch)) return false;
+
+    auto stages = rhi::PipelineStage::DrawIndirect | rhi::PipelineStage::VertexInput | rhi::PipelineStage::VertexShader;
+    auto accesses = rhi::AccessFlag::IndirectCommandRead | rhi::AccessFlag::VertexAttributeRead | rhi::AccessFlag::ShaderRead;
+    cmdBuffer->MemoryBarrier(rhi::PipelineStage::ComputeShader, stages, rhi::AccessFlag::ShaderWrite, accesses);
+    if (exact) {
+        cmdBuffer->RequireBufferState(current_frame_res.visible_cluster_list_buffer, rhi::ResourceState::ShaderResource);
+        cmdBuffer->RequireBufferState(current_frame_res.indirect_args_buffer, rhi::ResourceState::IndirectArgument);
+    }
+
+    results_.indirect_args_buffer = current_frame_res.indirect_args_buffer;
+    results_.visible_cluster_list_buffer = current_frame_res.visible_cluster_list_buffer;
+    results_.instance_visibility_buffer = current_frame_res.instance_visibility_buffer;
+    results_.cluster_visibility_buffer = current_frame_res.cluster_visibility_buffer;
+    results_.draw_command_count = draw_buckets_ ? kDrawBucketCount : 1u;
+    hzb_two_pass_ran_ = true;
     return true;
 }
 

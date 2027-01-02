@@ -973,7 +973,7 @@ private:
     nanite::NaniteStreamingManager* streaming_manager_ = nullptr;
     std::unique_ptr<nanite::DepthHistoryManager> depth_history_;
     std::unique_ptr<nanite::ColorHistoryManager> color_history_;
-    bool BuildMainHZB(rhi::RHICommandBuffer* cmd, u32 slot);
+    bool BuildMainHZB(rhi::RHICommandBuffer* cmd, u32 slot, u32 build = 0);
     std::unique_ptr<nanite::HZBSystem> hzb_system_;
 
     // --- TAA depth reprojection ---

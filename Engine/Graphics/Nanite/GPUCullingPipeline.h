@@ -29,6 +29,7 @@ struct CullingConfig {
     u32 max_clusters_per_dispatch{ 100000 };
     u32 max_instances_per_dispatch{ 10000 };
     float lod_bias{ 1.0f };
+    float dag_pixel_error{1.0f};
     // [PassDebugView 排查] PRIMAL_OCCLUSION=0 可关遮挡剔除（HZB 异常时全剔的 A/B 位）。
     bool enable_occlusion_culling{ [] {
         const char* e = std::getenv("PRIMAL_OCCLUSION");
@@ -155,6 +156,18 @@ public:
     bool ExecuteBatched(rhi::RHICommandBuffer* cmd, const RenderSceneSnapshot& snapshot,
                         const math::m4x4& view, const math::m4x4& projection, u32 bufferIndex,
                         math::v2 jitter = {});
+
+    // After Pass 1 raster + current-frame HZB rebuild: retest recorded occluded
+    // DAG nodes/clusters and publish only newly visible rows. No-op success
+    // when Pass 1 did not arm 2-pass HZB.
+    bool ExecuteHzbOcclusionPass2(rhi::RHICommandBuffer* cmd_buffer,
+                                  const RenderSceneSnapshot& snapshot,
+                                  const math::m4x4& view_matrix,
+                                  const math::m4x4& projection_matrix,
+                                  u32 buffer_index = 0);
+    bool DagTraversalReady() const { return dag_traversal_enabled_ && dag_pipelines_ready_; }
+    bool NeedsHzbOcclusionPass2() const { return hzb_two_pass_pending_; }
+    bool HzbOcclusionPass2Ran() const { return hzb_two_pass_ran_; }
 
     const CullingResults& GetResults() {
         // Try to update results from GPU if readback is needed
@@ -373,6 +386,84 @@ private:
     bool stable_compaction_{false};
     u32 compaction_group_size_{64};
     bool draw_buckets_{};
+    bool dag_traversal_enabled_{true};
+    bool dag_hzb_enabled_{true};
+    bool dag_pipelines_ready_{false};
+    bool dag_resources_created_{false};
+    float dag_pixel_error_{1.0f};
+    // Runtime ClusterGroup DAG + 4-way BVH traversal resources (Layout A: 1 UBO + 8 SSBOs;
+    // Layout B: 1 UBO + 2 SSBOs so dag_dispatch_args is never UAV & IndirectArg simultaneously).
+    std::array<rhi::ShaderHandle, 7> dag_shaders_{};
+    rhi::DescriptorSetLayoutHandle dag_traversal_dsl_{ rhi::handles::INVALID_DESCRIPTOR_SET_LAYOUT };
+    rhi::PipelineLayoutHandle dag_traversal_layout_{ rhi::handles::INVALID_PIPELINE_LAYOUT };
+    rhi::DescriptorSetLayoutHandle dag_prepare_dsl_{ rhi::handles::INVALID_DESCRIPTOR_SET_LAYOUT };
+    rhi::PipelineLayoutHandle dag_prepare_layout_{ rhi::handles::INVALID_PIPELINE_LAYOUT };
+    rhi::PipelineHandle dag_reset_pipeline_{ rhi::handles::INVALID_PIPELINE };
+    rhi::PipelineHandle dag_seed_roots_pipeline_{ rhi::handles::INVALID_PIPELINE };
+    rhi::PipelineHandle dag_prepare_nodes_pipeline_{ rhi::handles::INVALID_PIPELINE };
+    rhi::PipelineHandle dag_traverse_bvh4_pipeline_{ rhi::handles::INVALID_PIPELINE };
+    rhi::PipelineHandle dag_prepare_leaves_pipeline_{ rhi::handles::INVALID_PIPELINE };
+    rhi::PipelineHandle dag_eval_clusters_pipeline_{ rhi::handles::INVALID_PIPELINE };
+    rhi::PipelineHandle dag_reseed_occluded_pipeline_{ rhi::handles::INVALID_PIPELINE };
+
+    struct DagFrameResources {
+        rhi::ResourceHandle constants_buffer{ rhi::handles::INVALID_RESOURCE };
+        rhi::ResourceHandle constants_buffer_pass2{ rhi::handles::INVALID_RESOURCE };
+        rhi::ResourceHandle counters_buffer{ rhi::handles::INVALID_RESOURCE };
+        rhi::ResourceHandle dispatch_args_buffer{ rhi::handles::INVALID_RESOURCE };
+        rhi::ResourceHandle queues_buffer{ rhi::handles::INVALID_RESOURCE };
+        rhi::DescriptorSetHandle traversal_set{ rhi::handles::INVALID_DESCRIPTOR_SET };
+        rhi::DescriptorSetHandle prepare_set{ rhi::handles::INVALID_DESCRIPTOR_SET };
+        rhi::DescriptorSetHandle traversal_set_pass2{ rhi::handles::INVALID_DESCRIPTOR_SET };
+        rhi::DescriptorSetHandle prepare_set_pass2{ rhi::handles::INVALID_DESCRIPTOR_SET };
+        std::array<rhi::ResourceHandle, 3> bound_geometry{}; // {instances, dag_data, meshlets}
+        std::array<rhi::ResourceHandle, 3> bound_geometry_pass2{};
+        rhi::ResourceHandle bound_hzb{ rhi::handles::INVALID_RESOURCE };
+        rhi::ResourceHandle bound_hzb_pass2{ rhi::handles::INVALID_RESOURCE };
+    };
+    std::array<DagFrameResources, 3> dag_frames_;
+    u32 dag_max_nodes_queue_{ 0 };
+    u32 dag_max_leaf_batches_{ 0 };
+
+    struct alignas(16) DagTraversalUniforms {
+        math::m4x4 view_matrix;
+        math::m4x4 projection_matrix;
+        math::m4x4 view_projection_matrix;
+        math::v4   camera_position;
+        f32        near_plane;
+        f32        far_plane;
+        f32        error_threshold;
+        f32        view_forward_sign;
+        u32        instance_count;
+        u32        max_clusters;
+        u32        max_nodes_queue;
+        u32        max_leaf_batches;
+        u32        frame_index;
+        u32        force_pass_all;
+        u32        total_meshlet_count;
+        u32        pass_index;
+        u32        nodes_word_offset;
+        u32        groups_word_offset;
+        u32        clusters_word_offset;
+        u32        queue_b_word_offset;
+        u32        leaf_queue_word_offset;
+        u32        enable_frustum_cull;
+        u32        enable_backface_cull;
+        f32        ortho_world_units_per_texel; // >0: ortho ComputeOrthoProjectedError; 0: perspective
+        math::m4x4 prev_view_matrix;
+        math::m4x4 prev_projection_matrix;
+    };
+    static_assert(sizeof(DagTraversalUniforms) == 416, "DagTraversalUniforms ABI drift");
+    bool has_prev_camera_{false};
+    math::m4x4 prev_view_matrix_{};
+    math::m4x4 prev_projection_matrix_{};
+    bool dag_two_pass_hzb_enabled_{true};
+    bool hzb_two_pass_pending_{false};
+    bool hzb_two_pass_ran_{false};
+    u32 last_dag_hzb_dilation_px_{1};
+    bool last_dag_hzb_active_{false};
+    rhi::ResourceHandle visible_counter_zeros_{ rhi::handles::INVALID_RESOURCE };
+
     u32 allocated_clusters_{};
     u32 allocated_instances_{};
 
@@ -412,6 +503,23 @@ private:
     };
 
     bool CreatePipelines();
+    bool CreateDagPipelines();
+    bool EnsureDagFrameResources(rhi::ResourceHandle instances, rhi::ResourceHandle dagData,
+                                 rhi::ResourceHandle meshlets);
+    void DestroyDagResources();
+    bool Stage4_DagTraversal(rhi::RHICommandBuffer* cmd_buffer,
+                             const RenderSceneSnapshot& snapshot,
+                             const math::m4x4& view_matrix,
+                             const math::m4x4& projection_matrix,
+                             const math::m4x4& view_projection,
+                             const math::v3& camera_position,
+                             rhi::ResourceHandle instances,
+                             rhi::ResourceHandle meshlets,
+                             u32 buffer_index,
+                             bool enable_hzb,
+                             u32 hzb_dilation_px,
+                             bool two_pass_record);
+
     bool CreateCullingStages(bool wide);
     void DestroyCullingStages();
     bool CreateBuffers();

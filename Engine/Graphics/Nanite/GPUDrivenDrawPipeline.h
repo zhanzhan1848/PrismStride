@@ -1,4 +1,5 @@
 #pragma once
+#include "../RHI/Core/ClusterDagTypes.h"
 
 #include "CommonHeaders.h"
 #include "../RHI/Core/RHIDevice.h"
@@ -522,6 +523,25 @@ public:
     rhi::ResourceHandle GetGBufferDepthSampleable() const { return final_depth_texture_; }
 
     // Get global meshlet buffer for backface culling
+    struct GlobalDagLayout {
+        rhi::ResourceHandle buffer{ rhi::handles::INVALID_RESOURCE };
+        u32 instance_meta_word_offset{ 0 };
+        u32 nodes_word_offset{ 0 };
+        u32 groups_word_offset{ 0 };
+        u32 clusters_word_offset{ 0 };
+        u32 instance_count{ 0 };
+        u32 node_count{ 0 };
+        u32 group_count{ 0 };
+        u32 cluster_count{ 0 };
+        u32 max_depth{ 0 };
+        u32 max_bvh_height{ 0 };
+        [[nodiscard]] bool IsValid() const noexcept {
+            return buffer != rhi::handles::INVALID_RESOURCE && node_count > 0 && group_count > 0;
+        }
+    };
+    const GlobalDagLayout& GetGlobalDagLayout() const { return global_dag_layout_; }
+    bool HasDagGeometry() const { return global_dag_layout_.IsValid(); }
+    u32 GetViewportHeight() const { return visibility_config_.height; }
     rhi::ResourceHandle GetGlobalMeshletBuffer() const { return global_meshlet_buffer_; }
 
     // Geometry buffer accessors for GlobalSDF voxelization
@@ -663,6 +683,10 @@ private:
     u32 view_mode_{ 0 };
 
     struct FrameResource {
+        rhi::ResourceHandle camera_constants_buffer_pass2{ rhi::handles::INVALID_RESOURCE };
+        rhi::DescriptorSetHandle global_draw_descriptor_set_pass2{ rhi::handles::INVALID_DESCRIPTOR_SET };
+        rhi::ResourceHandle visibility_cb_pass2{ rhi::handles::INVALID_RESOURCE };
+        rhi::DescriptorSetHandle visibility_descriptor_set_pass2{ rhi::handles::INVALID_DESCRIPTOR_SET };
         rhi::ResourceHandle camera_constants_buffer{ rhi::handles::INVALID_RESOURCE };
         rhi::DescriptorSetHandle global_draw_descriptor_set{ rhi::handles::INVALID_DESCRIPTOR_SET };
         std::optional<u64> stage3_serial;
@@ -779,6 +803,23 @@ private:
 
     // CPU-side mirror of global_meshlet_buffer_. Dawn Storage buffers are
     // GPU-only: MapBuffer returns zeroed staging, so reads must come from CPU.
+    GlobalDagLayout global_dag_layout_{};
+    struct CpuDagCache {
+        utl::vector<rhi::RHIDagInstanceMeta>  instance_meta;
+        utl::vector<rhi::RHIDagHierarchyNode> nodes;
+        utl::vector<rhi::RHIDagClusterGroup>  groups;
+        utl::vector<rhi::RHIDagClusterMeta>   cluster_meta;
+        [[nodiscard]] bool IsValid() const noexcept {
+            return !instance_meta.empty() && !nodes.empty() && !groups.empty() && !cluster_meta.empty();
+        }
+        void Clear() {
+            instance_meta.clear();
+            nodes.clear();
+            groups.clear();
+            cluster_meta.clear();
+        }
+    };
+    CpuDagCache cpu_dag_cache_;
     utl::vector<rhi::RHIMeshlet> cpu_meshlet_cache_;
     // CPU culling uses the same flattened instance-cluster to merged meshlet map as vertex pulling.
     utl::vector<u32> instance_meshlet_bases_;
@@ -814,7 +855,8 @@ private:
     rhi::PipelineHandle shaded_surface_pipeline_{rhi::handles::INVALID_PIPELINE};
     rhi::PipelineHandle opaque_pipeline_{rhi::handles::INVALID_PIPELINE};
     rhi::PipelineHandle opaque_surface_pipeline_{rhi::handles::INVALID_PIPELINE};
-    rhi::RenderPassDesc surface_base_pass_{};
+    rhi::RenderPassDesc surface_base_pass_{}, visibility_pass_desc_{}, surface_emission_pass_desc_{};
+    rhi::ResourceHandle visibility_split_depth_{rhi::handles::INVALID_RESOURCE};
     rhi::GraphicsPipelineDesc surface_base_pipeline_{};
     rhi::ResourceHandle world_surface_table_{rhi::handles::INVALID_RESOURCE}, surface_emission_{rhi::handles::INVALID_RESOURCE};
     rhi::RenderPassHandle surface_pass_{rhi::handles::INVALID_RENDER_PASS};

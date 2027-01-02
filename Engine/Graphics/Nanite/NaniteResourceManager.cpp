@@ -185,7 +185,8 @@ void NaniteResourceManager::ResolveGeometryLocked(NaniteRuntimeResource& resourc
     const auto assetOwner = content::acquire_rhi_mesh_asset(meshId);
     if (!assetOwner) return;
     const auto& asset = *assetOwner;
-    u32 count = static_cast<u32>(asset.meshlets.size());
+    u32 count = asset.cluster_dag.HasDag() ? asset.cluster_dag.LeafClusterCount()
+                                           : static_cast<u32>(asset.meshlets.size());
     if (!count) {
         if (!asset.num_indices) return;
         SynthesizedMeshlets generated;

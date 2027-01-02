@@ -2193,13 +2193,13 @@ void StandardRenderPipeline::ClearFluidVolumeGrid() {
     if (fluid_render_pass_) fluid_render_pass_->ClearVolumeGrid();
 }
 
-bool StandardRenderPipeline::BuildMainHZB(rhi::RHICommandBuffer* cmd, u32 slot) {
+bool StandardRenderPipeline::BuildMainHZB(rhi::RHICommandBuffer* cmd, u32 slot, u32 build) {
     auto& draw = nanite::GPUDrivenDrawPipeline::Get();
     math::v2 jitter{};
     std::optional<nanite::HZBSystem::OcclusionSource> source;
     if (draw.GetLastRasterJitterNDC(static_cast<u32>(frameCount_), jitter))
         source = nanite::HZBSystem::OcclusionSource{proj_matrix_ * view_matrix_, scene_snapshot_->GetDepthIdentity(), jitter};
-    const auto result = hzb_system_->BuildHZB(draw.GetGBufferDepthSampleable(), cmd, slot, source);
+    const auto result = hzb_system_->BuildHZB(draw.GetGBufferDepthSampleable(), cmd, slot, source, build);
     if (lumencompare::enabled && lumencompare::Selected("Nanite.HZB", true)) {
         // Both graph and external-command paths finish every HZB mip in SRV.
         for (u32 mip = 0; mip < result.mip_levels; ++mip)
@@ -5878,7 +5878,7 @@ bool StandardRenderPipeline::UpdatePerFrame(RenderScene& scene, RenderView& view
         // requested shadow or reflection pass to make a scene fit.
         const bool geometryBatches = culling_pipeline_->NeedsBatches(*scene_snapshot_);
         if (geometryBatches || gpuDraw.NeedsMaterialBatches() ||
-            (culling_pipeline_->PreferMixedStatic(*scene_snapshot_))) {
+            (!gpuDraw.HasDagGeometry() && culling_pipeline_->PreferMixedStatic(*scene_snapshot_))) {
             batch_main_view_ = (!geometryBatches || gpuDraw.IsBatchingEnabled()) && !editor_mode_ &&
                 settings_.quality.IsPassEnabled(RenderPassID::DeferredLighting) &&
                 (!settings_.quality.IsPassEnabled(RenderPassID::Shadow) || shadow_module_) &&
@@ -6914,11 +6914,7 @@ bool StandardRenderPipeline::BuildRenderGraph(ResourceHandle backBuffer, u32 cbI
         // Phase 5b: GBuffer Write 声明实际落地（Vulkan）——下游全部经
         // producer identity 读取，RG 插入 Write→Read 转换，SC 手工 barrier
         // 随之删除。Metal 依赖 encoder 边界语义，暂不声明（parity 矩阵另案）。
-        graph.AddPass<NanitePassData>(
-            "NaniteSceneRender",
-            RGPassType::Graphics,
-            [&](NanitePassData& data, RenderGraphBuilder& builder) {
-                builder.SideEffect();
+        const auto declareNaniteTargets = [&](RenderGraphBuilder& builder) {
                 if (gbufferDepthRG.IsValid()) builder.Write(gbufferDepthRG, ResourceState::ShaderResource);
                 // Vulkan retains COLOR_ATTACHMENT_OPTIMAL after the Nanite raster.
                 const auto colorState = device_->GetPlatform() == rhi::RHIPlatform::Vulkan
@@ -6927,6 +6923,13 @@ bool StandardRenderPipeline::BuildRenderGraph(ResourceHandle backBuffer, u32 cbI
                 if (gbufferNormalRG.IsValid()) builder.Write(gbufferNormalRG, colorState);
                 if (gbufferOrmRG.IsValid()) builder.Write(gbufferOrmRG, colorState);
                 if (surfaceEmissionRG.IsValid()) builder.Write(surfaceEmissionRG, colorState);
+        };
+        graph.AddPass<NanitePassData>(
+            "NaniteSceneRender",
+            RGPassType::Graphics,
+            [&](NanitePassData& data, RenderGraphBuilder& builder) {
+                builder.SideEffect();
+                declareNaniteTargets(builder);
                 data.culling_pipeline = culling_pipeline_;
                 data.streaming_manager = streaming_manager_;
                 data.scene_snapshot = scene_snapshot_.get();
@@ -6970,8 +6973,110 @@ bool StandardRenderPipeline::BuildRenderGraph(ResourceHandle backBuffer, u32 cbI
             }
         );
 
+        // Pass 1c: HZB build
+        // T1.2 (C3): declare the HZB write (and depth read) so the mip chain
+        // gets real barriers and downstream readers (SSGI/SSR/SPGI) order
+        // against this pass instead of racing it. hzbRG (declared at function
+        // scope) is imported HERE once and reused downstream; it stays
+        // invalid when HZB is not ready — consumers fall back then.
+        if (hzb_system_ && hzb_system_->IsReady()) {
+            hzbRG = graph.ImportResource("HZBTexture", hzb_system_->GetHZBTexture());
+            auto depthHZB = gbufferInRG ? gbufferDepthRG : graph.ImportResource("GBufferDepth_HZB", gpuDraw.GetGBufferDepthSampleable());
+            auto maxHzbRG = hzb_system_->HasMaxHZB() ?
+                graph.ImportResource("Nanite.MaxHZB", hzb_system_->GetMaxHZBTexture()) : RGResourceHandle{};
+            graph.AddPass<NanitePassData>(
+                "HZBBuild",
+                RGPassType::Compute,
+                [hzbRG, maxHzbRG, depthHZB, cbIdx](NanitePassData& data, RenderGraphBuilder& builder) {
+                    builder.Read(depthHZB, ResourceState::ShaderResource);
+                    builder.Write(hzbRG, ResourceState::UnorderedAccess);
+                    builder.SideEffect();
+                    if (maxHzbRG.IsValid()) builder.Write(maxHzbRG, ResourceState::ShaderResource);
+                    data.buffer_index = cbIdx;
+                },
+                [this, cbIdx](const NanitePassData& data, RenderGraphContext& ctx) {
+                    auto& gpuDraw = nanite::GPUDrivenDrawPipeline::Get();
+                    if (!gpuDraw.IsInitialized()) { ctx.Fail(); return; }
+                    if (!BuildMainHZB(ctx.cmdBuffer, cbIdx)) ctx.Fail();
+                }
+            );
+            if (!batch_main_view_ && gpuDraw.HasDagGeometry() && hzb_system_->HasMaxHZB()) {
+                graph.AddPass<NanitePassData>(
+                    "NaniteHzbPass2Cull",
+                    RGPassType::Compute,
+                    [&](NanitePassData& data, RenderGraphBuilder& builder) {
+                        builder.SideEffect();
+                        if (maxHzbRG.IsValid()) builder.Read(maxHzbRG, ResourceState::ShaderResource);
+                        data.culling_pipeline = culling_pipeline_;
+                        data.scene_snapshot = scene_snapshot_.get();
+                        data.view_matrix = view_matrix_;
+                        data.proj_matrix = proj_matrix_;
+                        data.buffer_index = cbIdx;
+                    },
+                    [this](const NanitePassData& data, RenderGraphContext& ctx) {
+                        if (!data.culling_pipeline || !data.scene_snapshot) return;
+                        if (!data.culling_pipeline->NeedsHzbOcclusionPass2()) return;
+                        if (!data.culling_pipeline->ExecuteHzbOcclusionPass2(
+                                ctx.cmdBuffer, *data.scene_snapshot, data.view_matrix,
+                                data.proj_matrix, data.buffer_index)) {
+                            ctx.Fail();
+                        }
+                    }
+                );
+
+                graph.AddPass<NanitePassData>(
+                    "NaniteHzbPass2Draw",
+                    RGPassType::Graphics,
+                    [&](NanitePassData& data, RenderGraphBuilder& builder) {
+                        builder.SideEffect();
+                        declareNaniteTargets(builder);
+                        if (!gbufferInRG) builder.Write(depthHZB, ResourceState::ShaderResource);
+                        data.culling_pipeline = culling_pipeline_;
+                        data.scene_snapshot = scene_snapshot_.get();
+                        data.view_matrix = view_matrix_;
+                        data.proj_matrix = proj_matrix_;
+                        data.buffer_index = cbIdx;
+                        data.frame_count = frameCount_;
+                        data.streaming_manager = streaming_manager_;
+                    },
+                    [this](const NanitePassData& data, RenderGraphContext& ctx) {
+                        if (!data.culling_pipeline || !data.culling_pipeline->HzbOcclusionPass2Ran()) return;
+                        auto& gpuDrawPass2 = nanite::GPUDrivenDrawPipeline::Get();
+                        if (!gpuDrawPass2.IsInitialized() || !data.scene_snapshot) {
+                            ctx.Fail();
+                            return;
+                        }
+                        gpuDrawPass2.SetViewMode(view_mode_);
+                        auto cullingResults = data.culling_pipeline->GetResults();
+                        if (!gpuDrawPass2.Execute(ctx.cmdBuffer, *data.scene_snapshot, data.view_matrix,
+                                                  data.proj_matrix, cullingResults,
+                                                  static_cast<u32>(data.frame_count), data.buffer_index,
+                                                  meshlet_page_draw_ ? data.streaming_manager : nullptr,
+                                                  jitter_sample_offset_, RequiresNaniteVisibility())) {
+                            ctx.Fail();
+                        }
+                    }
+                );
+
+                graph.AddPass<NanitePassData>(
+                    "HZBBuildPass2",
+                    RGPassType::Compute,
+                    [hzbRG, maxHzbRG, depthHZB, cbIdx](NanitePassData& data, RenderGraphBuilder& builder) {
+                        builder.Read(depthHZB, ResourceState::ShaderResource);
+                        builder.Write(hzbRG, ResourceState::UnorderedAccess);
+                        if (maxHzbRG.IsValid()) builder.Write(maxHzbRG, ResourceState::ShaderResource);
+                        data.buffer_index = cbIdx;
+                    },
+                    [this, cbIdx](const NanitePassData& data, RenderGraphContext& ctx) {
+                        if (!culling_pipeline_ || !culling_pipeline_->HzbOcclusionPass2Ran()) return;
+                        if (!BuildMainHZB(ctx.cmdBuffer, cbIdx, 1)) ctx.Fail();
+                    }
+                );
+            }
+        }
+
         // Attribute voxelization to its own timestamp pair, after the mesh
-        // buffers are populated and before HZB and the lighting passes.
+        // buffers and both HZB passes have completed.
         if (nanite::GlobalSDF::Get().IsInitialized()) {
             graph.AddPass<NanitePassData>(
                 "GlobalSDF_Voxelization",
@@ -7006,30 +7111,6 @@ bool StandardRenderPipeline::BuildRenderGraph(ResourceHandle backBuffer, u32 cbI
             );
         }
 
-        // Pass 1c: HZB build
-        // T1.2 (C3): declare the HZB write (and depth read) so the mip chain
-        // gets real barriers and downstream readers (SSGI/SSR/SPGI) order
-        // against this pass instead of racing it. hzbRG (declared at function
-        // scope) is imported HERE once and reused downstream; it stays
-        // invalid when HZB is not ready — consumers fall back then.
-        if (hzb_system_ && hzb_system_->IsReady()) {
-            hzbRG = graph.ImportResource("HZBTexture", hzb_system_->GetHZBTexture());
-            auto depthHZB = gbufferInRG ? gbufferDepthRG : graph.ImportResource("GBufferDepth_HZB", gpuDraw.GetGBufferDepthSampleable());
-            graph.AddPass<NanitePassData>(
-                "HZBBuild",
-                RGPassType::Compute,
-                [hzbRG, depthHZB, cbIdx](NanitePassData& data, RenderGraphBuilder& builder) {
-                    builder.Read(depthHZB, ResourceState::ShaderResource);
-                    builder.Write(hzbRG, ResourceState::UnorderedAccess);
-                    data.buffer_index = cbIdx;
-                },
-                [this, cbIdx](const NanitePassData& data, RenderGraphContext& ctx) {
-                    auto& gpuDraw = nanite::GPUDrivenDrawPipeline::Get();
-                    if (!gpuDraw.IsInitialized()) { ctx.Fail(); return; }
-                    if (!BuildMainHZB(ctx.cmdBuffer, cbIdx)) ctx.Fail();
-                }
-            );
-        }
     }
 
     // ========================================================================
@@ -10213,6 +10294,31 @@ void StandardRenderPipeline::RenderWithCommandBuffer(
             std::abort();
     }
 
+    // T4.6.5 part 35.5: Build HZB from this frame's GBuffer depth. The
+    // non-Editor path was missing this — Culling samples hzb_texture_ in
+    // Stage5 occlusion, but without BuildHZB the texture contained only
+    // the initialization-time allocation (uninitialized/stale data).
+    // Result: false-occlusion of mid-frustum geometry (pillars, cloth) that
+    // varied frame-to-frame because the stale HZB never matched the live
+    // scene. BuildHZB writes nearest-depth mip chain via MIN filter so
+    // next frame's Stage5 has correct occluder depths.
+    if (hzb_system_ && hzb_system_->IsReady() && gpuDraw.IsInitialized() && scene_snapshot_) {
+        if (!BuildMainHZB(cmd, cbIdx % 3)) {
+            RejectNaniteRecording(cbIdx);
+            return;
+        }
+        if (culling_pipeline_ && culling_pipeline_->NeedsHzbOcclusionPass2()) {
+            if (!culling_pipeline_->ExecuteHzbOcclusionPass2(cmd, *scene_snapshot_, view_matrix_, proj_matrix_, cbIdx) ||
+                !gpuDraw.Execute(cmd, *scene_snapshot_, view_matrix_, proj_matrix_, culling_pipeline_->GetResults(),
+                                 static_cast<u32>(frameCount_), cbIdx, meshlet_page_draw_ ? streaming_manager_ : nullptr,
+                                 jitter_sample_offset_, RequiresNaniteVisibility()) ||
+                !BuildMainHZB(cmd, cbIdx, 1)) {
+                RejectNaniteRecording(cbIdx);
+                return;
+            }
+        }
+    }
+
     // GlobalSDF voxelization — fill SDF cascades from Nanite mesh data so
     // DDGI can do SDF ray tracing. Must run AFTER gpuDraw.Execute (mesh
     // buffers populated) and BEFORE DDGI trace.
@@ -10234,21 +10340,6 @@ void StandardRenderPipeline::RenderWithCommandBuffer(
                     recorded_voxelization_ = true;
                 }
             }
-        }
-    }
-
-    // T4.6.5 part 35.5: Build HZB from this frame's GBuffer depth. The
-    // non-Editor path was missing this — Culling samples hzb_texture_ in
-    // Stage5 occlusion, but without BuildHZB the texture contained only
-    // the initialization-time allocation (uninitialized/stale data).
-    // Result: false-occlusion of mid-frustum geometry (pillars, cloth) that
-    // varied frame-to-frame because the stale HZB never matched the live
-    // scene. BuildHZB writes nearest-depth mip chain via MIN filter so
-    // next frame's Stage5 has correct occluder depths.
-    if (hzb_system_ && hzb_system_->IsReady() && gpuDraw.IsInitialized() && scene_snapshot_) {
-        if (!BuildMainHZB(cmd, cbIdx % 3)) {
-            RejectNaniteRecording(cbIdx);
-            return;
         }
     }
 
@@ -12322,8 +12413,8 @@ void StandardRenderPipeline::Render(RenderScene& scene, RenderView& view,
         !main.cmd && culling_pipeline_ && scene_snapshot_ &&
         culling_pipeline_->PreferMixedStatic(*scene_snapshot_);
     const bool canSplit = (!early || std::strcmp(early, "1") == 0) && !editor_mode_ && UsesWorldSurfaceMaterials() &&
-        device_->GetPlatform() == RHIPlatform::Vulkan && batch_main_view_ && !meshlet_page_draw_ &&
-        (gpuDraw.HasOpaqueWorldCoverage() || mixedPrefix);
+        device_->GetPlatform() == RHIPlatform::Vulkan && (batch_main_view_ || gpuDraw.HasDagGeometry()) && !meshlet_page_draw_ &&
+        (gpuDraw.HasOpaqueWorldCoverage() || mixedPrefix || gpuDraw.HasDagGeometry());
     const char* p0 = std::getenv("PRIMAL_NANITE_SUBMIT_P0");
     const bool reuseNanite = canSplit && (!p0 || std::strcmp(p0, "1") == 0) &&
         !main.cmd && culling_pipeline_ && nanite::GlobalSDF::Get().IsInitialized();

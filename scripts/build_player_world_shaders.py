@@ -231,6 +231,7 @@ def main():
                          (shaded, 'GPUDrivenDrawWorldShaded.frag.spv'),
                          (shaded_surface, 'GPUDrivenDrawWorldSurfaceShaded.frag.spv'),
                          (VK / 'Nanite/EditorTextureCopy.wgsl', 'EditorTextureCopy.spv'),
+                         (nanite / 'ClusterDagTraversal.wgsl', 'ClusterDagTraversal.spv'),
                          (nanite / 'HZBMaxMip.wgsl', 'HZBMaxMip.spv'),
                          (nanite / 'ShadowCulling.wgsl', 'ShadowCulling.spv'),
                          (nanite / 'ShadowDepth.wgsl', 'ShadowDepth.spv'),

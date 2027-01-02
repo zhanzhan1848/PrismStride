@@ -451,6 +451,7 @@ fi
 NANITE_SHADERS=(
     HZBCopy                      # HZB base mip copy (compute, depth-tex read)
     HZBMaxMip
+    ClusterDagTraversal
     HZBMip                       # HZB mip reduction (compute, color-tex read)
     EditorTextureCopy            # Player material atlas layer copy (vertex and fragment)
     ShadowBlit                   # D32 → R32 depth blit (compute, depth-tex read)

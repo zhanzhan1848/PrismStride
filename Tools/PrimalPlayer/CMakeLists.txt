@@ -108,6 +108,7 @@ if(ENABLE_VULKAN AND NOT CMAKE_CROSSCOMPILING)
                 "${CMAKE_SOURCE_DIR}/Engine/Graphics/Dawn/shaders/ForwardScene/DeferredMultiLight.wgsl"
                 "${CMAKE_SOURCE_DIR}/Engine/Graphics/Dawn/shaders/IBL_EquirectangularToCube.wgsl"
                 "${CMAKE_SOURCE_DIR}/Engine/Graphics/Dawn/shaders/Nanite/GPUCullingPipeline.wgsl"
+                "${CMAKE_SOURCE_DIR}/Engine/Graphics/Dawn/shaders/Nanite/ClusterDagTraversal.wgsl"
                 "${CMAKE_SOURCE_DIR}/Engine/Graphics/Dawn/shaders/Nanite/HZBMaxMip.wgsl"
                 "${CMAKE_SOURCE_DIR}/Engine/Graphics/Dawn/shaders/Nanite/GlobalSDFVoxelization.wgsl"
                 "${vk_shader_dir}/Nanite/GPUDrivenDraw.wgsl" "${vk_shader_dir}/Nanite/EditorTextureCopy.wgsl"

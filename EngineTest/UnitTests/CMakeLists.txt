@@ -5680,3 +5680,57 @@ if(ENABLE_VULKAN OR (APPLE AND NOT IOS))
             LABELS "gpu;metal;stable-compaction")
     endif()
 endif()
+
+# GPU exact-oracle regression for runtime ClusterGroup DAG + 4-way BVH traversal
+if(ENABLE_VULKAN OR (APPLE AND NOT IOS))
+    add_executable(TestClusterDagGpu RHI/Core/TestClusterDagGpu.cpp)
+    target_include_directories(TestClusterDagGpu PRIVATE
+        ${CMAKE_SOURCE_DIR} ${CMAKE_SOURCE_DIR}/Engine ${CMAKE_SOURCE_DIR}/Engine/Common
+        ${CMAKE_SOURCE_DIR}/ContentTools)
+    target_link_libraries(TestClusterDagGpu PRIVATE Engine contenttools_cluster_dag ContentTools)
+    set_target_properties(TestClusterDagGpu PROPERTIES
+        RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/Tests/UnitTests)
+
+    if(ENABLE_VULKAN)
+        set(CLUSTER_DAG_TEST_SPV
+            "${CMAKE_CURRENT_BINARY_DIR}/ClusterDagGpu/ClusterDagTraversal.spv")
+        set(CLUSTER_DAG_WGSL
+            "${CMAKE_SOURCE_DIR}/Engine/Graphics/Dawn/shaders/Nanite/ClusterDagTraversal.wgsl")
+        add_custom_command(OUTPUT "${CLUSTER_DAG_TEST_SPV}"
+            COMMAND ${CMAKE_COMMAND} -E make_directory
+                    "${CMAKE_CURRENT_BINARY_DIR}/ClusterDagGpu"
+            COMMAND "${Python3_EXECUTABLE}" "${compile_wgsl}" "${PRIMAL_NAGA}"
+                    "${CLUSTER_DAG_WGSL}" "${CLUSTER_DAG_TEST_SPV}"
+            DEPENDS "${compile_wgsl}" "${CLUSTER_DAG_WGSL}"
+            VERBATIM)
+        add_custom_target(ClusterDagTraversalShader DEPENDS "${CLUSTER_DAG_TEST_SPV}")
+        add_dependencies(TestClusterDagGpu ClusterDagTraversalShader)
+        target_compile_definitions(TestClusterDagGpu PRIVATE
+            ENABLE_VULKAN=1
+            CLUSTER_DAG_VULKAN_SPV="${CLUSTER_DAG_TEST_SPV}")
+        add_test(NAME TestClusterDagGpuVulkan COMMAND TestClusterDagGpu vulkan)
+        set_tests_properties(TestClusterDagGpuVulkan PROPERTIES
+            RUN_SERIAL TRUE
+            WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}"
+            LABELS "gpu;vulkan;cluster-dag")
+    endif()
+
+    if(APPLE AND NOT IOS)
+        # FBX SDK is linked as @executable_path/libfbxsdk.dylib by ContentTools.
+        target_link_libraries(TestClusterDagGpu PRIVATE
+            "-framework Metal" "-framework Foundation")
+        target_compile_definitions(TestClusterDagGpu PRIVATE
+            CLUSTER_DAG_METAL_SOURCE="${CMAKE_SOURCE_DIR}/EngineTest/shaders/ClusterDagTraversal.metal")
+        add_test(NAME TestClusterDagGpuMetal COMMAND TestClusterDagGpu metal)
+        set_tests_properties(TestClusterDagGpuMetal PROPERTIES
+            RUN_SERIAL TRUE
+            WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}"
+            LABELS "gpu;metal;cluster-dag")
+        set_property(TEST TestClusterDagGpuMetal PROPERTY ENVIRONMENT
+            "DYLD_LIBRARY_PATH=$<TARGET_FILE_DIR:ContentTools>:$ENV{DYLD_LIBRARY_PATH}")
+        if(ENABLE_VULKAN)
+            set_property(TEST TestClusterDagGpuVulkan PROPERTY ENVIRONMENT
+                "DYLD_LIBRARY_PATH=$<TARGET_FILE_DIR:ContentTools>:$ENV{DYLD_LIBRARY_PATH}")
+        endif()
+    endif()
+endif()

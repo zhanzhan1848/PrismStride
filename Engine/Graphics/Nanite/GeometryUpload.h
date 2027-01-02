@@ -3,6 +3,8 @@
 #include "../RHI/Core/RHITypes.h"
 #include "../../Common/Id.h"
 #include "../../Utilities/Vector.h"
+#include "../RHI/Core/ClusterDagTypes.h"
+#include <span>
 #include <cstring>
 #include <unordered_map>
 
@@ -28,11 +30,42 @@ inline bool ValidLocalTriangleIndices(const u8* triangles, u64 bytes, u32 offset
     return true;
 }
 
+inline bool WriteDagMetadata(std::span<u32> words,
+                             std::span<const rhi::RHIDagInstanceMeta> instances,
+                             std::span<const rhi::RHIDagHierarchyNode> nodes,
+                             std::span<const rhi::RHIDagClusterGroup> groups,
+                             std::span<const rhi::RHIDagClusterMeta> clusters,
+                             std::span<const u32> resident) {
+    const size_t tableWords = (instances.size_bytes() + nodes.size_bytes() +
+                               groups.size_bytes() + clusters.size_bytes()) / sizeof(u32);
+    if ((!resident.empty() && resident.size() != groups.size()) ||
+        words.size() != ((tableWords + groups.size() + 3) & ~size_t(3))) return false;
+    const auto append = [&](auto table) {
+        const size_t n = table.size_bytes() / sizeof(u32);
+        if (n) std::memcpy(words.data(), table.data(), table.size_bytes());
+        words = words.subspan(n);
+    };
+    append(instances);
+    append(nodes);
+    append(groups);
+    append(clusters);
+    if (resident.empty()) {
+        std::fill_n(words.begin(), groups.size(), 1u);
+        words = words.subspan(groups.size());
+    } else {
+        append(resident);
+    }
+    std::fill(words.begin(), words.end(), 0u);
+    return true;
+}
+
+struct MergedGeometrySpan { u32 leaf_count{}, meshlet_count{}; };
+
 // Append each geometry once, in first-use order. A range must fit its own
 // asset, even when a neighboring geometry would make the global index valid.
 // Both outputs are scratch data until the whole build succeeds.
 template<class Instances, class KeyFn, class AppendGeometry>
-bool BuildMergedInstanceMeshletBases(const Instances& instances, u32 clusterCount, KeyFn keyOf, AppendGeometry append,
+bool BuildMergedInstanceMeshletBasesWithSpans(const Instances& instances, u32 clusterCount, KeyFn keyOf, AppendGeometry append,
                                 utl::vector<u32>& bases) {
     struct Range { u32 base, count; };
     std::unordered_map<u64, Range> ranges;
@@ -49,8 +82,10 @@ bool BuildMergedInstanceMeshletBases(const Instances& instances, u32 clusterCoun
         const u64 key = keyOf(instance);
         auto [it, first] = ranges.try_emplace(key, Range{next, count});
         if (first) {
-            if (append(instance, key) != count) return false;
-            next += count;
+            const auto span = append(instance, key);
+            if (span.leaf_count != count || span.meshlet_count < count || span.meshlet_count > UINT32_MAX - next)
+                return false;
+            next += span.meshlet_count;
         } else if (it->second.count != count) {
             return false;
         }
@@ -58,6 +93,16 @@ bool BuildMergedInstanceMeshletBases(const Instances& instances, u32 clusterCoun
         covered += count;
     }
     return covered == clusterCount;
+}
+
+template<class Instances, class KeyFn, class AppendGeometry>
+bool BuildMergedInstanceMeshletBases(const Instances& instances, u32 clusterCount, KeyFn keyOf, AppendGeometry append,
+                                      utl::vector<u32>& bases) {
+    return BuildMergedInstanceMeshletBasesWithSpans(instances, clusterCount, keyOf,
+        [&](const auto& instance, u64 key) {
+            const u32 count = append(instance, key);
+            return MergedGeometrySpan{count, count};
+        }, bases);
 }
 
 template<class Instances, class AppendGeometry>

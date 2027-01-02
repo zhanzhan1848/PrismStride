@@ -46,6 +46,13 @@
 namespace prism::graphics::nanite {
 
 namespace {
+    void BeginRetestRaster(rhi::RHICommandBuffer& cmd, rhi::RenderPassDesc desc) {
+        // Reuse Pass 1 color, velocity, optional emission, and depth.
+        for (auto& attachment : desc.colorAttachments) attachment.loadOp = rhi::LoadAction::Load;
+        desc.depthAttachment.loadOp = rhi::LoadAction::Load;
+        cmd.BeginRenderPass(desc);
+    }
+
     bool LegacyNormalSignsEnabled(rhi::RHIDeviceBase* device) {
         const char* setting = std::getenv("PRIMAL_RASTER_LEGACY_NORMAL_SIGNS");
         return setting && std::strcmp(setting, "1") == 0 && device &&
@@ -294,6 +301,8 @@ u64 GPUDrivenDrawPipeline::GetSurfaceBakeMaterialDigest(u32 id) const {
 struct GPUDrivenDrawPipeline::RasterTargets {
     rhi::RenderPassDesc base;
     rhi::RenderPassHandle visibilityPass{rhi::handles::INVALID_RENDER_PASS};
+    rhi::RenderPassDesc visibilityDesc, emissionDesc;
+    rhi::ResourceHandle splitDepth{rhi::handles::INVALID_RESOURCE};
     rhi::RenderPassHandle finalPass{rhi::handles::INVALID_RENDER_PASS};
     rhi::RenderPassHandle surfacePass{rhi::handles::INVALID_RENDER_PASS};
     rhi::ResourceHandle visibility{rhi::handles::INVALID_RESOURCE};
@@ -306,6 +315,9 @@ struct GPUDrivenDrawPipeline::RasterTargets {
     rhi::ResourceHandle resolve{rhi::handles::INVALID_RESOURCE};
 
     void Swap(GPUDrivenDrawPipeline& draw) {
+        std::swap(visibilityDesc, draw.visibility_pass_desc_);
+        std::swap(emissionDesc, draw.surface_emission_pass_desc_);
+        std::swap(splitDepth, draw.visibility_split_depth_);
         std::swap(base, draw.surface_base_pass_);
         std::swap(visibilityPass, draw.visibility_render_pass_);
         std::swap(finalPass, draw.final_render_pass_);
@@ -324,7 +336,7 @@ struct GPUDrivenDrawPipeline::RasterTargets {
     void Release(rhi::RHIDeviceBase& device) const {
         for (auto pass : {visibilityPass, finalPass, surfacePass})
             if (pass != rhi::handles::INVALID_RENDER_PASS) device.DestroyRenderPass(pass);
-        for (auto texture : {visibility, depth, albedo, normal, orm, velocity, emission, resolve})
+        for (auto texture : {splitDepth, visibility, depth, albedo, normal, orm, velocity, emission, resolve})
             if (texture != rhi::handles::INVALID_RESOURCE) device.DestroyTexture(texture);
     }
 };
@@ -360,11 +372,13 @@ bool GPUDrivenDrawPipeline::Resize(u32 width, u32 height) {
 void GPUDrivenDrawPipeline::DestroyPipelineResources() {
     using namespace rhi;
     for (auto& frame : frame_resources_) {
-        for (auto set : {frame.global_draw_descriptor_set, frame.visibility_descriptor_set, frame.resolve_set})
+        for (auto set : {frame.global_draw_descriptor_set, frame.visibility_descriptor_set, frame.global_draw_descriptor_set_pass2,
+                         frame.visibility_descriptor_set_pass2, frame.resolve_set})
             if (set != handles::INVALID_DESCRIPTOR_SET) device_->DestroyDescriptorSet(set);
         for (auto* sets : {&frame.extra_visibility_sets, &frame.extra_draw_sets})
             for (auto set : *sets) device_->DestroyDescriptorSet(set);
-        for (auto buffer : {frame.camera_constants_buffer, frame.visibility_cb, frame.resolve_constants})
+        for (auto buffer : {frame.camera_constants_buffer, frame.visibility_cb, frame.camera_constants_buffer_pass2,
+                            frame.visibility_cb_pass2, frame.resolve_constants})
             if (buffer != handles::INVALID_RESOURCE) device_->DestroyBuffer(buffer);
     }
     frame_resources_.clear();
@@ -1367,6 +1381,7 @@ bool GPUDrivenDrawPipeline::CreateSurfacePass() {
     attachment.format = desc.format;
     attachment.clearValue.color = math::v4{0,0,0,0};
     pass.colorAttachments.push_back(attachment);
+    surface_emission_pass_desc_ = pass;
     surface_pass_ = device_->CreateRenderPass(pass);
     if (surface_pass_ == handles::INVALID_RENDER_PASS) {
         device_->DestroyTexture(texture);
@@ -1434,6 +1449,7 @@ bool GPUDrivenDrawPipeline::CreateRenderPasses() {
         visibilityPassDesc.scissor.extent.x = visibility_config_.width;
         visibilityPassDesc.scissor.extent.y = visibility_config_.height;
 
+        visibility_pass_desc_ = visibilityPassDesc;
         visibility_render_pass_ = device_->CreateRenderPass(visibilityPassDesc);
         if (visibility_render_pass_ == rhi::handles::INVALID_RENDER_PASS) {
             PRIMAL_LOG_STREAM(Error, "Render") << "[GPUDrivenDrawPipeline] Failed to create visibility render pass" << std::endl;
@@ -2298,6 +2314,10 @@ void GPUDrivenDrawPipeline::DestroyGlobalGeometryBuffers() {
         for (auto& binding : range.bindings) animation::release_skinning_bindings(*device_, binding);
     skinned_vertex_ranges_.clear();
     total_meshlet_vertex_count_ = total_meshlet_triangle_count_ = total_vertex_count_ = 0;
+    if (global_dag_layout_.buffer != rhi::handles::INVALID_RESOURCE)
+        device_->DestroyBuffer(global_dag_layout_.buffer);
+    global_dag_layout_ = {};
+    cpu_dag_cache_.Clear();
     cpu_meshlet_cache_.clear();
     geometry_signature_ = 0;
     instance_meshlet_bases_.clear();
@@ -2524,17 +2544,34 @@ bool GPUDrivenDrawPipeline::TryUpdateGeometryData(const RenderSceneSnapshot& sce
     utl::vector<PackedV3> mergedPositions;
     utl::vector<VertexElement> mergedElements;
 
+    struct GeometryDagInfo {
+        u32 node_base{0};
+        u32 node_count{0};
+        u32 group_base{0};
+        u32 cluster_base{0};
+        u32 cluster_count{0};
+        u32 group_count{0};
+        u32 max_depth{0};
+        bool has_dag{false};
+    };
+    std::unordered_map<id::id_type, GeometryDagInfo> geometryDagMap;
+    utl::vector<rhi::RHIDagHierarchyNode> mergedDagNodes;
+    utl::vector<rhi::RHIDagClusterGroup>  mergedDagGroups;
+    utl::vector<rhi::RHIDagClusterMeta>   mergedDagClusterMeta;
+    u32 maxDagDepth = 0;
+    u32 maxBvhHeight = 0;
+
     // Hold the immutable asset while appending its geometry.
-    auto appendGeometry = [&](const InstanceData& instance, u64 key) -> u32 {
+    auto appendGeometry = [&](const InstanceData& instance, u64 key) -> MergedGeometrySpan {
         const id::id_type geometry = instance.geometry_id;
         const auto meshOwner = content::acquire_rhi_mesh_asset(content::get_rhi_mesh_id(geometry));
-        if (!meshOwner) return 0;
+        if (!meshOwner) return {};
         const auto& meshAsset = *meshOwner;
         if (meshAsset.position_buffer.empty() || meshAsset.position_buffer.size() % sizeof(PackedV3))
-            return 0;
+            return {};
 
         const u64 positions = meshAsset.position_buffer.size() / sizeof(PackedV3);
-        if (positions > UINT32_MAX - mergedPositions.size()) return 0;
+        if (positions > UINT32_MAX - mergedPositions.size()) return {};
         const u32 posCount = static_cast<u32>(positions);
         const u32 currentPositionOffset = static_cast<u32>(mergedPositions.size());
         if (key >> 32) skinned_vertex_ranges_.push_back({instance.entity_id, currentPositionOffset,
@@ -2597,57 +2634,164 @@ bool GPUDrivenDrawPipeline::TryUpdateGeometryData(const RenderSceneSnapshot& sce
         if(LegacyNormalSignsEnabled(device_))
             RecoverLegacyRasterSigns(meshAsset,mergedElements,mergedElements.size()-elemCount);
 
-        auto appendMeshlets = [&](const auto& source) -> u32 {
+        auto verifyRadius = [&](rhi::RHIMeshlet& global) {
+            // The cooked sphere can round inward. Verify the local radius
+            // once per static meshlet, leaving HZB and shadow bounds intact.
+            // The merged header's last word is zero for deforming geometry.
+            static_assert(offsetof(rhi::RHIMeshlet, padding) == 60);
+            global.padding = 0;
+            if (batch_frustum_enabled_ && !(key >> 32)) {
+                double maxSquared = 0;
+                for (u32 i = 0; i < global.vertex_count; ++i) {
+                    const auto& p = mergedPositions[mergedVertices[global.vertex_offset + i]];
+                    const double x = double(p.x) - global.center[0];
+                    const double y = double(p.y) - global.center[1];
+                    const double z = double(p.z) - global.center[2];
+                    const double squared = x*x + y*y + z*z;
+                    // This target uses fast math. Test the exponent bits
+                    // explicitly so invalid geometry cannot enable culling.
+                    const volatile u64 bits = std::bit_cast<u64>(squared);
+                    if (((bits >> 52) & 0x7ffu) == 0x7ffu) { maxSquared = 0; break; }
+                    maxSquared = std::max(maxSquared, squared);
+                }
+                if (maxSquared > 0) {
+                    // Round a positive radius outward by one float ULP.
+                    const u32 bits = std::bit_cast<u32>(float(std::sqrt(maxSquared)));
+                    if (bits < 0x7f7fffffu) global.padding = bits + 1u;
+                }
+            }
+        };
+
+        if (!(key >> 32) && meshAsset.cluster_dag.HasDag()) {
+            rhi::RHIClusterDagData eager;
+            if (meshAsset.cluster_dag.page_source) eager = meshAsset.cluster_dag;
+            const auto& dag = eager.page_source ? eager : meshAsset.cluster_dag;
+            // The loader can run before graphics pipelines are available.
+            // Recover the original eager layout if streaming cannot be used.
+            if (eager.page_source) {
+                auto& source = *eager.page_source;
+                eager.cluster_vertices.resize(source.VertexCount());
+                eager.cluster_triangles.resize(source.TriangleBytes());
+                std::vector<u32> v;
+                std::vector<u8> t;
+                for (u32 local = 0; local < eager.groups.size(); ++local) {
+                    if (eager.groups[local].first_cluster >= eager.clusters.size() || !source.ReadGroup(local, v, t)) return {};
+                    const auto& first = eager.clusters[eager.groups[local].first_cluster];
+                    if (u64(first.vertex_offset) + v.size() > eager.cluster_vertices.size() ||
+                        u64(first.triangle_offset) + t.size() > eager.cluster_triangles.size()) return {};
+                    std::copy(v.begin(), v.end(), eager.cluster_vertices.begin() + first.vertex_offset);
+                    std::copy(t.begin(), t.end(), eager.cluster_triangles.begin() + first.triangle_offset);
+                }
+                eager.page_source.reset();
+            }
+            const auto& vertices = dag.cluster_vertices;
+            const auto& triangles = dag.cluster_triangles;
+            if (dag.clusters.size() > UINT32_MAX - mergedMeshlets.size() ||
+                vertices.size() > UINT32_MAX - mergedVertices.size() ||
+                triangles.size() > UINT32_MAX - 3u - mergedTriangles.size() ||
+                dag.nodes.size() > UINT32_MAX - mergedDagNodes.size() ||
+                dag.groups.size() > UINT32_MAX - mergedDagGroups.size()) {
+                return {};
+            }
+            const u32 clusterBase = static_cast<u32>(mergedMeshlets.size());
+            const u32 vertexBase = static_cast<u32>(mergedVertices.size());
+            const u32 triangleBase = static_cast<u32>(mergedTriangles.size());
+            const u32 nodeBase = static_cast<u32>(mergedDagNodes.size());
+            const u32 groupBase = static_cast<u32>(mergedDagGroups.size());
+            for (u32 idx : vertices) {
+                if (idx >= posCount) return {};
+                mergedVertices.push_back(idx + currentPositionOffset);
+            }
+            for (const auto& dc : dag.clusters) {
+                if (dc.vertex_count > kMeshletMaxVertices || dc.triangle_count > kMeshletMaxTriangles ||
+                    u64(dc.vertex_offset) + dc.vertex_count > vertices.size() ||
+                    u64(dc.triangle_offset) + 3u * dc.triangle_count > triangles.size() ||
+                    dc.group_id >= dag.groups.size() ||
+                    (dc.refined_group_id != rhi::kClusterDagInvalidRef && dc.refined_group_id >= dag.groups.size())) {
+                    return {};
+                }
+                if (!ValidLocalTriangleIndices(triangles.data(), triangles.size(), dc.triangle_offset,
+                                               dc.triangle_count, dc.vertex_count)) {
+                    return {};
+                }
+                rhi::RHIMeshlet ml{};
+                ml.vertex_offset = dc.vertex_offset + vertexBase;
+                ml.triangle_offset = dc.triangle_offset + triangleBase;
+                ml.vertex_count = dc.vertex_count;
+                ml.triangle_count = dc.triangle_count;
+                std::memcpy(ml.cone_apex, dc.cone_apex, sizeof(f32) * 3);
+                std::memcpy(ml.cone_axis, dc.cone_axis, sizeof(f32) * 3);
+                ml.cone_cutoff = dc.cone_cutoff;
+                std::memcpy(ml.center, dc.bounds_center, sizeof(f32) * 3);
+                ml.radius = dc.bounds_radius;
+                static_assert(sizeof(rhi::RHIMeshlet) == 64 && offsetof(rhi::RHIMeshlet, padding) == 60);
+                mergedDagClusterMeta.push_back(rhi::RHIDagClusterMeta{
+                    dc.group_id, dc.refined_group_id, dc.flags, dc.material_slot});
+                verifyRadius(ml);
+                mergedMeshlets.push_back(ml);
+            }
+            for (u8 idx : triangles) mergedTriangles.push_back(idx);
+            for (const auto& n : dag.nodes) mergedDagNodes.push_back(n);
+            for (const auto& g : dag.groups) mergedDagGroups.push_back(g);
+
+            const u32 leafCount = dag.LeafClusterCount();
+            const u32 dagClusters = static_cast<u32>(dag.clusters.size());
+            maxDagDepth = std::max(maxDagDepth, dag.max_depth);
+            if (!dag.nodes.empty()) {
+                utl::vector<u32> nodeDepth(dag.nodes.size(), 0u);
+                nodeDepth[0] = 1u;
+                u32 meshHeight = 1u;
+                for (u32 ni = 0; ni < dag.nodes.size(); ++ni) {
+                    const u32 d = nodeDepth[ni];
+                    if (d == 0u) continue;
+                    for (u32 k = 0; k < rhi::kClusterDagFanout; ++k) {
+                        const u32 ref = dag.nodes[ni].children[k].child_ref;
+                        if (ref == rhi::kClusterDagInvalidRef || (ref & 0x80000000u) != 0u) continue;
+                        const u32 child = ref & 0x00FFFFFFu;
+                        if (child < dag.nodes.size()) {
+                            nodeDepth[child] = d + 1u;
+                            meshHeight = std::max(meshHeight, d + 1u);
+                        }
+                    }
+                }
+                maxBvhHeight = std::max(maxBvhHeight, meshHeight);
+            }
+            geometryDagMap[geometry] = GeometryDagInfo{
+                nodeBase, static_cast<u32>(dag.nodes.size()), groupBase, clusterBase,
+                dagClusters, static_cast<u32>(dag.groups.size()), dag.max_depth, true};
+            return {leafCount, dagClusters};
+        }
+
+        auto appendMeshlets = [&](const auto& source) -> MergedGeometrySpan {
             const auto& vertices = source.meshlet_vertices;
             const auto& triangles = source.meshlet_triangles;
             if (source.meshlets.empty() || source.meshlets.size() > UINT32_MAX - mergedMeshlets.size() ||
                 vertices.size() > UINT32_MAX - mergedVertices.size() ||
-                triangles.size() > UINT32_MAX - 3u - mergedTriangles.size()) return 0;
+                triangles.size() > UINT32_MAX - 3u - mergedTriangles.size()) return {};
             const u32 vertexBase = static_cast<u32>(mergedVertices.size());
             const u32 triangleBase = static_cast<u32>(mergedTriangles.size());
             for (u32 idx : vertices) {
-                if (idx >= posCount) return 0;
+                if (idx >= posCount) return {};
                 mergedVertices.push_back(idx + currentPositionOffset);
             }
             for (const auto& m : source.meshlets) {
                 if (m.vertex_count > kMeshletMaxVertices || m.triangle_count > kMeshletMaxTriangles ||
                     u64(m.vertex_offset) + m.vertex_count > vertices.size() ||
-                    u64(m.triangle_offset) + 3u * m.triangle_count > triangles.size()) return 0;
+                    u64(m.triangle_offset) + 3u * m.triangle_count > triangles.size()) return {};
                 if (!meshAsset.meshlets.empty() &&
                     !ValidLocalTriangleIndices(triangles.data(), triangles.size(), m.triangle_offset,
-                                               m.triangle_count, m.vertex_count)) return 0;
+                                               m.triangle_count, m.vertex_count)) return {};
                 auto global = m;
                 global.vertex_offset += vertexBase;
                 global.triangle_offset += triangleBase;
-                // The cooked sphere can round inward. Verify the local radius
-                // once per static meshlet, leaving HZB and shadow bounds intact.
-                // The merged header's last word is zero for deforming geometry.
-                static_assert(offsetof(rhi::RHIMeshlet, padding) == 60);
-                global.padding = 0;
-                if (batch_frustum_enabled_ && !(key >> 32)) {
-                    double maxSquared = 0;
-                    for (u32 i = 0; i < m.vertex_count; ++i) {
-                        const auto& p = mergedPositions[mergedVertices[global.vertex_offset + i]];
-                        const double x = double(p.x) - m.center[0];
-                        const double y = double(p.y) - m.center[1];
-                        const double z = double(p.z) - m.center[2];
-                        const double squared = x*x + y*y + z*z;
-                        // This target uses fast math. Test the exponent bits
-                        // explicitly so invalid geometry cannot enable culling.
-                        const volatile u64 bits = std::bit_cast<u64>(squared);
-                        if (((bits >> 52) & 0x7ffu) == 0x7ffu) { maxSquared = 0; break; }
-                        maxSquared = std::max(maxSquared, squared);
-                    }
-                    if (maxSquared > 0) {
-                        // Round a positive radius outward by one float ULP.
-                        const u32 bits = std::bit_cast<u32>(float(std::sqrt(maxSquared)));
-                        if (bits < 0x7f7fffffu) global.padding = bits + 1u;
-                    }
-                }
+                verifyRadius(global);
+                if (key >> 32) global.cone_cutoff = 1.0f;
                 mergedMeshlets.push_back(global);
+                mergedDagClusterMeta.push_back({0u, rhi::kClusterDagInvalidRef, rhi::kDagClusterFlagLeaf, 0u});
             }
             for (u8 idx : triangles) mergedTriangles.push_back(idx);
-            return static_cast<u32>(source.meshlets.size());
+            const auto count = static_cast<u32>(source.meshlets.size());
+            return {count, count};
         };
         if (!meshAsset.meshlets.empty()) return appendMeshlets(meshAsset);
         SynthesizedMeshlets synthesized;
@@ -2655,7 +2799,7 @@ bool GPUDrivenDrawPipeline::TryUpdateGeometryData(const RenderSceneSnapshot& sce
         return appendMeshlets(synthesized);
     };
 
-    if (!BuildMergedInstanceMeshletBases(instanceData, totalClusters, MergedGeometryKey, appendGeometry,
+    if (!BuildMergedInstanceMeshletBasesWithSpans(instanceData, totalClusters, MergedGeometryKey, appendGeometry,
                                           instance_meshlet_bases_)) return failUpload();
     if (!totalClusters) return true;
     expandSkinBounds(mergedMeshlets, false);
@@ -2732,6 +2876,64 @@ bool GPUDrivenDrawPipeline::TryUpdateGeometryData(const RenderSceneSnapshot& sce
     // Unmap uploads those zeros back, clobbering the data. Cache the CPU-side
     // meshlets so ExecuteShadowCulling can do CPU frustum culling without
     // touching the GPU buffer.
+    if (!mergedDagNodes.empty() && !mergedDagGroups.empty()) {
+        utl::vector<rhi::RHIDagInstanceMeta> instDagMeta(instanceData.size());
+        for (u32 i = 0; i < instanceData.size(); ++i) {
+            const auto it = geometryDagMap.find(instanceData[i].geometry_id);
+            if (!(MergedGeometryKey(instanceData[i]) >> 32) && it != geometryDagMap.end() && it->second.has_dag) {
+                const auto& d = it->second;
+                instDagMeta[i] = rhi::RHIDagInstanceMeta{
+                    d.node_base, d.node_base, d.group_base,
+                    instance_meshlet_bases_[i], d.cluster_count,
+                    d.node_count, d.max_depth, 1u};
+            } else {
+                instDagMeta[i] = rhi::RHIDagInstanceMeta{
+                    rhi::kClusterDagInvalidRef, 0u, 0u,
+                    instance_meshlet_bases_[i], instanceData[i].cluster_count,
+                    0u, 0u, 0u};
+            }
+        }
+        if (u64(instDagMeta.size()) * 8 + u64(mergedDagNodes.size()) * 48 +
+            u64(mergedDagGroups.size()) * 9 + u64(mergedDagClusterMeta.size()) * 4 + 3 >
+            std::min<u64>(UINT32_MAX, SIZE_MAX / sizeof(u32))) return failUpload();
+        const u32 instWords    = static_cast<u32>(instDagMeta.size()) * (sizeof(rhi::RHIDagInstanceMeta) / 4u);
+        const u32 nodeWords    = static_cast<u32>(mergedDagNodes.size()) * (sizeof(rhi::RHIDagHierarchyNode) / 4u);
+        const u32 groupWords   = static_cast<u32>(mergedDagGroups.size()) * (sizeof(rhi::RHIDagClusterGroup) / 4u);
+        const u32 clusterWords = static_cast<u32>(mergedDagClusterMeta.size()) * (sizeof(rhi::RHIDagClusterMeta) / 4u);
+        const u32 nodesOff     = instWords;
+        const u32 groupsOff    = nodesOff + nodeWords;
+        const u32 clustersOff  = groupsOff + groupWords;
+        const u32 groupCount = static_cast<u32>(mergedDagGroups.size());
+        const u32 resWords = groupCount;
+        const u32 resPad = (4u - (resWords & 3u)) & 3u;
+        const u32 totalWords = clustersOff + clusterWords + resWords + resPad;
+
+        rhi::BufferDesc dagDesc{};
+        dagDesc.size = u64(totalWords) * sizeof(u32);
+        dagDesc.bindFlags = u32(rhi::BufferUsageFlags::Storage) | u32(rhi::ResourceUsage::UnorderedAccess);
+        dagDesc.usage = rhi::GPUMemoryUsage::Dynamic;
+        dagDesc.name = "GlobalClusterDagBuffer";
+        auto dagBuf = device_->CreateBuffer(dagDesc);
+        {
+            utl::vector<u32> packedDag(totalWords);
+            if (!WriteDagMetadata(packedDag, instDagMeta, mergedDagNodes, mergedDagGroups,
+                                  mergedDagClusterMeta, {}) ||
+                !UploadGeometryBuffer(*device_, dagBuf, packedDag.data(), dagDesc.size, dagDesc.size)) {
+                if (dagBuf != rhi::handles::INVALID_RESOURCE) device_->DestroyBuffer(dagBuf);
+                return failUpload();
+            }
+        }
+        global_dag_layout_ = GlobalDagLayout{
+            dagBuf, 0u, nodesOff, groupsOff, clustersOff,
+            static_cast<u32>(instanceData.size()),
+            static_cast<u32>(mergedDagNodes.size()),
+            static_cast<u32>(mergedDagGroups.size()),
+            totalMeshlets, maxDagDepth, maxBvhHeight};
+        cpu_dag_cache_.instance_meta = std::move(instDagMeta);
+        cpu_dag_cache_.nodes         = std::move(mergedDagNodes);
+        cpu_dag_cache_.groups        = std::move(mergedDagGroups);
+        cpu_dag_cache_.cluster_meta  = std::move(mergedDagClusterMeta);
+    }
     cpu_meshlet_cache_ = std::move(mergedMeshlets);
 
     if (!ReplaceMergedInstances(scene_snapshot)) return failUpload();
@@ -3030,7 +3232,10 @@ bool GPUDrivenDrawPipeline::Execute(rhi::RHICommandBuffer* cmd_buffer,
     if (!cmd_buffer || buffer_index >= frame_resources_.size()) return false;
     // Dynamic and legacy camera constants share the same draw descriptor.
     // A busy slot cannot be overwritten by falling back to the legacy path.
-    if (frame_resources_[buffer_index].stage3_serial) {
+    const bool pass2Draw = culling_pipeline_ && culling_pipeline_->HzbOcclusionPass2Ran();
+    if (pass2Draw && frame_resources_[buffer_index].stage3_serial &&
+        frame_resources_[buffer_index].stage3_command != cmd_buffer) return false;
+    if (!pass2Draw && frame_resources_[buffer_index].stage3_serial) {
         if (!CanRecordSlot(buffer_index)) {
             PRIMAL_LOG_STREAM(Error, "Render") << "[GPUDraw] Stage 3 slot still in use: " << buffer_index;
             return false;
@@ -3280,9 +3485,11 @@ bool GPUDrivenDrawPipeline::Execute(rhi::RHICommandBuffer* cmd_buffer,
     }
 
     // Store current frame matrices for next frame's velocity computation
-    prev_view_matrix_ = cached_view_matrix_;
-    prev_proj_matrix_ = cached_proj_matrix_;
-    has_prev_frame_ = true;
+    if (!culling_pipeline_ || !culling_pipeline_->NeedsHzbOcclusionPass2()) {
+        prev_view_matrix_ = cached_view_matrix_;
+        prev_proj_matrix_ = cached_proj_matrix_;
+        has_prev_frame_ = true;
+    }
 
     return true;
 }
@@ -3402,8 +3609,26 @@ bool GPUDrivenDrawPipeline::Stage2_VisibilityBuffer(rhi::RHICommandBuffer* cmd_b
     u32 visResourceIndex = buffer_index;
     if (visResourceIndex >= frame_resources_.size()) visResourceIndex = 0;
     FrameResource& visFrame = frame_resources_[visResourceIndex];
-    if (visFrame.visibility_cb == rhi::handles::INVALID_RESOURCE) return true;
-    if (visFrame.visibility_descriptor_set == rhi::handles::INVALID_DESCRIPTOR_SET) return true;
+    const bool pass2Draw = culling_pipeline_ && culling_pipeline_->HzbOcclusionPass2Ran();
+    if (pass2Draw) {
+        if (visFrame.visibility_cb_pass2 == rhi::handles::INVALID_RESOURCE) {
+            rhi::BufferDesc visCbDesc{};
+            visCbDesc.size = 256;
+            visCbDesc.bindFlags = (u32)(rhi::BufferUsageFlags::Uniform | rhi::BufferUsageFlags::TransferDst);
+            visCbDesc.memoryUsage = rhi::GPUMemoryUsage::Dynamic;
+            visFrame.visibility_cb_pass2 = device_->CreateBuffer(visCbDesc);
+        }
+        if (visFrame.visibility_descriptor_set_pass2 == rhi::handles::INVALID_DESCRIPTOR_SET &&
+            visibility_descriptor_set_layout_ != rhi::handles::INVALID_DESCRIPTOR_SET_LAYOUT) {
+            visFrame.visibility_descriptor_set_pass2 =
+                device_->CreateDescriptorSet({ visibility_descriptor_set_layout_ });
+        }
+    }
+    rhi::ResourceHandle visCb = pass2Draw ? visFrame.visibility_cb_pass2 : visFrame.visibility_cb;
+    rhi::DescriptorSetHandle visSet = pass2Draw ? visFrame.visibility_descriptor_set_pass2
+                                                : visFrame.visibility_descriptor_set;
+    if (visCb == rhi::handles::INVALID_RESOURCE || visSet == rhi::handles::INVALID_DESCRIPTOR_SET)
+        return false;
 
     // Do not bind a partial Vulkan descriptor set before geometry is ready.
     if (global_meshlet_buffer_           == rhi::handles::INVALID_RESOURCE ||
@@ -3447,13 +3672,13 @@ bool GPUDrivenDrawPipeline::Stage2_VisibilityBuffer(rhi::RHICommandBuffer* cmd_b
     dc.meshlet_count = total_meshlet_count_;
     dc.surface_word_count = masked ? static_cast<u32>(world_surface_bytes_ / sizeof(u32)) : 0u;
 
-    void* mapped = device_->MapBuffer(visFrame.visibility_cb);
+    void* mapped = device_->MapBuffer(visCb);
     if (!mapped) {
         PRIMAL_LOG_STREAM(Error, "Render") << "[GPUDraw] Failed to map Stage 2 camera constants for frame " << frame_index;
         return false;
     }
     memcpy(mapped, &dc, sizeof(dc));
-    device_->UnmapBuffer(visFrame.visibility_cb);
+    device_->UnmapBuffer(visCb);
 
     const auto indirectBuffer = culling_results.indirect_args_buffer;
     const auto correctVisibleClusterBuffer = culling_results.visible_cluster_list_buffer;
@@ -3462,7 +3687,7 @@ bool GPUDrivenDrawPipeline::Stage2_VisibilityBuffer(rhi::RHICommandBuffer* cmd_b
     // of the albedo/normal/ORM pages selected by each Stage 3 draw.
     const u32 bindingCount = masked ? 10u : 8u;
     rhi::DescriptorBufferInfo buffers[10]{
-        {visFrame.visibility_cb, 0, ~0ULL},
+        {visCb, 0, ~0ULL},
         meshletInfo,
         {global_meshlet_vertices_buffer_, 0, ~0ULL},
         {global_meshlet_triangles_buffer_, 0, ~0ULL},
@@ -3475,7 +3700,7 @@ bool GPUDrivenDrawPipeline::Stage2_VisibilityBuffer(rhi::RHICommandBuffer* cmd_b
     };
     rhi::WriteDescriptorSet writes[10]{};
     for (u32 i = 0; i < bindingCount; ++i) {
-        writes[i].dstSet = visFrame.visibility_descriptor_set;
+        writes[i].dstSet = visSet;
         writes[i].dstBinding = i;
         writes[i].descriptorCount = 1;
         writes[i].descriptorType = i ? rhi::DescriptorType::StorageBuffer : rhi::DescriptorType::UniformBuffer;
@@ -3485,7 +3710,27 @@ bool GPUDrivenDrawPipeline::Stage2_VisibilityBuffer(rhi::RHICommandBuffer* cmd_b
     device_->UpdateDescriptorSets(bindingCount - 1, writes);
 
     // 4. BeginRenderPass + viewport + bind + draw.
-    cmd_buffer->BeginRenderPass(visibility_render_pass_);
+    const bool splitDepth = render_mode_ != GPURenderMode::VisibilityBufferOnly &&
+        (pass2Draw || (culling_pipeline_ && culling_pipeline_->NeedsHzbOcclusionPass2()));
+    if (splitDepth) {
+        if (visibility_split_depth_ == rhi::handles::INVALID_RESOURCE) {
+            rhi::TextureDesc desc{};
+            desc.name = "NaniteVisibilityDepth";
+            desc.size = {visibility_config_.width, visibility_config_.height, 1};
+            desc.format = rhi::DataFormat::D32_Float;
+            desc.usage = rhi::TextureUsage::DepthStencil;
+            visibility_split_depth_ = device_->CreateTexture(desc);
+            if (visibility_split_depth_ == rhi::handles::INVALID_RESOURCE) return false;
+        }
+        auto pass = visibility_pass_desc_;
+        pass.depthAttachment.texture = visibility_split_depth_;
+        if (pass2Draw) BeginRetestRaster(*cmd_buffer, std::move(pass));
+        else cmd_buffer->BeginRenderPass(pass);
+    } else if (pass2Draw) {
+        BeginRetestRaster(*cmd_buffer, visibility_pass_desc_);
+    } else {
+        cmd_buffer->BeginRenderPass(visibility_render_pass_);
+    }
     cmd_buffer->SetViewport({
         {0, 0},
         {static_cast<float>(visibility_config_.width), static_cast<float>(visibility_config_.height)},
@@ -3497,7 +3742,7 @@ bool GPUDrivenDrawPipeline::Stage2_VisibilityBuffer(rhi::RHICommandBuffer* cmd_b
     });
     cmd_buffer->BindGraphicsPipeline(masked ? visibility_mask_pipeline_ : visibility_pipeline_);
 
-    const rhi::DescriptorSetHandle dsHandles[] = { visFrame.visibility_descriptor_set };
+    const rhi::DescriptorSetHandle dsHandles[] = { visSet };
     cmd_buffer->BindDescriptorSets(rhi::PipelineBindPoint::Graphics,
                                     visibility_pipeline_layout_,
                                     0, 1, dsHandles, 0, nullptr);
@@ -3687,7 +3932,9 @@ bool GPUDrivenDrawPipeline::Stage3_GPUDrawCalls(rhi::RHICommandBuffer* cmd_buffe
         PRIMAL_LOG_STREAM(Error,"Render")<<"Could not initialize world surface material raster";
         return false;
     }
-    cmd_buffer->BeginRenderPass(materialSurface ? surface_pass_ : final_render_pass_);
+    const bool pass2Draw = culling_pipeline_ && culling_pipeline_->HzbOcclusionPass2Ran();
+    if (pass2Draw) BeginRetestRaster(*cmd_buffer, materialSurface ? surface_emission_pass_desc_ : surface_base_pass_);
+    else cmd_buffer->BeginRenderPass(materialSurface ? surface_pass_ : final_render_pass_);
 
     // Set viewport and scissor for final output
     cmd_buffer->SetViewport({
@@ -3726,8 +3973,24 @@ bool GPUDrivenDrawPipeline::Stage3_GPUDrawCalls(rhi::RHICommandBuffer* cmd_buffe
     if (resourceIndex >= frame_resources_.size()) resourceIndex = 0;
     FrameResource& currentFrame = frame_resources_[resourceIndex];
 
-    rhi::DescriptorSetHandle globalDrawDS = currentFrame.global_draw_descriptor_set;
-    rhi::ResourceHandle cameraConstBuffer = currentFrame.camera_constants_buffer;
+    if (pass2Draw) {
+        if (currentFrame.camera_constants_buffer_pass2 == rhi::handles::INVALID_RESOURCE) {
+            rhi::BufferDesc constantsDesc{};
+            constantsDesc.size = 368;
+            constantsDesc.bindFlags = (u32)(rhi::BufferUsageFlags::Uniform | rhi::BufferUsageFlags::TransferDst);
+            constantsDesc.memoryUsage = rhi::GPUMemoryUsage::Dynamic;
+            currentFrame.camera_constants_buffer_pass2 = device_->CreateBuffer(constantsDesc);
+        }
+        if (currentFrame.global_draw_descriptor_set_pass2 == rhi::handles::INVALID_DESCRIPTOR_SET &&
+            draw_descriptor_layout_ != rhi::handles::INVALID_DESCRIPTOR_SET_LAYOUT) {
+            currentFrame.global_draw_descriptor_set_pass2 =
+                device_->CreateDescriptorSet({ draw_descriptor_layout_ });
+        }
+    }
+    rhi::DescriptorSetHandle globalDrawDS = pass2Draw ? currentFrame.global_draw_descriptor_set_pass2
+                                                      : currentFrame.global_draw_descriptor_set;
+    rhi::ResourceHandle cameraConstBuffer = pass2Draw ? currentFrame.camera_constants_buffer_pass2
+                                                      : currentFrame.camera_constants_buffer;
 
     if (globalDrawDS == rhi::handles::INVALID_DESCRIPTOR_SET || cameraConstBuffer == rhi::handles::INVALID_RESOURCE) {
         PRIMAL_LOG_STREAM(Error, "Render") << "[GPUDraw] Frame " << frame_index << " ERROR: Invalid frame resources:" << std::endl;
@@ -3812,7 +4075,7 @@ bool GPUDrivenDrawPipeline::Stage3_GPUDrawCalls(rhi::RHICommandBuffer* cmd_buffe
     rhi::ResourceHandle constBuffer = cameraConstBuffer;
     rhi::p2_ubo::Slice slice{};
     // Switch default off. D3D12 and a failed adopt stay on the 3-slot buffer with offset 0.
-    const bool usedDynamic = TryStage3DynamicUbo(
+    const bool usedDynamic = !pass2Draw && TryStage3DynamicUbo(
         &drawConsts, static_cast<u32>(sizeof(DrawConstants)), bindingHash, resourceIndex,
         constBuffer, slice);
     bool writeOk = usedDynamic;
@@ -4007,7 +4270,8 @@ bool GPUDrivenDrawPipeline::Stage3_GPUDrawCalls(rhi::RHICommandBuffer* cmd_buffe
     jitterState.lastFrame = last_raster_jitter_frame_;
     if (rhi::p2_ubo::CommitRasterJitter(jitterState, drawConsts.jitter.x, drawConsts.jitter.y,
                                         frame_index, writeOk, bindOk)) {
-        prev_jitter_ = {jitterState.prevX, jitterState.prevY};
+        if (!culling_pipeline_ || !culling_pipeline_->NeedsHzbOcclusionPass2())
+            prev_jitter_ = {jitterState.prevX, jitterState.prevY};
         last_raster_jitter_ndc_ = {jitterState.lastX, jitterState.lastY};
         last_raster_jitter_frame_ = jitterState.lastFrame;
     }
@@ -4016,7 +4280,7 @@ bool GPUDrivenDrawPipeline::Stage3_GPUDrawCalls(rhi::RHICommandBuffer* cmd_buffe
     // Nanite cluster draw. Uses the same render pass and currently-bound pipeline
     // (v1 limitation — Task 12 will validate visually and wire a proper default
     // material pipeline if needed).
-    DrawStreamingMeshes(cmd_buffer);
+    if (!pass2Draw) DrawStreamingMeshes(cmd_buffer);
 
     bool boundOpaque = useOpaque;
     u32 specializedDraws = 0;

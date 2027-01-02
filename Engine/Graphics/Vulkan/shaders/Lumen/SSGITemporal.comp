@@ -37,6 +37,43 @@ layout(set = 0, binding = 5, std140) uniform TemporalParams {
     uint  _pad0;
 } params;
 
+#ifdef PRIMAL_SSGI_HISTORY
+layout(set = 0, binding = 6) uniform texture2D previous_depth;
+layout(set = 0, binding = 7, std140) uniform RasterTransforms {
+    // Same first six matrices as the trace dispatch's GlobalShaderData.
+    mat4 view;
+    mat4 projection;
+    mat4 inverseProjection;
+    mat4 viewProjection;
+    mat4 previousViewProjection;
+    mat4 inverseViewProjection;
+} raster;
+
+// Depth must qualify each bilinear tap before mixing. A foreground tap can
+// otherwise contaminate the history of a newly uncovered background receiver.
+vec4 historyOnSurface(vec2 uv, float expected, out float support) {
+    ivec2 dims = textureSize(previous_depth, 0);
+    vec2 coord = uv * vec2(dims) - 0.5;
+    ivec2 base = ivec2(floor(coord));
+    vec2 f = fract(coord);
+    vec4 value = vec4(0.0);
+    support = 0.0;
+    for (int y = 0; y <= 1; ++y) {
+        for (int x = 0; x <= 1; ++x) {
+            ivec2 pos = clamp(base + ivec2(x, y), ivec2(0), dims - 1);
+            float d = texelFetch(previous_depth, pos, 0).r;
+            if (!(d >= 0.0 && d < 1.0)) continue;
+            float error = abs(expected - d) / max(1.0 - min(expected, d), 1e-6);
+            vec2 weight = mix(1.0 - f, f, vec2(x,y));
+            float w = weight.x * weight.y * (1.0 - smoothstep(0.015, 0.04, error));
+            value += w * texelFetch(ssgi_history, pos, 0);
+            support += w;
+        }
+    }
+    return value / max(support, 1e-6);
+}
+#endif
+
 vec4 sampleBilinear(texture2D tex, vec2 uv, ivec2 dims) {
     vec2 coord = uv * vec2(dims) - 0.5;
     ivec2 base = ivec2(int(floor(coord.x)), int(floor(coord.y)));
@@ -99,6 +136,24 @@ void main() {
     prev_uv.y = pixel_uv.y + velocity.y;
 #endif
 
+#ifdef PRIMAL_SSGI_HISTORY
+    // Use the actual jittered matrices that produced the two depth buffers.
+    // The static reprojection also gives the expected depth after camera motion.
+    vec4 world = raster.inverseViewProjection *
+        vec4(pixel_uv.x * 2.0 - 1.0, 1.0 - pixel_uv.y * 2.0, depth_ndc, 1.0);
+    vec4 clip = raster.previousViewProjection * world;
+    if (!(depth_ndc >= 0.0 && depth_ndc < 1.0 && clip.w > 0.0 &&
+          clip.z >= 0.0 && clip.z < clip.w)) {
+        imageStore(ssgi_output, pixel_pos, current_ssgi_4);
+        return;
+    }
+    vec3 predicted = clip.xyz / clip.w;
+    vec2 projected = predicted.xy * vec2(0.5, -0.5) + 0.5;
+    // Preserve independently moving geometry's velocity. Zero vectors are
+    // also emitted by static geometry without per-object velocity.
+    if (all(equal(velocity, vec2(0.0)))) prev_uv = projected;
+    float support = 0.0;
+#endif
     // --- Step 3: Sample history at reprojected UV ---
     vec2 edge_dist = min(prev_uv, 1.0 - prev_uv);
     bool in_bounds = (prev_uv.x >= 0.0 && prev_uv.x <= 1.0 &&
@@ -109,11 +164,16 @@ void main() {
     bool valid_history = false;
 
     if (in_bounds) {
+#ifdef PRIMAL_SSGI_HISTORY
+        vec4 hist_bilinear = historyOnSurface(prev_uv, predicted.z, support);
+        valid_history = support > 0.05;
+#else
         ivec2 histDims = textureSize(ssgi_history, 0);
         vec4 hist_bilinear = sampleBilinear(ssgi_history, prev_uv, histDims);
+        valid_history = true;
+#endif
         history_ssgi = hist_bilinear.rgb;
         history_hit_dist = hist_bilinear.a;
-        valid_history = true;
     }
 
     if (!valid_history) {
@@ -153,6 +213,9 @@ void main() {
     vec3 clamped_history = clamp(history_ssgi, aabb_min, aabb_max);
 
     // --- Step 5: Disocclusion detection (depth-only) + screen-edge fade ---
+#ifdef PRIMAL_SSGI_HISTORY
+    float disocclusion_fade = smoothstep(0.05, 0.5, support);
+#else
     float disocclusion_fade = 1.0;
     if (in_bounds) {
         ivec2 hist_pixel = clamp(ivec2(prev_uv * vec2(params.full_width, params.full_height)),
@@ -162,6 +225,7 @@ void main() {
         disocclusion_fade = clamp((0.02 - depth_diff) / 0.015, 0.0, 1.0);
     }
 
+#endif
     float edge_fade = smoothstep(0.0, 0.05, min(edge_dist.x, edge_dist.y));
 
     // --- Step 6: Confidence-modulated exponential blend ---

@@ -4,6 +4,7 @@
 #include "Graphics/RHI/Core/RHITypes.h"
 #include "Graphics/RenderGraph/RenderGraphDefinitions.h"
 #include <optional>
+#include <functional>
 
 namespace prism::graphics::rhi {
     class RHIDeviceBase;
@@ -38,6 +39,10 @@ struct SSGICameraData {
     u32        frame_index;
     float      delta_time;
     bool       camera_cut{};
+    // Resolved during execution after the G-buffer raster transform is known.
+    std::function<bool(u32, math::v2&)> raster_jitter;
+    rhi::ResourceHandle previous_depth{rhi::handles::INVALID_RESOURCE};
+    u32 previous_depth_frame{~0u};
 };
 
 /// Opaque result returned from AddPass — callers hand this to downstream passes.
@@ -87,6 +92,8 @@ public:
         u32 current_frame_index,
         u32 hzb_mip_levels);
 
+    bool UsesRasterProjection() const { return history_depth_ || edge_trace_; }
+    bool UsesHistoryDepth() const { return history_depth_; }
     bool IsInitialized() const { return initialized_; }
 
     /// Debug/testing: final SSGI output texture (temporally accumulated).
@@ -109,7 +116,10 @@ private:
     u32               render_width_{ 0 };
     u32               render_height_{ 0 };
     SSGIParams        params_{};
-    struct History { u32 frame, slot; };
+    struct History {
+        u32 frame, slot;
+        math::m4x4 raster_vp{};
+    };
     std::optional<History> recorded_, submitted_;
 
     // Pipelines
@@ -118,6 +128,8 @@ private:
     rhi::PipelineHandle    filter_pipeline_{ rhi::handles::INVALID_PIPELINE };
     rhi::PipelineHandle    halfres_denoise_pipeline_{ rhi::handles::INVALID_PIPELINE };
     bool surface_transport_{};
+    bool history_depth_{};
+    bool edge_trace_{};
 
     // Pipeline layouts
     rhi::PipelineLayoutHandle trace_layout_{ rhi::handles::INVALID_PIPELINE_LAYOUT };

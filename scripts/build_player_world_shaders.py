@@ -103,6 +103,29 @@ fn raster_projection(matrix: mat4x4<f32>, jitter: vec2<f32>) -> mat4x4<f32> {
     return source.replace(old, '    } else if (mat.albedo_texture_idx != 0xFFFFFFFFu) {\n        // Bad idx → RED')
 
 
+def world_albedo_mips(source, surface):
+    """Only opaque base colour may use minified data. Coverage and emission stay at mip zero."""
+    entry = "fn gpu_driven_fragment_shader(in: VSOutput, @builtin(front_facing) is_front: bool) -> FSOutput {"
+    source = replace_once(source, entry, entry + """
+    // Differentiate continuous coordinates before fract, discard and divergent material branches.
+    let albedo_dx = dpdx(in.uv);
+    let albedo_dy = dpdy(in.uv);""")
+    original = """        albedo_sample = textureSampleLevel(albedo_textures, texture_sampler,
+                                           scaled_uv, mat.albedo_texture_idx, 0.0);"""
+    # Flag 4 clips coverage and flag 2 stores an inverse emission mask in alpha.
+    protected = "(mat.flags & 6u) != 0u"
+    if surface:
+        protected += " || (record != 0u && (material_data[record] & 2u) != 0u)"
+    return replace_once(source, original, """        if (""" + protected + """) {
+            albedo_sample = textureSampleLevel(albedo_textures, texture_sampler,
+                                               scaled_uv, mat.albedo_texture_idx, 0.0);
+        } else {
+            albedo_sample = textureSampleGrad(albedo_textures, texture_sampler,
+                                              scaled_uv, mat.albedo_texture_idx,
+                                              albedo_dx * mat.uv_scale, albedo_dy * mat.uv_scale);
+        }""")
+
+
 def shaded_fragment(source):
     """Keep the shaded VS/FS pair free of meshlet debug interpolants."""
     start = source.index('    // === Debug visualization override ===')
@@ -248,6 +271,14 @@ def main():
     shaded.write_text(normal_view, encoding='utf-8')
     surface_view = surface_fragment(normal_view)
     shaded_surface.write_text(surface_view, encoding='utf-8')
+    # Emit separate modules so the normal Player bundle remains byte-identical.
+    for is_surface, label, full, shaded_src in (
+            (False, 'World', base, normal_view),
+            (True, 'WorldSurface', surface.read_text(encoding='utf-8'), surface_view)):
+        for suffix, src in (('', full), ('Shaded', shaded_src), ('Opaque', opaque_fragment(shaded_src, is_surface))):
+            variant = out / 'Nanite' / f'GPUDrivenDraw{label}{suffix}Mips.frag.wgsl'
+            variant.write_text(world_albedo_mips(src, is_surface), encoding='utf-8')
+            subprocess.run([args.naga, variant, variant.with_suffix('.spv')], check=True)
     nanite = ROOT / 'Engine/Graphics/Dawn/shaders/Nanite'
     culling = (nanite / 'GPUCullingPipeline.wgsl').read_text(encoding='utf-8')
     cull64 = player_culling(culling, 64)

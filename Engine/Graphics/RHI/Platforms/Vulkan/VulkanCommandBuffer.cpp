@@ -730,6 +730,65 @@ bool CopyAlbedoMip0Layer(VulkanDevice& device,VulkanCommandBuffer& cmd,ResourceH
     return true;
 }
 
+static void BlitAlbedoMip(VulkanCommandBuffer& cmd, VulkanTexture& texture, u32 mip,
+                          u32 firstLayer, u32 layerCount) {
+    const auto& size = texture.GetTextureDesc().size;
+    const auto extent = [&](u32 level) {
+        return VkOffset3D{s32(std::max(1u, size.x >> level)), s32(std::max(1u, size.y >> level)), 1};
+    };
+    VkImageBlit blit{};
+    blit.srcSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, mip - 1, firstLayer, layerCount};
+    blit.dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, mip, firstLayer, layerCount};
+    blit.srcOffsets[1] = extent(mip - 1);
+    blit.dstOffsets[1] = extent(mip);
+    // sRGB blits decode before linear filtering. The Player's UNORM canvas
+    // already holds linear values from the material copy pass.
+    vkCmdBlitImage(cmd.GetNativeCmdBuffer(), texture.GetNativeImage(), VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                   texture.GetNativeImage(), VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &blit, VK_FILTER_LINEAR);
+}
+
+bool GenerateAlbedoMipLayer(VulkanDevice& device, VulkanCommandBuffer& cmd, ResourceHandle texture, u32 layer) {
+    auto* tex = device.GetTexture(texture);
+    if (!tex || !tex->OwnsImage() || !tex->GetNativeImage()) return false;
+    const auto& desc = tex->GetTextureDesc();
+    if (desc.type != TextureType::Texture2DArray || layer >= desc.arraySize ||
+        !CanGenerateAlbedoMipChain(device, cmd, desc)) return false;
+    constexpr auto read = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+    constexpr auto src = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
+    constexpr auto dst = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+    for (u32 mip = 0; mip < desc.mipLevels; ++mip)
+        if (tex->GetMipLayout(mip) != read) return false;
+    if (desc.mipLevels == 1) return true;
+
+    // Per-mip tracking is shared across the whole array. Restrict all
+    // transient changes to this layer and restore it before returning.
+    auto transition = [&](u32 mip, VkImageLayout from, VkImageLayout to) {
+        VkImageMemoryBarrier b{};
+        b.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
+        b.srcQueueFamilyIndex = b.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+        b.image = tex->GetNativeImage();
+        b.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, mip, 1, layer, 1};
+        b.oldLayout = from;
+        b.newLayout = to;
+        b.srcAccessMask = from == read ? VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT
+                                      : from == src ? VK_ACCESS_TRANSFER_READ_BIT : VK_ACCESS_TRANSFER_WRITE_BIT;
+        b.dstAccessMask = to == read ? VK_ACCESS_SHADER_READ_BIT
+                                    : to == src ? VK_ACCESS_TRANSFER_READ_BIT : VK_ACCESS_TRANSFER_WRITE_BIT;
+        vkCmdPipelineBarrier(cmd.GetNativeCmdBuffer(),
+            from == read ? VK_PIPELINE_STAGE_ALL_COMMANDS_BIT : VK_PIPELINE_STAGE_TRANSFER_BIT,
+            to == read ? VK_PIPELINE_STAGE_ALL_COMMANDS_BIT : VK_PIPELINE_STAGE_TRANSFER_BIT,
+            0, 0, nullptr, 0, nullptr, 1, &b);
+    };
+    transition(0, read, src);
+    for (u32 mip = 1; mip < desc.mipLevels; ++mip) {
+        transition(mip, read, dst);
+        BlitAlbedoMip(cmd, *tex, mip, layer, 1);
+        transition(mip - 1, src, read);
+        transition(mip, dst, mip + 1 == desc.mipLevels ? read : src);
+    }
+    return true;
+}
+
 bool GenerateAlbedoMipChain(VulkanDevice& device,VulkanCommandBuffer& cmd,ResourceHandle texture) {
     auto* tex=device.GetTexture(texture);if(!tex||!tex->OwnsImage()||!tex->GetNativeImage())return false;
     const auto& d=tex->GetTextureDesc();if(!CanGenerateAlbedoMipChain(device,cmd,d)||tex->GetMipLayout(0)==VK_IMAGE_LAYOUT_UNDEFINED)return false;
@@ -739,12 +798,7 @@ bool GenerateAlbedoMipChain(VulkanDevice& device,VulkanCommandBuffer& cmd,Resour
     for(u32 mip=1;mip<d.mipLevels;++mip) {
         AlbedoMipBarrier(cmd,*tex,mip-1,VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
         AlbedoMipBarrier(cmd,*tex,mip,VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
-        VkImageBlit blit{};blit.srcSubresource={VK_IMAGE_ASPECT_COLOR_BIT,mip-1,0,d.arraySize};blit.dstSubresource={VK_IMAGE_ASPECT_COLOR_BIT,mip,0,d.arraySize};
-        blit.srcOffsets[1]={s32(std::max(1u,d.size.x>>(mip-1))),s32(std::max(1u,d.size.y>>(mip-1))),1};
-        blit.dstOffsets[1]={s32(std::max(1u,d.size.x>>mip)),s32(std::max(1u,d.size.y>>mip)),1};
-        // Vulkan performs sRGB decode before linear filtering and encode for
-        // an sRGB destination. UNORM retains its declared linear semantics.
-        vkCmdBlitImage(cmd.GetNativeCmdBuffer(),tex->GetNativeImage(),VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,tex->GetNativeImage(),VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,1,&blit,VK_FILTER_LINEAR);
+        BlitAlbedoMip(cmd, *tex, mip, 0, d.arraySize);
     }
     for(u32 mip=0;mip<d.mipLevels;++mip)AlbedoMipBarrier(cmd,*tex,mip,VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
     cmd.TrackEditorLayout(*tex);

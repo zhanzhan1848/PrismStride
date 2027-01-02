@@ -190,3 +190,34 @@ class SponzaPreset(unittest.TestCase):
                     mock.patch.object(preset.subprocess, "run") as launch:
                 preset.main()
             self.assertEqual(launch.call_args.kwargs["env"], dict(env, PRIMAL_SPONZA_SPGI="1"))
+
+            for name in ("ssgi", "ssgi-edge", "spgi-near"):
+                inherited.update(PRIMAL_VK_WORLD_ALBEDO_MIPS="1", PRIMAL_TAA_RESOLVE_JITTER="1",
+                                 PRIMAL_SSGI_HISTORY_DEPTH="1", PRIMAL_SSGI_EDGE_TRACE="1",
+                                 PRIMAL_SPGI_ZERO_HIT_GEOMETRY="2", SPONZA_FIT_SPACING="2", PRIMAL_DDGI_SYNC_DEPTH_HISTORY="1",
+                                 PRIMAL_SPONZA_DDGI_SCENE_FIT="1", PRIMAL_SPONZA_DDGI_PLACEMENT_SDF="stale")
+                with mock.patch.dict(os.environ, inherited, clear=True), \
+                        mock.patch.object(preset, "placement_field", return_value=Path("verified.cache")), \
+                        mock.patch("sys.argv", ["preset", "run", "--gi", name, str(project), "--", "play"]), \
+                        mock.patch.object(preset.subprocess, "run") as launch:
+                    preset.main()
+                actual = launch.call_args.kwargs["env"]
+                for key in ("PRIMAL_VK_WORLD_ALBEDO_MIPS", "PRIMAL_TAA_RESOLVE_JITTER", "PRIMAL_DDGI_SYNC_DEPTH_HISTORY"):
+                    self.assertEqual(actual.get(key), None if name == "ssgi" else "1")
+                for key in ("PRIMAL_SSGI_HISTORY_DEPTH", "PRIMAL_SSGI_EDGE_TRACE"):
+                    self.assertEqual(actual.get(key), "1" if name == "ssgi-edge" else None)
+                self.assertEqual(actual.get("PRIMAL_SPGI_ZERO_HIT_GEOMETRY"), "2" if name == "spgi-near" else None)
+
+                self.assertNotIn("SPONZA_FIT_SPACING", actual)
+                self.assertEqual(actual.get("PRIMAL_SPONZA_DDGI_SCENE_FIT"), None if name == "ssgi" else "1")
+                self.assertEqual(actual.get("PRIMAL_SPONZA_DDGI_PLACEMENT_SDF"),
+                                 None if name == "ssgi" else "verified.cache")
+
+    def test_mismatched_placement_cache_is_rejected(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            with self.assertRaisesRegex(ValueError, "Missing mode 7"):
+                preset.placement_field(root)
+            (root / "Sponza_global_sdf.v3.cache").write_bytes(b"stale")
+            with self.assertRaisesRegex(ValueError, "Unexpected mode 7"):
+                preset.placement_field(root)

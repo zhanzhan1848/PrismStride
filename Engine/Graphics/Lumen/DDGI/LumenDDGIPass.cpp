@@ -3500,6 +3500,16 @@ LumenDDGIOutput LumenDDGIPass::AddPass(
                     // OnLightingChanged）——窗内探针保持年轻档 α=0.35 加速
                     // 重收敛，与 env 版同一机制、由事件而非常量帧数驱动。
                     if (current_frame_index < alpha_hold_until_frame_) vd.TemporalAlpha = 0.35f;
+                    // The fitted near field remeasures every probe each frame.
+                    // With only two rays per octahedral cell, fast-changing
+                    // visibility otherwise modulates much slower radiance.
+                    // Retain the startup ramp and the lighting-change window.
+                    if (has_offline_sdf_ && params_.use_probe_origin && UsesMeasuredVisibility() &&
+                        UseSurfaceTransport(device_->GetPlatform()) && probeCountTotal == updateCount) {
+                        const char* sync = std::getenv("PRIMAL_DDGI_SYNC_DEPTH_HISTORY");
+                        if (sync && std::strcmp(sync, "1") == 0)
+                            vd.DepthBlurSigma = std::min(vd.DepthBlurSigma, vd.TemporalAlpha);
+                    }
                     vd.LightDirection = {camera_data.light_direction.x,
                                          camera_data.light_direction.y,
                                          camera_data.light_direction.z, 0.0f};

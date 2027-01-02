@@ -16,6 +16,9 @@
 //   binding 2 = StorageImage      ssgi_output   (full-res RGBA16F)
 //   binding 3 = UniformBuffer     params
 
+#ifdef PRIMAL_SSGI_EDGE
+#extension GL_GOOGLE_include_directive : require
+#endif
 #extension GL_EXT_samplerless_texture_functions : enable
 
 layout(local_size_x = 16, local_size_y = 8, local_size_z = 1) in;
@@ -31,6 +34,14 @@ layout(set = 0, binding = 3, std140) uniform FilterParams {
     float sigma_spatial;   // Gaussian spatial falloff (default 2.5)
     uint  kernel_radius;   // Filter kernel radius (default 2 = 5x5)
 } params;
+
+#ifdef PRIMAL_SSGI_EDGE
+layout(set = 0, binding = 4) uniform texture2D gbuffer_normal;
+layout(set = 0, binding = 7) uniform texture2D hzb_texture;
+layout(set = 0, binding = 8) uniform texture2D prev_frame_color;
+// Bindings 5 and 6 share the trace dispatch's raster transform and budget.
+#include "SSGITraceCommon.glsl"
+#endif
 
 // Manual bilinear fetch (samplerless texture functions have no sampler).
 vec4 sampleBilinear(texture2D tex, vec2 uv, ivec2 dims) {
@@ -120,6 +131,21 @@ void main() {
     vec2 center_grad = surface[center].xy;
     float gLenC = surface[center].z;
 
+#ifdef PRIMAL_SSGI_EDGE
+    // Only odd pixels and the last unpaired row/column lack an exact ray set.
+    // A sudden jump relative to the receiver depth means the coarse sample
+    // came from a different layer. Its hit distance must not guide this pixel.
+    ivec2 anchor = 2 * min(pixel_pos / 2, inputDims - 1);
+    bool unsampled = any(notEqual(anchor, pixel_pos));
+    float anchorDepth = texelFetch(gbuffer_depth, anchor, 0).r;
+    float relativeJump = abs(anchorDepth - center_depth) /
+                         max(1e-6, 1.0 - min(anchorDepth, center_depth));
+    bool otherLayer = relativeJump > 0.04;
+    if (!(center_depth >= 0.0 && center_depth < 1.0)) {
+        imageStore(ssgi_output, pixel_pos, vec4(0.0));
+        return;
+    }
+#endif
     vec3 center_irradiance = center_ssgi.rgb;
     float center_hit_dist  = center_ssgi.a;
 
@@ -130,6 +156,10 @@ void main() {
     float adaptive_sigma = max(params.sigma_spatial * center_hit_dist * 0.5,
                                params.sigma_spatial * 0.5);
 
+#ifdef PRIMAL_SSGI_EDGE
+    // The sampled neighbor's hit distance belongs to another layer here.
+    if (otherLayer) adaptive_sigma = params.sigma_spatial * 0.5;
+#endif
     vec3 filtered_irradiance = vec3(0.0);
     float filtered_hit_dist  = 0.0;
     float total_weight       = 0.0;
@@ -190,6 +220,9 @@ void main() {
             float spatial_dist2 = float(dx * dx + dy * dy);
             float w_spatial = exp(-spatial_dist2 / (2.0 * adaptive_sigma * adaptive_sigma));
 
+#ifdef PRIMAL_SSGI_EDGE
+            if (otherLayer) w_dist = 1.0;
+#endif
             float weight = w_depth * w_normal * w_dist * w_spatial;
 
             filtered_irradiance += sample_ssgi.rgb * weight;
@@ -198,6 +231,16 @@ void main() {
         }
     }
 
+#ifdef PRIMAL_SSGI_EDGE
+    // Sparse support is expected at a silhouette. Supplement the reconstruction
+    // at the exact full-resolution receiver without changing any existing rays.
+    if (unsampled && (total_weight < 0.05 || (otherLayer && total_weight < 1.0))) {
+        vec4 direct = traceReceiver(gid);
+        filtered_irradiance += direct.rgb;
+        filtered_hit_dist += direct.a;
+        total_weight += 1.0;
+    }
+#endif
     if (total_weight > 1e-6) {
         filtered_irradiance /= total_weight;
         filtered_hit_dist   /= total_weight;

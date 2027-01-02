@@ -214,6 +214,9 @@ bool CanGenerateAlbedoMipChain(VulkanDevice&, VulkanCommandBuffer&, const Textur
 bool CopyAlbedoMip0Layer(VulkanDevice&, VulkanCommandBuffer&, ResourceHandle src,
                         ResourceHandle dst, u32 dstLayer, bool expandSingleTexel);
 bool GenerateAlbedoMipChain(VulkanDevice&, VulkanCommandBuffer&, ResourceHandle texture);
+// Player uploads mip zero of one array slice at a time. Every mip must
+// start in shader-read layout and is returned to that layout before exit.
+bool GenerateAlbedoMipLayer(VulkanDevice&, VulkanCommandBuffer&, ResourceHandle texture, u32 layer);
 }
 
 } // namespace prism::graphics::rhi

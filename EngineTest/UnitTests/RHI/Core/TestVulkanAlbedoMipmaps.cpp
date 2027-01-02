@@ -67,6 +67,45 @@ void chainCase(u32 w,u32 h,u32 layers,DataFormat format,bool ready,bool mixed=fa
     c=g.begin(handle);require(vulkan::GenerateAlbedoMipChain(*g.vk,*c,array),"Regenerate from SRO");g.finish(handle,c);require(g.read(array)==actual,"Repeated generation and mip0 stay stable");
     std::cout<<"[ALBEDO_MIP] "<<w<<'x'<<h<<" layers="<<layers<<" levels="<<actual.size()<<" format="<<u32(format)<<" max_error="<<maxError<<'\n';
 }
+void playerLayerCase() {
+    GPU g;
+    constexpr u32 width = 8, layers = 3;
+    const auto format = DataFormat::RGBA8_UNorm;
+    auto array = g.texture(width, width, layers, mipCount(width, width), format);
+    const std::vector<u8> dark(width * width * 4, 12), light(width * width * 4, 201);
+    const auto base = g.source(width, width, format, dark, true);
+    const auto change = g.source(width, width, format, light, true);
+    CommandBufferHandle handle;
+    auto* cmd = g.begin(handle);
+    require(!vulkan::GenerateAlbedoMipLayer(*g.vk, *cmd, array, 1), "Reject uninitialized layer");
+    for (u32 i = 0; i < layers; ++i)
+        require(vulkan::CopyAlbedoMip0Layer(*g.vk, *cmd, base, array, i, false), "Initialize mip zero");
+    require(vulkan::GenerateAlbedoMipChain(*g.vk, *cmd, array), "Initialize lower mips");
+    // Two new base layers, only one request. A whole-array regeneration
+    // would overwrite the lower mips in the other changed layer.
+    for (u32 i = 1; i < layers; ++i)
+        require(vulkan::CopyAlbedoMip0Layer(*g.vk, *cmd, change, array, i, false), "Update two base layers");
+    ResourceBarrier sampled{};
+    sampled.resource = array;
+    sampled.beforeState = ResourceState::CopyDest;
+    sampled.afterState = ResourceState::ShaderResource;
+    sampled.subresource = 0;
+    sampled.queueFamily = 0xffffffffu;
+    cmd->InsertBarrier(&sampled, 1);
+    require(!vulkan::GenerateAlbedoMipLayer(*g.vk, *cmd, array, layers), "Reject invalid layer");
+    require(vulkan::GenerateAlbedoMipLayer(*g.vk, *cmd, array, 1), "Generate only the requested slice");
+    g.finish(handle, cmd);
+    const auto pixels = g.read(array);
+    for (u32 mip = 0; mip < pixels.size(); ++mip) {
+        for (u32 i = 0; i < layers; ++i) {
+            const u8 expected = (i == 1 || (i == 2 && mip == 0)) ? light[0] : dark[0];
+            const auto& data = pixels[mip][i];
+            require(std::all_of(data.begin(), data.end(), [=](u8 x) { return x == expected; }),
+                    "Mip creation changed the wrong slice or missed the requested slice");
+        }
+    }
+}
+
 void builderCase(bool enabled,bool generic=false){
     GPU g;std::vector<u8> white(4,255),real=pattern(16,16,1);auto placeholder=g.source(1,1,DataFormat::RGBA8_sRGB,white,true),source=g.source(16,16,DataFormat::RGBA8_sRGB,real,true);
     primaltest::SetEnv("PRIMAL_VK_ALBEDO_MIPS",enabled?"1":"0");ResourceHandle array=handles::INVALID_RESOURCE;
@@ -85,6 +124,7 @@ void rejectionCase(u32 which){
 }
 void registerCases(const std::shared_ptr<TestSuite>& s){
     auto add=[&](const char* name,auto test){s->AddTestCase(TestCase(name,[=]{test();return TestResult::Passed;}));};
+    add("player_regenerates_only_requested_layer", playerLayerCase);
     add("linear_4x4_two_layers_transfer_dst_sources",[]{chainCase(4,4,2,DataFormat::RGBA8_UNorm,false);});
     add("srgb_4x4_three_layers_shader_read_sources",[]{chainCase(4,4,3,DataFormat::RGBA8_sRGB,true);});
     add("linear_npot_5x3_three_layers_mixed_layouts",[]{chainCase(5,3,3,DataFormat::RGBA8_UNorm,true,true);});
@@ -98,4 +138,4 @@ void registerCases(const std::shared_ptr<TestSuite>& s){
     add("reject_real_layer_resize",[]{rejectionCase(2);});add("reject_nonrecording_command",[]{rejectionCase(3);});
 }
 }
-int main(){auto suite=std::make_shared<TestSuite>("VulkanAlbedoMipmaps");registerCases(suite);TestRunner::RegisterTestSuite(suite);auto r=TestRunner::RunAllSuites();return r.totalTests==13&&r.passedTests==13&&r.failedTests==0&&r.skippedTests==0?0:1;}
+int main(){auto suite=std::make_shared<TestSuite>("VulkanAlbedoMipmaps");registerCases(suite);TestRunner::RegisterTestSuite(suite);auto r=TestRunner::RunAllSuites();return r.totalTests==14&&r.passedTests==14&&r.failedTests==0&&r.skippedTests==0?0:1;}

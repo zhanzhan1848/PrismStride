@@ -16,6 +16,10 @@
 #include "../RHI/Core/RHIDevice.h"
 #include "../RHI/Core/RHICommand.h"
 #include "../RHI/Core/RHIMath.h"
+#if defined(ENABLE_VULKAN) && ENABLE_VULKAN
+#include "../RHI/Platforms/Vulkan/VulkanDevice.h"
+#include "../RHI/Platforms/Vulkan/VulkanCommandBuffer.h"
+#endif
 #include "../RHI/Core/RHIGpuMesh.h"
 #include "../Scene/RenderSceneSnapshot.h"
 #include "../RenderScene.h"
@@ -187,6 +191,16 @@ bool GPUDrivenDrawPipeline::Initialize(rhi::RHIDeviceBase* device,
     device_ = device;
     binning_config_ = binning_config;
     visibility_config_ = visibility_config;
+#if defined(ENABLE_VULKAN) && ENABLE_VULKAN
+    auto enabled = [](const char* key) {
+        const char* value = std::getenv(key);
+        return value && std::strcmp(value, "1") == 0;
+    };
+    world_albedo_mips_ = device_->GetPlatform() == rhi::RHIPlatform::Vulkan &&
+        visibility_config_.player_world_materials && enabled("PRIMAL_SPONZA_DYNAMIC_GI") &&
+        enabled("PRIMAL_DDGI_SURFACE_TRANSPORT") && enabled("PRIMAL_VK_WORLD_ALBEDO_MIPS") &&
+        !enabled("PRIMAL_VK_ALBEDO_SAMPLE_LOD0");
+#endif
     // One request covers all enabled consumers, including shadow views
     // whose capacity may be exceeded before the main view's.
     const char* batch = std::getenv("PRIMAL_BATCH_VISIBILITY");
@@ -786,7 +800,8 @@ rhi::ResourceHandle GPUDrivenDrawPipeline::CreateEditorArrayLayerView(rhi::Resou
 
 bool GPUDrivenDrawPipeline::EditorBlitToLayer(rhi::ResourceHandle src, rhi::RenderPassHandle pass,
                                               float uv_scale_x, float uv_scale_y,
-                                              rhi::ResourceHandle dst_layer_view) {
+                                              rhi::ResourceHandle dst_layer_view,
+                                              rhi::ResourceHandle mip_array, u32 layer) {
     // 缩放常量
     rhi::BufferDesc cbDesc{};
     cbDesc.size = 16;
@@ -846,10 +861,21 @@ bool GPUDrivenDrawPipeline::EditorBlitToLayer(rhi::ResourceHandle src, rhi::Rend
             toSRV.subresource = rhi::RHI_ALL_SUBRESOURCES;
             cmd->InsertBarrier(&toSRV, 1);
         }
-        cmd->End();
+        bool generated = true;
+#if defined(ENABLE_VULKAN) && ENABLE_VULKAN
+        if (mip_array != rhi::handles::INVALID_RESOURCE) {
+            generated = rhi::vulkan::GenerateAlbedoMipLayer(static_cast<rhi::VulkanDevice&>(*device_),
+                static_cast<rhi::VulkanCommandBuffer&>(*cmd), mip_array, layer);
+            if (!generated)
+                PRIMAL_LOG_STREAM(Error, "Render") << "[MaterialArrays] albedo mip generation failed, layer=" << layer;
+        }
+#else
+        (void)mip_array;
+        (void)layer;
+#endif
         rhi::QueueSubmitInfo submit{};
         submit.cmdBuffer = cbh;
-        ok = device_->Submit(submit);
+        ok = cmd->End() && generated && device_->Submit(submit);
     }
     device_->DestroyCommandBuffer(cbh);
     device_->DestroyBuffer(scaleCB);
@@ -990,12 +1016,7 @@ u32 GPUDrivenDrawPipeline::RegisterEditorMaterial(rhi::ResourceHandle albedo_tex
         arr.usage = rhi::TextureUsage::ShaderResource | rhi::TextureUsage::CopyDest
                   | rhi::TextureUsage::RenderTarget;
         arr.memoryUsage = rhi::GPUMemoryUsage::Static;
-        auto createArray = [&](u32 layers) {
-            const u32 size = layers == 1 ? 1 : kCanvas;
-            arr.size = {size, size, 1};
-            arr.arraySize = layers;
-            return device_->CreateTexture(arr);
-        };
+        const auto baseUsage = arr.usage;
         // Keep the original three descriptor bindings per draw. Only the
         // roles that cross the page boundary allocate a second array.
         std::array<rhi::ResourceHandle, 6> arrays;
@@ -1003,10 +1024,25 @@ u32 GPUDrivenDrawPipeline::RegisterEditorMaterial(rhi::ResourceHandle albedo_tex
         rhi::ResourceBarrier barriers[6]{};
         u32 barrierCount = 0;
         u64 texelBytes = 0;
+        u64 addedMipBytes = 0;
         auto allocate = [&](u32 index, u32 layers) {
-            arrays[index] = createArray(layers);
+            const u32 size = layers == 1 ? 1 : kCanvas;
+            const bool mipmapped = world_albedo_mips_ && index % 3 == 0 && size > 1;
+            arr.size = {size, size, 1};
+            arr.arraySize = layers;
+            arr.mipLevels = mipmapped ? std::bit_width(size) : 1u;
+            arr.usage = mipmapped ? baseUsage | rhi::TextureUsage::CopySource : baseUsage;
+            arrays[index] = device_->CreateTexture(arr);
             if (arrays[index] == rhi::handles::INVALID_RESOURCE) return false;
-            texelBytes += u64(layers) * arr.size.x * arr.size.y * 4;
+            u64 layerBytes = 0;
+            for (u32 mip = 0; mip < arr.mipLevels; ++mip)
+                layerBytes += u64(size >> mip) * (size >> mip) * 4;
+            texelBytes += u64(layers) * layerBytes;
+            if (mipmapped) {
+                addedMipBytes += u64(layers) * (layerBytes - u64(size) * size * 4);
+                PRIMAL_LOG_STREAM(Info, "Render") << "[WorldAlbedoMips] page=" << index / 3
+                    << " layers=" << layers << " levels=" << arr.mipLevels << " texel_bytes_per_layer=" << layerBytes;
+            }
             auto& b = barriers[barrierCount++];
             b.resource = arrays[index];
             b.beforeState = rhi::ResourceState::Unknown;
@@ -1043,7 +1079,8 @@ u32 GPUDrivenDrawPipeline::RegisterEditorMaterial(rhi::ResourceHandle albedo_tex
         editor_normal_array_ = arrays[1];
         editor_orm_array_ = arrays[2];
         std::copy_n(arrays.begin() + 3, 3, extra_arrays_.begin());
-        PRIMAL_LOG_STREAM(Info, "Render") << "[MaterialArrays] arrays=" << barrierCount << " bytes=" << texelBytes;
+        PRIMAL_LOG_STREAM(Info, "Render") << "[MaterialArrays] arrays=" << barrierCount << " bytes=" << texelBytes
+            << " albedo_extra_mip_bytes=" << addedMipBytes;
         SetTextureArrays(arrays[0], arrays[1], arrays[2], material_defaults_.sampler);
         placeholder_textures_layout_done_ = true;
     }
@@ -1081,7 +1118,8 @@ u32 GPUDrivenDrawPipeline::RegisterEditorMaterial(rhi::ResourceHandle albedo_tex
             return false;
         }
 
-        const bool copied = EditorBlitToLayer(source, copyPass, 1.0f, 1.0f, layerView);
+        const auto mipArray = world_albedo_mips_ && role == 0 ? array : rhi::handles::INVALID_RESOURCE;
+        const bool copied = EditorBlitToLayer(source, copyPass, 1.0f, 1.0f, layerView, mipArray, layer);
         // Only the array is sampled afterwards. Retire the one-shot pass and its
         // attachment view, in order, once submitted commands have finished.
         device_->DestroyRenderPass(copyPass);
@@ -1269,14 +1307,21 @@ void GPUDrivenDrawPipeline::TryCreateShadedRaster(const rhi::GraphicsPipelineDes
         return true;
     };
     // Keep the general PSO resident for late material registration and old bundles.
-    if (!create(surface ? "GPUDrivenDrawWorldSurfaceShaded.frag" : "GPUDrivenDrawWorldShaded.frag",
+    const char* shadedName = surface ? "GPUDrivenDrawWorldSurfaceShaded.frag" : "GPUDrivenDrawWorldShaded.frag";
+    const char* opaqueName = surface ? "GPUDrivenDrawWorldSurfaceOpaque.frag" : "GPUDrivenDrawWorldOpaque.frag";
+    if (world_albedo_mips_) {
+        shadedName = surface ? "GPUDrivenDrawWorldSurfaceShadedMips.frag" : "GPUDrivenDrawWorldShadedMips.frag";
+        opaqueName = surface ? "GPUDrivenDrawWorldSurfaceOpaqueMips.frag" : "GPUDrivenDrawWorldOpaqueMips.frag";
+    }
+    if (!create(shadedName,
                 surface ? shaded_surface_fs_ : shaded_fs_, surface ? shaded_surface_pipeline_ : shaded_pipeline_))
         return;
-    const bool opaque = create(surface ? "GPUDrivenDrawWorldSurfaceOpaque.frag" : "GPUDrivenDrawWorldOpaque.frag",
+    const bool opaque = create(opaqueName,
                                surface ? opaque_surface_fs_ : opaque_fs_,
                                surface ? opaque_surface_pipeline_ : opaque_pipeline_);
     PRIMAL_LOG_STREAM(Info, "Render") << "[NaniteRaster] shaded PSO ready surface=" << surface
-                                      << " ordered63_decoder=" << ordered63_decoder_ << " opaque_available=" << opaque;
+                                      << " ordered63_decoder=" << ordered63_decoder_ << " opaque_available=" << opaque
+                                      << " fragment=" << shadedName;
 }
 
 bool GPUDrivenDrawPipeline::EnsureWorldSurfaceRaster() {
@@ -1290,6 +1335,7 @@ bool GPUDrivenDrawPipeline::EnsureWorldSurfaceRaster() {
         ? "GPUDrivenDraw"
         : ((visibility_config_.player_world_materials || platform == RHIPlatform::D3D12)
                ? "GPUDrivenDrawWorldSurface.frag" : "GPUDrivenDrawSurface");
+    if (world_albedo_mips_) name = "GPUDrivenDrawWorldSurfaceMips.frag";
     const char* entry = platform == RHIPlatform::Metal
         ? "gpu_driven_surface_fragment_shader"
         : "gpu_driven_fragment_shader";
@@ -1838,7 +1884,7 @@ bool GPUDrivenDrawPipeline::CreatePipelines() {
         : (useAlbedoMips ? "GPUDrivenDrawAlbedoMips.frag" : "GPUDrivenDraw");
     if (visibility_config_.player_world_materials &&
         device_->GetPlatform() != rhi::RHIPlatform::Metal) {
-        fragmentName = "GPUDrivenDrawWorld.frag";
+        fragmentName = world_albedo_mips_ ? "GPUDrivenDrawWorldMips.frag" : "GPUDrivenDrawWorld.frag";
     }
     auto gpuDrawFragmentShaderCode = LoadShaderBytecode(fragmentName, "gpu_driven_fragment_shader", device_);
     if ((tangentFrame || visibility_config_.player_world_materials) &&

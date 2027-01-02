@@ -193,6 +193,12 @@ freshness_candidates_for_spv() {
         */DDGITraceSDF_transport.comp.spv)
             printf '%s\n' "$DEST_DIR/Lumen/DDGITraceSDF.comp"
             ;;
+        */SSGITemporal_history.comp.spv)
+            printf '%s\n' "$DEST_DIR/Lumen/SSGITemporal.comp"
+            ;;
+        */SSGIFilter_edge.comp.spv)
+            printf '%s\n' "$DEST_DIR/Lumen/SSGIFilter.comp"
+            ;;
         */ScreenProbe*_transport.comp.spv|*/SSGITrace_transport.comp.spv|*/SSGIFilter_transport.comp.spv|*/SSGITemporal_transport.comp.spv|*/TAA_transport.comp.spv|*/SSGIHalfResDenoise_transport.comp.spv)
             local source_name="${1##*/}"
             printf '%s\n' "$DEST_DIR/Lumen/${source_name%_transport.comp.spv}.comp"

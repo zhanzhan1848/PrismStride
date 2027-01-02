@@ -23,8 +23,10 @@ def build_surface_transport(out, compiler='glslangValidator'):
         ('ScreenProbeTraceHZB', 'screen_probe_trace_hzb', 'transport', [transport]),
         ('SSGITrace', 'ssgi_trace', 'transport', [transport]),
         ('SSGIFilter', 'ssgi_filter', 'transport', [transport]),
+        ('SSGIFilter', 'ssgi_filter', 'edge', [transport, 'PRIMAL_SSGI_EDGE=1']),
         ('SSGIHalfResDenoise', 'ssgi_halfres_denoise', 'transport', [transport]),
         ('SSGITemporal', 'ssgi_temporal', 'transport', [transport]),
+        ('SSGITemporal', 'ssgi_temporal', 'history', [transport, 'PRIMAL_SSGI_HISTORY=1']),
         ('TAA', 'taa_main', 'transport', [transport]),
     )
     subprocess.run([compiler, '--quiet', '-V', '--source-entrypoint', 'main', '-e', 'fusion_indirect',

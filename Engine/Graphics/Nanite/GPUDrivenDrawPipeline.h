@@ -636,6 +636,7 @@ private:
     BinningConfig binning_config_;
     VisibilityBufferConfig visibility_config_;
     bool world_tangent_frame_{false};
+    bool world_albedo_mips_{false};
     GPUDrawResults results_;
 
     HZBSystem* hzb_system_{ nullptr };
@@ -784,7 +785,7 @@ private:
     rhi::ResourceHandle CreateEditorArrayLayerView(rhi::ResourceHandle array, u32 layer);
     bool EditorBlitToLayer(rhi::ResourceHandle src, rhi::RenderPassHandle pass,
                            float uv_scale_x, float uv_scale_y,
-                           rhi::ResourceHandle dst_layer_view = rhi::handles::INVALID_RESOURCE);
+                           rhi::ResourceHandle dst_layer_view, rhi::ResourceHandle mip_array, u32 layer);
     u32 total_meshlet_vertex_count_{ 0 };
     u32 total_meshlet_triangle_count_{ 0 };
     u32 total_vertex_count_{ 0 };

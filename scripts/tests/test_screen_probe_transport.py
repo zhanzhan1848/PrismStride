@@ -35,6 +35,14 @@ class ScreenProbeTransport(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             out = Path(directory)
             build_surface_transport(out)
+            # The jitter delta uses the old two padding words. The CPU upload
+            # and all backend matrix offsets remain the same.
+            taa = out / "TAA_transport.comp.spv"
+            self.interface(taa, "taa_main", "8 8 1")
+            layout = subprocess.check_output(["spirv-dis", taa], text=True)
+            self.assertIn('OpMemberName %TAAGlobals 3 "historyJitterUV"', layout)
+            for index, offset in enumerate((0, 16, 20, 24, 32, 96)):
+                self.assertIn(f"OpMemberDecorate %TAAGlobals {index} Offset {offset}", layout)
             for suffix, method, group in kernels:
                 name, entry = "ScreenProbe" + suffix, "screen_probe_" + method
                 with self.subTest(kernel=name):

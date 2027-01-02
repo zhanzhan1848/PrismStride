@@ -42,8 +42,12 @@ layout(set = 0, binding = 4, std140) uniform TAAGlobals {
     vec4  screenSize;       // xy = (width, height), zw = (1/width, 1/height)
     float invHistoryValid;  // 1.0 if history uninitialized (first frame)
     uint  depthValid;       // 1.0 if currDepth/prevDepth + matrices are bound
+#ifdef PRIMAL_SURFACE_TRANSPORT
+    vec2  historyJitterUV;
+#else
     uint  _pad1;
     uint  _pad2;
+#endif
     mat4  currInvViewProj;  // inverse of this frame's view-projection
     mat4  prevViewProj;     // previous frame's view-projection
 } globals;
@@ -180,6 +184,10 @@ void taa_main() {
             }
         }
         disoccluded = expectedPrevDepth > closestPrev + max(closestPrev * 0.1, 0.002);
+#ifdef PRIMAL_SURFACE_TRANSPORT
+        // Keep the camera motion, remove raster jitter only for resolved color.
+        historyUV -= globals.historyJitterUV;
+#endif
     }
 
     // Out-of-bounds or uninitialized history: keep current frame only.

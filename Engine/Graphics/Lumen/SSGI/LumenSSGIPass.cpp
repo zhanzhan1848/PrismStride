@@ -9,6 +9,7 @@
 #include "Graphics/Utils/ShaderRegistry.h"
 #include "Graphics/RHI/Core/RHIMath.h"
 #include <algorithm>
+#include <bit>
 #include <utility>
 #include <iterator>
 #include <fstream>
@@ -224,6 +225,7 @@ struct LumenSSGIData {
     RGResourceHandle ssgi_trace;
     RGResourceHandle ssgi_temporal;
     RGResourceHandle ssgi_temporal_hist;
+    RGResourceHandle previous_depth;
     RGResourceHandle ssgi_output;
 };
 
@@ -307,6 +309,17 @@ void LumenSSGIPass::Shutdown() {
 
 void LumenSSGIPass::CreateDescriptorSetLayouts() {
     surface_transport_ = UseSurfaceTransport(device_->GetPlatform());
+    const auto enabled = [](const char* name) {
+        const char* value = std::getenv(name);
+        return value && std::strcmp(value, "1") == 0;
+    };
+    const bool measuredPlay = surface_transport_ && enabled("PRIMAL_SPONZA_DYNAMIC_GI");
+    history_depth_ = measuredPlay && enabled("PRIMAL_SSGI_HISTORY_DEPTH");
+    edge_trace_ = measuredPlay && enabled("PRIMAL_SSGI_EDGE_TRACE");
+    if (UsesRasterProjection()) {
+        PRIMAL_LOG_STREAM(Info, "Render") << "[LumenSSGI] history_depth=" << history_depth_
+            << " edge_trace=" << edge_trace_ << " rays=" << params_.ray_count;
+    }
     // --- Descriptor layouts: platform-branched ---
     // Metal: overlapping texture/buffer namespaces.
     // Vulkan/Dawn: flat sequential bindings matching WGSL @binding(N).
@@ -351,8 +364,10 @@ void LumenSSGIPass::CreateDescriptorSetLayouts() {
             {3, DescriptorType::SampledDepthImage, 1, ShaderStage::Compute, nullptr},
             {4, DescriptorType::StorageImage,      1, ShaderStage::Compute, nullptr},
             {5, DescriptorType::UniformBuffer,     1, ShaderStage::Compute, nullptr},
+            {6, DescriptorType::SampledImage, 1, ShaderStage::Compute, nullptr},
+            {7, DescriptorType::UniformBuffer, 1, ShaderStage::Compute, nullptr},
         };
-        temporal_set_layout_ = device_->CreateDescriptorSetLayout({6, b});
+        temporal_set_layout_ = device_->CreateDescriptorSetLayout({history_depth_ ? 8u : 6u, b});
     } else {
         DescriptorSetLayoutBinding temporalBindings[] = {
             {0, DescriptorType::SampledImage,  1, ShaderStage::Compute, nullptr},
@@ -375,8 +390,13 @@ void LumenSSGIPass::CreateDescriptorSetLayouts() {
             {1, DescriptorType::SampledDepthImage, 1, ShaderStage::Compute, nullptr},
             {2, DescriptorType::StorageImage,      1, ShaderStage::Compute, nullptr},
             {3, DescriptorType::UniformBuffer,     1, ShaderStage::Compute, nullptr},
+            {4, DescriptorType::SampledImage, 1, ShaderStage::Compute, nullptr},
+            {5, DescriptorType::UniformBuffer, 1, ShaderStage::Compute, nullptr},
+            {6, DescriptorType::UniformBuffer, 1, ShaderStage::Compute, nullptr},
+            {7, DescriptorType::SampledImage, 1, ShaderStage::Compute, nullptr},
+            {8, DescriptorType::SampledImage, 1, ShaderStage::Compute, nullptr},
         };
-        filter_set_layout_ = device_->CreateDescriptorSetLayout({4, b});
+        filter_set_layout_ = device_->CreateDescriptorSetLayout({edge_trace_ ? 9u : 4u, b});
     } else {
         DescriptorSetLayoutBinding filterBindings[] = {
             {0, DescriptorType::SampledImage,  1, ShaderStage::Compute, nullptr},
@@ -420,8 +440,10 @@ void LumenSSGIPass::CreatePipelines() {
     // Compile shaders
     const bool transport = surface_transport_;
     auto traceShader = CompileShader(transport ? "SSGITrace_transport" : "SSGITrace", "ssgi_trace");
-    auto temporalShader = CompileShader(transport ? "SSGITemporal_transport" : "SSGITemporal", "ssgi_temporal");
-    auto filterShader = CompileShader(transport ? "SSGIFilter_transport" : "SSGIFilter", "ssgi_filter");
+    auto temporalShader = CompileShader(history_depth_ ? "SSGITemporal_history" :
+                                        transport ? "SSGITemporal_transport" : "SSGITemporal", "ssgi_temporal");
+    auto filterShader = CompileShader(edge_trace_ ? "SSGIFilter_edge" :
+                                      transport ? "SSGIFilter_transport" : "SSGIFilter", "ssgi_filter");
     auto halfresDenoiseShader = CompileShader(transport ? "SSGIHalfResDenoise_transport" : "SSGIHalfResDenoise",
                                                "ssgi_halfres_denoise");
 
@@ -586,8 +608,20 @@ LumenSSGIOutput LumenSSGIPass::AddPass(
     // Triple-buffered temporal indexing
     u32 outIdx = current_frame_index % 3;
     u32 histIdx = (current_frame_index + 2) % 3;
+    // DepthHistoryManager and the submitted SSGI slot must refer to exactly
+    // the same frame. Reject a stale copy before registering a graph read.
+    u32 depthWidth = 0, depthHeight = 0;
     const bool continuous = !camera_data.camera_cut && camera_data.frame_index != 0 &&
-        submitted_ && submitted_->frame == camera_data.frame_index - 1 && submitted_->slot == histIdx;
+        submitted_ && submitted_->frame == camera_data.frame_index - 1 && submitted_->slot == histIdx &&
+        (!history_depth_ || (camera_data.previous_depth_frame == submitted_->frame &&
+            camera_data.previous_depth != handles::INVALID_RESOURCE &&
+            device_->GetTextureSize(camera_data.previous_depth, depthWidth, depthHeight) &&
+            depthWidth == render_width_ && depthHeight == render_height_));
+    RGResourceHandle previousDepth;
+    if (history_depth_ && continuous)
+        previousDepth = graph.ImportResource("SSGI_PreviousDepth", camera_data.previous_depth);
+    const math::m4x4 previousRaster = history_depth_ && continuous
+        ? submitted_->raster_vp : math::m4x4{};
 
     // Import temporal textures
     auto temporalOutHandle = graph.ImportTexture(
@@ -617,7 +651,7 @@ LumenSSGIOutput LumenSSGIPass::AddPass(
         // ====================================================================
         [gbuffer_normal, gbuffer_depth, gbuffer_velocity, hzb_texture,
          prev_frame_color, traceHandle, temporalOutHandle,
-         temporalHistHandle, filterHandle](
+         temporalHistHandle, previousDepth, filterHandle](
             LumenSSGIData& data, RenderGraphBuilder& builder) {
             // Read all input textures
             builder.SideEffect();
@@ -632,6 +666,8 @@ LumenSSGIOutput LumenSSGIPass::AddPass(
             data.ssgi_temporal = builder.Write(temporalOutHandle, ResourceState::UnorderedAccess);
             if (temporalHistHandle.IsValid())
                 data.ssgi_temporal_hist = builder.Read(temporalHistHandle, ResourceState::ShaderResource);
+            if (previousDepth.IsValid())
+                data.previous_depth = builder.Read(previousDepth, ResourceState::ShaderResource);
             data.ssgi_output = builder.Write(filterHandle, ResourceState::UnorderedAccess);
         },
 
@@ -640,7 +676,7 @@ LumenSSGIOutput LumenSSGIPass::AddPass(
         // ====================================================================
         [this, camera_data, current_frame_index, hzb_mip_levels,
          gbuffer_normal, gbuffer_depth, gbuffer_velocity,
-         hzb_texture, prev_frame_color, outIdx, histIdx, continuous](
+         hzb_texture, prev_frame_color, outIdx, histIdx, continuous, previousRaster](
             const LumenSSGIData& data, RenderGraphContext& context) {
             auto cmd = context.cmdBuffer;
 
@@ -718,6 +754,23 @@ LumenSSGIOutput LumenSSGIPass::AddPass(
                 dbgFrame++;
             }
 
+            auto projection = camera_data.proj_matrix;
+            if (UsesRasterProjection()) {
+                math::v2 jitter{};
+                const auto finite = [](float value) {
+                    // The Release configuration enables fast-math.
+                    const volatile u32 bits = std::bit_cast<u32>(value);
+                    return (bits & 0x7f800000u) != 0x7f800000u;
+                };
+                if (!camera_data.raster_jitter || !camera_data.raster_jitter(camera_data.frame_index, jitter) ||
+                    !finite(jitter.x) || !finite(jitter.y)) {
+                    context.Fail();
+                    return;
+                }
+                projection = rhi::math::MatrixTranslation({jitter.x, jitter.y, 0.0f}) * projection;
+            }
+            const auto vp = UsesRasterProjection() ? projection * camera_data.view_matrix :
+                                                    camera_data.view_matrix * projection;
             // ---- Upload GlobalShaderData ----
             {
                 // Must match CommonTypes.metal GlobalShaderData layout
@@ -737,12 +790,14 @@ LumenSSGIOutput LumenSSGIPass::AddPass(
                 };
 
                 auto* mapped = static_cast<GlobalShaderData*>(device_->MapBuffer(global_cb_[frameIdx]));
+                if (!mapped && UsesRasterProjection()) { context.Fail(); return; }
                 if (mapped) {
                     mapped->View = camera_data.view_matrix;
-                    mapped->Projection = camera_data.proj_matrix;
-                    mapped->InvProjection = rhi::math::Inverse(camera_data.proj_matrix);
-                    mapped->ViewProjection = camera_data.view_matrix * camera_data.proj_matrix;
-                    mapped->PreviousViewProjection = camera_data.prev_view_matrix * camera_data.prev_proj_matrix;
+                    mapped->Projection = projection;
+                    mapped->InvProjection = rhi::math::Inverse(projection);
+                    mapped->ViewProjection = vp;
+                    mapped->PreviousViewProjection = history_depth_ ? previousRaster :
+                        camera_data.prev_view_matrix * camera_data.prev_proj_matrix;
                     mapped->InvViewProjection = rhi::math::Inverse(mapped->ViewProjection);
 
                     math::m4x4 invView = rhi::math::Inverse(camera_data.view_matrix);
@@ -784,6 +839,7 @@ LumenSSGIOutput LumenSSGIPass::AddPass(
                     float max_trace_distance;
                 };
                 auto* ssgiParams = static_cast<SSGIParamsData*>(device_->MapBuffer(params_cb_[frameIdx]));
+                if (!ssgiParams && edge_trace_) { context.Fail(); return; }
                 if (ssgiParams) {
                     ssgiParams->ray_count = params_.ray_count;
                     ssgiParams->radius = params_.radius;
@@ -798,6 +854,9 @@ LumenSSGIOutput LumenSSGIPass::AddPass(
                     device_->UnmapBuffer(params_cb_[frameIdx]);
                 }
 
+                if (UsesRasterProjection())
+                    cmd->MemoryBarrier(PipelineStage::Host, PipelineStage::ComputeShader,
+                                       AccessFlag::HostWrite, AccessFlag::ShaderRead);
                 // Update descriptor set
                 if (isVk) {
                     // GLSL flat: 0=normal, 1=depth, 2=hzb, 3=prevColor, 4=output, 5=GlobalShaderData, 6=SSGIParams
@@ -934,6 +993,7 @@ LumenSSGIOutput LumenSSGIPass::AddPass(
                     u32   kernel_radius;
                 };
                 auto* filterParams = static_cast<FilterParamsData*>(device_->MapBuffer(filter_params_cb_[frameIdx]));
+                if (!filterParams && edge_trace_) { context.Fail(); return; }
                 if (filterParams) {
                     filterParams->sigma_depth = params_.filter_sigma_depth;
                     filterParams->sigma_normal = params_.filter_sigma_normal;
@@ -942,6 +1002,9 @@ LumenSSGIOutput LumenSSGIPass::AddPass(
                     filterParams->kernel_radius = params_.filter_kernel_radius;
                     device_->UnmapBuffer(filter_params_cb_[frameIdx]);
                 }
+                if (edge_trace_)
+                    cmd->MemoryBarrier(PipelineStage::Host, PipelineStage::ComputeShader,
+                                       AccessFlag::HostWrite, AccessFlag::ShaderRead);
 
                 if (isVk) {
                     // WGSL flat: 0=input, 1=depth, 2=output, 3=params
@@ -950,8 +1013,13 @@ LumenSSGIOutput LumenSSGIPass::AddPass(
                         {1, DescriptorType::SampledDepthImage, depthTex},
                         {2, DescriptorType::StorageImage,      filter_texture_},
                         {3, DescriptorType::UniformBuffer,     filter_params_cb_[frameIdx]},
+                        {4, DescriptorType::SampledImage,      normalTex},
+                        {5, DescriptorType::UniformBuffer,     global_cb_[frameIdx]},
+                        {6, DescriptorType::UniformBuffer,     params_cb_[frameIdx]},
+                        {7, DescriptorType::SampledImage,      hzbTex},
+                        {8, DescriptorType::SampledImage,      prevColorTex},
                     };
-                    UpdateDescriptorSet(device_, filter_ds_[frameIdx], d, 4);
+                    UpdateDescriptorSet(device_, filter_ds_[frameIdx], d, edge_trace_ ? 9 : 4);
                 } else {
                     DescriptorData filterParamsDesc[] = {
                         {0, DescriptorType::SampledImage,  filterInputTexture},
@@ -997,12 +1065,25 @@ LumenSSGIOutput LumenSSGIPass::AddPass(
                 // Even at zero feedback the shader fetches a hit distance. Bind
                 // valid current data instead of reading a fresh or stale image.
                 const auto history = continuous ? temporal_textures_[histIdx] : filter_texture_;
+                // A reset never fetches depth. Use a valid sampled color image
+                // as the inactive descriptor rather than a stale depth copy.
+                const auto priorDepth = history_depth_ && continuous
+                    ? ResolveTexture(data.previous_depth) : filter_texture_;
+                if (priorDepth == handles::INVALID_RESOURCE) { context.Fail(); return; }
+                if (history_depth_ && camera_data.frame_index < 3u) {
+                    PRIMAL_LOG_STREAM(Info, "Render") << "[LumenSSGI] frame=" << camera_data.frame_index
+                        << " previous_depth_frame=" << camera_data.previous_depth_frame
+                        << " history_active=" << continuous;
+                }
                 auto* temporalParams = static_cast<TemporalParamsData*>(device_->MapBuffer(temporal_params_cb_[frameIdx]));
                 if (!temporalParams) { context.Fail(); return; }
                 temporalParams->feedback = continuous ? params_.temporal_feedback : 0.0f;
                 temporalParams->full_width = render_width_;
                 temporalParams->full_height = render_height_;
                 device_->UnmapBuffer(temporal_params_cb_[frameIdx]);
+                if (history_depth_)
+                    cmd->MemoryBarrier(PipelineStage::Host, PipelineStage::ComputeShader,
+                                       AccessFlag::HostWrite, AccessFlag::ShaderRead);
 
                 if (isVk) {
                     // WGSL flat: 0=spatial, 1=history, 2=velocity, 3=depth, 4=output, 5=params
@@ -1013,8 +1094,10 @@ LumenSSGIOutput LumenSSGIPass::AddPass(
                         {3, DescriptorType::SampledDepthImage, depthTex},
                         {4, DescriptorType::StorageImage,      temporal_textures_[outIdx]},
                         {5, DescriptorType::UniformBuffer,     temporal_params_cb_[frameIdx]},
+                        {6, DescriptorType::SampledImage,      priorDepth},
+                        {7, DescriptorType::UniformBuffer,     global_cb_[frameIdx]},
                     };
-                    UpdateDescriptorSet(device_, temporal_ds_[frameIdx], d, 6);
+                    UpdateDescriptorSet(device_, temporal_ds_[frameIdx], d, history_depth_ ? 8 : 6);
                 } else {
                     DescriptorData temporalParamsDesc[] = {
                         {0, DescriptorType::SampledImage,  filter_texture_},
@@ -1037,7 +1120,7 @@ LumenSSGIOutput LumenSSGIPass::AddPass(
                 u32 gx = (render_width_ + TG - 1) / TG;
                 u32 gy = (render_height_ + TG - 1) / TG;
                 cmd->Dispatch(gx, gy, 1);
-                recorded_ = History{camera_data.frame_index, outIdx};
+                recorded_ = History{camera_data.frame_index, outIdx, vp};
             }
 
             // Barrier: temporal UAV -> SRV (final output)

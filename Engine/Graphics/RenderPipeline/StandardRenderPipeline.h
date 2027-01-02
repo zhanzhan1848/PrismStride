@@ -73,6 +73,7 @@ namespace ray_geometry { struct InstanceInput; }
 namespace nanite {
 class GPUCullingPipeline;
 class NaniteStreamingManager;
+class OfflineSDFMerger;
 }
 
 class StandardRenderPipeline : public RenderPipeline {
@@ -1037,6 +1038,7 @@ private:
     std::unique_ptr<lumen::SurfaceCachePass> surface_cache_pass_;
     std::unique_ptr<lumen::ScreenProbeGIPass> screen_probe_pass_;
     std::unique_ptr<lumen::StaticProbeVolume> static_probe_volume_;
+    std::shared_ptr<nanite::OfflineSDFMerger> ddgi_placement_field_;
     // P1（reaudit §4.1/4.2）: SPGI trace 诊断模式（诊断重建保留）+ 雾阴影开关
     u32 spgi_trace_diag_mode_{ 0 };
     bool froxel_shadows_enabled_{ true };

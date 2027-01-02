@@ -45,6 +45,7 @@
 #include "Graphics/Nanite/ColorHistoryManager.h"
 #include "Graphics/Nanite/HZBSystem.h"
 #include "Graphics/Nanite/GlobalSDF.h"
+#include "Graphics/Nanite/OfflineSDFMerger.h"
 #include "Graphics/PCG/GPU/GPUMesher.h"
 #include "Graphics/Scene/RenderSceneSnapshot.h"
 #include "Graphics/Baking/LightmapSceneCollector.h"
@@ -2273,6 +2274,53 @@ void StandardRenderPipeline::SetPassEnabled(RenderPassID pass, bool enabled) {
     }
 }
 
+// Snapshot order is the BVH owner index. Group by geometry once instead of
+// walking the complete proxy list for every instance on every frame.
+static std::vector<math::u32v4> ScreenProbeOwners(const auto& instances, const auto& proxies,
+                                                 u32 frame, bool checkSurfaceCoverage) {
+    std::unordered_multimap<u64, size_t> byGeometry;
+    byGeometry.reserve(proxies.size());
+    for (size_t i = 0; i < proxies.size(); ++i) {
+        const auto* mesh = cluster::get(proxies[i].meshId);
+        if (mesh && mesh->exists) byGeometry.emplace(mesh->geometry_content_id, i);
+    }
+    const auto& draw = nanite::GPUDrivenDrawPipeline::Get();
+    std::vector<math::u32v4> owners;
+    owners.reserve(instances.size());
+    for (const auto& inst : instances) {
+        bool found = false;
+        bool opaque = !checkSurfaceCoverage || draw.HasOpaqueMaterialCoverage(inst.material_id);
+        const auto [begin, end] = byGeometry.equal_range(inst.geometry_id);
+        for (auto it = begin; it != end; ++it) {
+            const auto& proxy = proxies[it->second];
+            if (proxy.materialId != inst.material_id ||
+                std::memcmp(&proxy.transform, &inst.world_matrix, sizeof(inst.world_matrix)) != 0) continue;
+            found = true;
+            opaque &= proxy.technique == ShaderTechnique::Opaque && proxy.base_color[3] == 1.0f &&
+                      proxy.graphVariant == 0;
+        }
+        owners.push_back(math::u32v4{inst.material_id, found && opaque ? 1u : 0u, u32(owners.size()), frame});
+    }
+    return owners;
+}
+
+static void PrepareSSGIReprojection(const lumen::LumenSSGIPass& pass,
+                                    const nanite::GPUDrivenDrawPipeline& draw,
+                                    const nanite::DepthHistoryManager* depthHistory,
+                                    lumen::SSGICameraData& camera) {
+    if (!pass.UsesRasterProjection()) return;
+    camera.raster_jitter = [&draw](u32 frame, math::v2& jitter) {
+        return draw.GetLastRasterJitterNDC(frame, jitter);
+    };
+    if (pass.UsesHistoryDepth() && depthHistory && camera.frame_index && !camera.camera_cut) {
+        const auto previous = depthHistory->GetPreviousFrameDepth(camera.frame_index);
+        if (previous.is_valid) {
+            camera.previous_depth = previous.texture;
+            camera.previous_depth_frame = previous.frame_index;
+        }
+    }
+}
+
 // GI visibility 的像素预算是逻辑视口的函数，不是渲染目标的函数。
 // render_scale（High/Ultra 预设 = 2.0）是光栅超采样旋钮；让它同时乘以每像素
 // GI 射线的数量，会把 74% 的帧时间花在四倍冗余的射线上（实测 2560x1440 下
@@ -3459,6 +3507,22 @@ void StandardRenderPipeline::InitializeSubsystems() {
             lumen::UseSurfaceTransport(wlPlatform) && spgi && std::strcmp(spgi, "1") == 0;
         settings_.lumen.axes.use_screen_probes = useProbes;
         settings_.quality.enable_screen_probes = useProbes;
+        // Use the reference model's measured static bounds, as in the native
+        // Vulkan mode 7 view. Actor and orb motion must not move the probe grid.
+        const auto* fit = std::getenv("PRIMAL_SPONZA_DDGI_SCENE_FIT");
+        if (!editor_mode_ && !world_bounce_requested_ && lumen::UseSurfaceTransport(wlPlatform) &&
+            fit && std::strcmp(fit, "1") == 0) {
+            auto& config = settings_.lumen;
+            config.ddgi_fit_to_bounds = true;
+            config.ddgi_fit_bounds_auto = false;
+            config.ddgi_fit_bounds_min = {-19.21f, -1.26f, -11.83f};
+            config.ddgi_fit_bounds_max = {18.00f, 14.29f, 11.05f};
+            config.ddgi_probe_spacing = 3.f;
+            if (const char* spacing = std::getenv("SPONZA_FIT_SPACING")) {
+                if (std::strcmp(spacing, "1.5") == 0) config.ddgi_probe_spacing = 1.5f;
+                if (std::strcmp(spacing, "2") == 0) config.ddgi_probe_spacing = 2.f;
+            }
+        }
         if (useProbes) {
             settings_.lumen.axes.fallback_spgi_to_ddgi = true;
             if (const char* value = std::getenv("PRIMAL_SPONZA_SPGI_SPACING")) {
@@ -4458,6 +4522,27 @@ void StandardRenderPipeline::InitializeLumenPasses() {
                   << offline_sdf_resolution_ << "³)" << std::endl;
     }
 
+    // Mode 7 uses geometry for all hit distances, including moving objects.
+    // Only its near volume gets the reference scene's static placement field.
+    // Never publish that field to runtime SDF consumers (SPGI, WRC or cards).
+    const char* placement = std::getenv("PRIMAL_SPONZA_DDGI_PLACEMENT_SDF");
+    const char* visualPreset = std::getenv("PRIMAL_SPONZA_DYNAMIC_GI");
+    if (ddgiFit && ddgi_pass_ && ddgi_pass_->UsesMeasuredVisibility() &&
+        offline_sdf_texture_ == handles::INVALID_RESOURCE && !editor_mode_ &&
+        UsesWorldSurfaceMaterials() && lumen::UseSurfaceTransport(device_->GetPlatform()) &&
+        visualPreset && std::strcmp(visualPreset, "1") == 0 && placement && *placement) {
+        auto field = std::make_shared<nanite::OfflineSDFMerger>();
+        if (field->LoadFromCache(device_, placement) && field->IsValid()) {
+            ddgi_placement_field_ = std::move(field);
+            const auto& sdf = *ddgi_placement_field_;
+            ddgi_pass_->SetOfflineSDFSource(sdf.GetTexture(), sdf.GetOrigin(), sdf.GetExtent(), sdf.GetResolution());
+            ddgi_pass_->SetCoarseSdfSigned(sdf.IsSignedEncoding());
+            PRIMAL_LOG_STREAM(Info, "Render") << "[DynamicGI] Static probe placement res=" << sdf.GetResolution();
+        } else {
+            PRIMAL_LOG_STREAM(Warn, "Render") << "[DynamicGI] Probe placement cache unavailable, using runtime SDF";
+        }
+    }
+
     if (!ddgi_first_surface_nodes_.empty()) {
         if (ddgi_volume_count_==0) {
             PRIMAL_LOG_STREAM(Error,"Render") << "[DDGI_FIRST_SURFACE] candidate has no active volume";
@@ -4830,6 +4915,7 @@ void StandardRenderPipeline::ShutdownLumenPasses() {
         if (ddgi_volumes_[vi]) { ddgi_volumes_[vi]->Shutdown(); ddgi_volumes_[vi].reset(); }
     }
     ddgi_volume_count_ = 0;
+    ddgi_placement_field_.reset();
     // [WRC] 独立销毁（§1.2-2 文件属地禁令：与 DDGI 各自独立 block）。
     for (u32 vi = 0; vi < wrc_volume_count_; ++vi) {
         if (wrc_volumes_[vi]) { wrc_volumes_[vi]->Shutdown(); wrc_volumes_[vi].reset(); }
@@ -7293,17 +7379,8 @@ bool StandardRenderPipeline::BuildRenderGraph(ResourceHandle backBuffer, u32 cbI
             const char* firstEnv=std::getenv("PRIMAL_SPGI_ZERO_HIT_GEOMETRY");
             if(scene_snapshot_ && device_->GetPlatform()==rhi::RHIPlatform::Vulkan && firstEnv &&
                (std::strcmp(firstEnv,"1")==0 || std::strcmp(firstEnv,"2")==0)) {
-                for(const auto& inst:scene_snapshot_->ActiveInstances()) {
-                    bool found=false,supported=true;
-                    for(const auto& proxy:GetCurrentScene()->GetProxies()) {
-                        const auto* cache=cluster::get(proxy.meshId);
-                        if(!cache || !cache->exists || cache->geometry_content_id!=inst.geometry_id || proxy.materialId!=inst.material_id ||
-                           std::memcmp(&proxy.transform,&inst.world_matrix,sizeof(inst.world_matrix))!=0) continue;
-                        found=true;
-                        supported &= proxy.technique==ShaderTechnique::Opaque && proxy.base_color[3]==1.0f && proxy.graphVariant==0;
-                    }
-                    zeroOwners.push_back(math::u32v4{inst.material_id,found&&supported?1u:0u,u32(zeroOwners.size()),u32(frameCount_)});
-                }
+                zeroOwners = ScreenProbeOwners(scene_snapshot_->ActiveInstances(), GetCurrentScene()->GetProxies(),
+                                               u32(frameCount_), screen_probe_pass_->GetParams().require_measured_transport);
             }
             if (ddgi_pass_ && ddgi_pass_->UsesMeasuredVisibility())
                 surface_cache_pass_->PrepareGeometryConsumer(static_cast<u32>(frameCount_));
@@ -7478,6 +7555,7 @@ bool StandardRenderPipeline::BuildRenderGraph(ResourceHandle backBuffer, u32 cbI
         ssgiCam.frame_index = static_cast<u32>(frameCount_);
         ssgiCam.delta_time = 0.016f;
         ssgiCam.camera_cut = camera_cut_this_frame_;
+        PrepareSSGIReprojection(*ssgi_pass_, gpuDraw, depth_history_.get(), ssgiCam);
 
         ssgiOut = ssgi_pass_->AddPass(graph, gbufferNormalSSGI, gbufferDepthSSGI,
             gbufferVelocitySSGI, hzbHandle, prevColorSSGI,
@@ -10573,17 +10651,8 @@ void StandardRenderPipeline::RenderWithCommandBuffer(
             const char* firstEnv=std::getenv("PRIMAL_SPGI_ZERO_HIT_GEOMETRY");
             if(scene_snapshot_ && device_->GetPlatform()==rhi::RHIPlatform::Vulkan && firstEnv &&
                (std::strcmp(firstEnv,"1")==0 || std::strcmp(firstEnv,"2")==0)) {
-                for(const auto& inst:scene_snapshot_->ActiveInstances()) {
-                    bool found=false,supported=true;
-                    for(const auto& proxy:GetCurrentScene()->GetProxies()) {
-                        const auto* cache=cluster::get(proxy.meshId);
-                        if(!cache || !cache->exists || cache->geometry_content_id!=inst.geometry_id || proxy.materialId!=inst.material_id ||
-                           std::memcmp(&proxy.transform,&inst.world_matrix,sizeof(inst.world_matrix))!=0) continue;
-                        found=true;
-                        supported &= proxy.technique==ShaderTechnique::Opaque && proxy.base_color[3]==1.0f && proxy.graphVariant==0;
-                    }
-                    zeroOwners.push_back(math::u32v4{inst.material_id,found&&supported?1u:0u,u32(zeroOwners.size()),u32(frameCount_)});
-                }
+                zeroOwners = ScreenProbeOwners(scene_snapshot_->ActiveInstances(), GetCurrentScene()->GetProxies(),
+                                               u32(frameCount_), screen_probe_pass_->GetParams().require_measured_transport);
             }
             if (ddgi_pass_ && ddgi_pass_->UsesMeasuredVisibility())
                 surface_cache_pass_->PrepareGeometryConsumer(static_cast<u32>(frameCount_));
@@ -10749,6 +10818,7 @@ void StandardRenderPipeline::RenderWithCommandBuffer(
             ssgiCam.frame_index = static_cast<u32>(frameCount_);
             ssgiCam.delta_time = settings_.advanced.delta_time_override;
             ssgiCam.camera_cut = camera_cut_this_frame_;
+            PrepareSSGIReprojection(*ssgi_pass_, gpuDraw, depth_history_.get(), ssgiCam);
 
             ssgiOut = ssgi_pass_->AddPass(graph, gbufferNormalSSGI, gbufferDepthSSGI,
                 gbufferVelocitySSGI, hzbHandle, prevColorSSGI,

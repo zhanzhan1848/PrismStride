@@ -9,6 +9,8 @@
 #include "Graphics/Lumen/SurfaceTransport.h"
 #include "Graphics/Dawn/ShaderLoader.h"
 #include "Graphics/RenderGraph/LumenCompareCapture.h"
+#include <cstdlib>
+#include <cstring>
 #include <fstream>
 #include <sstream>
 #include <iostream>
@@ -74,7 +76,7 @@ struct TAAGlobalsCPU {
     math::v4 screenSize;     // xy = (w, h), zw = (1/w, 1/h)
     f32   invHistoryValid;   // 1.0 if history slot is uninitialized
     u32   depthValid;        // 1 if depth reprojection inputs are bound
-    u32   _pad1, _pad2;
+    f32   historyJitterUVX, historyJitterUVY;
     math::m4x4 currInvViewProj;  // this frame's inverse view-projection
     math::m4x4 prevViewProj;     // previous frame's view-projection
 };
@@ -353,7 +355,7 @@ const TAAPassData& AddTAAPass(RenderGraph& graph, RGResourceHandle inputHDR,
         params->screenSize = {(f32)width, (f32)height, 1.0f / width, 1.0f / height};
         params->invHistoryValid = histValid ? 0.0f : 1.0f;
         params->depthValid = depthActive ? 1u : 0u;
-        params->_pad1 = 0; params->_pad2 = 0;
+        params->historyJitterUVX = params->historyJitterUVY = 0.f;
         if (depthActive) {
             params->currInvViewProj = depth->currInvViewProj;
             params->prevViewProj = depth->prevViewProj;
@@ -450,6 +452,13 @@ const TAAPassData& AddTAAPass(RenderGraph& graph, RGResourceHandle inputHDR,
                     p->currInvViewProj = depthInputs.currInvViewProj *
                         ClipJitter(math::v2{-actualJitter.x,-actualJitter.y});
                     p->prevViewProj = ClipJitter(previous.jitter) * depthInputs.prevViewProj;
+                    const char* resolve = std::getenv("PRIMAL_TAA_RESOLVE_JITTER");
+                    if (device.GetPlatform() == RHIPlatform::Vulkan && resolve &&
+                        std::strcmp(resolve, "1") == 0 && lumen::UseSurfaceTransport(RHIPlatform::Vulkan)) {
+                        // Raster depth is jittered. Resolved color is on a stable pixel grid.
+                        p->historyJitterUVX = (previous.jitter.x - actualJitter.x) * 0.5f;
+                        p->historyJitterUVY = (actualJitter.y - previous.jitter.y) * 0.5f;
+                    }
                 }
                 device.SetBufferDirtySize(s_ParamsBuf[fi],sizeof(TAAGlobalsCPU));
                 cmd->MemoryBarrier(PipelineStage::Host,PipelineStage::ComputeShader,

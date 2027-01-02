@@ -93,7 +93,7 @@ struct ScreenProbeGlobalData {
     // GlobalSDF cascade data
     math::v4   sdf_origins[3];         // offset 176
     math::v4   sdf_voxel_sizes[3];     // offset 224
-    math::v4   sdf_extents[3];         // offset 272
+    math::v4   sdf_extents[3];         // offset 272, xyz extents, [0].w Vulkan first-hit flags, [1].w owner frame tag
     math::v4   sdf_resolutions;        // offset 320: x=res0, y=res1, z=res2, w=cascadeCount
 
     // Surface Cache integration data

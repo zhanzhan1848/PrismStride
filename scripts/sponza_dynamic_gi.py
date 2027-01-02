@@ -4,6 +4,8 @@
     python3 scripts/sponza_dynamic_gi.py prepare path/to/Sponza path/to/Reference --assets EngineTest/assets
     python3 scripts/sponza_dynamic_gi.py run path/to/Reference -- <Play host> [args...]
     python3 scripts/sponza_dynamic_gi.py run --gi spgi path/to/Reference -- <Play host> [args...]
+    python3 scripts/sponza_dynamic_gi.py run --gi spgi-near --assets EngineTest/assets path/to/Reference -- <Play host> [args...]
+    python3 scripts/sponza_dynamic_gi.py run --gi ssgi-edge --assets EngineTest/assets path/to/Reference -- <Play host> [args...]
     python3 scripts/sponza_dynamic_gi.py run --gi bounce path/to/Reference -- <Play host> [args...]
 
 Prepare uses the native Vulkan Dynamic GI mode 7 sun, exposure and albedo.
@@ -145,6 +147,21 @@ def play_environment(project, gi, follow=False, *, surface_transport=True):
                 PRIMAL_VK_WORLD_BOUNCE_REFERENCE="0")
 
 
+def placement_field(assets):
+    manifest = json.loads((ROOT / "asset-manifests/sponza.json").read_text())
+    entry = next(a for a in manifest["assets"] if a["id"] == "sponza-sdf-cache")
+    path = assets / Path(entry["path"]).name
+    if not path.is_file():
+        raise ValueError(f"Missing mode 7 SDF cache at {path}. Use --assets to point to the reference assets.")
+    digest = hashlib.sha256()
+    with path.open("rb") as data:
+        for chunk in iter(lambda: data.read(1024 * 1024), b""):
+            digest.update(chunk)
+    if digest.hexdigest() != entry["sha256"]:
+        raise ValueError(f"Unexpected mode 7 SDF cache at {path}")
+    return path
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     tasks = parser.add_subparsers(dest="operation", required=True)
@@ -154,7 +171,9 @@ def main():
     build.add_argument("--assets", type=Path, default=ROOT / "EngineTest/assets")
     build.add_argument("--art", action="store_true", help="Reproduce the older art-directed reference")
     run = tasks.add_parser("run", help="Run Play with Dynamic GI reference settings and the selected GI mode")
-    run.add_argument("--gi", choices=("ssgi", "spgi", "bounce"), default="ssgi")
+    run.add_argument("--gi", choices=("ssgi", "spgi", "bounce", "spgi-near", "ssgi-edge"), default="ssgi")
+    run.add_argument("--assets", type=Path, default=ROOT / "EngineTest/assets",
+                     help="Reference asset directory with the signed SDF cache for spgi-near and ssgi-edge")
     run.add_argument("--follow", action="store_true")
     run.add_argument("project", type=Path)
     run.add_argument("command", nargs=argparse.REMAINDER)
@@ -172,15 +191,31 @@ def main():
                     "PRIMAL_TONE_KEY", "PRIMAL_TONE_CONTRAST", "PRIMAL_TONE_SAT", "PRIMAL_TONE_VIGNETTE",
                     "PRIMAL_BLOOM_INTENSITY", "SPONZA_REFERENCE", "PRIMAL_TEST_LIGHT_FILE",
                     "GI_ISOLATE", "GI_ALL_OFF", "SSGI_FORCE", "SSGI_OFF", "SSGI_SILENCE", "DDGI_SILENCE",
-                    "TONE_OFF", "TAA_OFF",
+                    "TONE_OFF", "TAA_OFF", "PRIMAL_TAA_RESOLVE_JITTER", "PRIMAL_VK_WORLD_ALBEDO_MIPS",
+                    "PRIMAL_DDGI_SYNC_DEPTH_HISTORY", "PRIMAL_SPONZA_DDGI_SCENE_FIT", "PRIMAL_SPONZA_DDGI_PLACEMENT_SDF", "SPONZA_FIT_SPACING",
+                    "PRIMAL_SSGI_HISTORY_DEPTH", "PRIMAL_SSGI_EDGE_TRACE",
                     "PRIMAL_DDGI_GATHER_BASE", "PRIMAL_DDGI_GATHER_BASE_DIV", "PRIMAL_DDGI_TEMPORAL_ALPHA",
                     "PRIMAL_VK_WORLD_BOUNCE_SAMPLES", "PRIMAL_VK_WORLD_BOUNCE_SPACING",
                     "PRIMAL_VK_WORLD_BOUNCE_REUSE", "PRIMAL_SC_TILE_SKY_OVERRIDE",
                     "DDGI_LEGACY_CONSUMERS", "DDGI_MEASURED_GEOMETRY", "DDGI_PATH_DEBUG",
                     "PRIMAL_DDGI_TRAVERSAL_AUDIT", "PRIMAL_DDGI_TRAVERSAL_AUDIT_FRAME"):
             env.pop(key, None)
-        preset = play_environment(args.project.resolve(), args.gi, args.follow,
-                                  surface_transport=env.get("PRIMAL_DDGI_SURFACE_TRANSPORT") != "0")
+        gi, _, refinement = args.gi.partition("-")
+        preset = play_environment(args.project.resolve(), gi, args.follow,
+                                  surface_transport=bool(refinement) or env.get("PRIMAL_DDGI_SURFACE_TRANSPORT") != "0")
+        # Opt-in Vulkan variants. Both use the same albedo gradients and TAA resolve.
+        if refinement:
+            try:
+                field = placement_field(args.assets.resolve())
+            except ValueError as error:
+                parser.error(str(error))
+            preset.update(PRIMAL_VK_WORLD_ALBEDO_MIPS="1", PRIMAL_TAA_RESOLVE_JITTER="1",
+                          PRIMAL_DDGI_SYNC_DEPTH_HISTORY="1", PRIMAL_SPONZA_DDGI_SCENE_FIT="1",
+                          PRIMAL_SPONZA_DDGI_PLACEMENT_SDF=str(field))
+            if gi == "spgi":
+                preset["PRIMAL_SPGI_ZERO_HIT_GEOMETRY"] = "2"
+            else:
+                preset.update(PRIMAL_SSGI_HISTORY_DEPTH="1", PRIMAL_SSGI_EDGE_TRACE="1")
         # Allow individual geometry and visibility caches to be disabled for A/B runs.
         for name in ("PRIMAL_NANITE_MIXED_STATIC", "PRIMAL_NANITE_ORDERED_63", "PRIMAL_NANITE_SKINNED_63",
                      "PRIMAL_NANITE_EARLY_MIXED", "PRIMAL_NANITE_BATCH_OPAQUE", "PRIMAL_SC_REMAP_PROJECTIONS",
@@ -191,7 +226,7 @@ def main():
         if env.get("PRIMAL_NANITE_STATIC_HZB") in ("0", "1"):
             preset["PRIMAL_NANITE_STATIC_HZB"] = env["PRIMAL_NANITE_STATIC_HZB"]
         env.update(preset)
-        if args.gi == "spgi":
+        if gi == "spgi":
             env.setdefault("PRIMAL_SPONZA_SPGI_SPACING", "16")
             env.setdefault("SCREEN_PROBE_RAYS", "8")
         return subprocess.run(args.command, env=env).returncode

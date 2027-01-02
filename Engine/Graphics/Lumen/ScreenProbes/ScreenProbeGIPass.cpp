@@ -1996,7 +1996,7 @@ ScreenProbeGIOutput ScreenProbeGIPass::AddPass(
             bool firstReady=splitIsVk && firstRequested && first_cache_ && !first_owners_.empty() && first_owners_.size()<=65536 && first_materials_!=handles::INVALID_RESOURCE && first_owner_buffers_[frameIdx]!=handles::INVALID_RESOURCE;
             for(u32 i=0;i<4 && firstReady;++i) {firstGeometry[i]=first_cache_->GetGeometryFirstHitBuffer(frameIdx,i);firstReady&=firstGeometry[i]!=handles::INVALID_RESOURCE;}
             if(firstReady) {
-                for(auto& own:first_owners_)own.w=camera_data.frame_index;
+                for (auto& own : first_owners_) own.w = camera_data.frame_index & 0x00ffffffu;
                 auto* p=device_->MapBuffer(first_owner_buffers_[frameIdx]);
                 if(p) {std::memcpy(p,first_owners_.data(),first_owners_.size()*16);device_->UnmapBuffer(first_owner_buffers_[frameIdx]);} else firstReady=false;
             }
@@ -2024,7 +2024,8 @@ ScreenProbeGIOutput ScreenProbeGIPass::AddPass(
                 }
             }
             if(!spatialGeometryReady) for(auto& b:spatialGeometry)b=dummy_buffer_;
-            if(!firstReady) for(auto& b:firstGeometry)b=dummy_buffer_;
+            if (params_.require_measured_transport && !spatialGeometryReady) firstReady = false;
+            if (!firstReady) for (auto& b : firstGeometry) b = dummy_buffer_;
             const bool firstOwner=firstReady && std::strcmp(firstEnv,"2")==0 && first_cache_->GetCardGenerator().HasOwnerCardDirectory();
             // no-op，停在 SRO 时发转换。
             auto EnsureStorageWritable = [&](ResourceHandle tex) {
@@ -2165,9 +2166,9 @@ ScreenProbeGIOutput ScreenProbeGIPass::AddPass(
                     surface_cache_available_ ? static_cast<float>(surface_cache_atlas_size_) : 0.0f,
                     static_cast<float>(surface_cache_card_count_),
                     surface_cache_available_ ? 1.0f : 0.0f,
-                    // F5: jitter world-space amplitude clamp (read by Place;
-                    // 0 disables together with a negative seed).
-                    params_.enable_jitter ? params_.jitter_max_world : 0.0f
+                    // Preserve the established fixed placement. The ray sequence
+                    // still rotates per frame. Geometry flags are not a jitter radius.
+                    0.0f
                 };
 
                 // T2.2: DDGI probe fallback params for miss rays
@@ -2181,7 +2182,9 @@ ScreenProbeGIOutput ScreenProbeGIPass::AddPass(
                 gd.wrc_fb[1] = {wrc_counts_.x, wrc_counts_.y, wrc_counts_.z,
                                 wrc_available_ ? 1.0f : 0.0f};
 
-                gd.surface_cache_params.w=float((firstReady?1u:0u)|(firstOwner?4u:0u));
+                // Exactly representable even with the direction jitter seed disabled.
+                gd.sdf_extents[1].w = static_cast<float>(camera_data.frame_index & 0x00ffffffu);
+                gd.sdf_extents[0].w = static_cast<float>((firstReady ? 1u : 0u) | (firstOwner ? 4u : 0u));
                 // T5.1: HZB near-field march params (SSGI/SSR near-far convention).
                 gd.hzb_params = {0.1f, 1000.0f,
                                  (!skipHZB && hzb_trace_pipeline_ != handles::INVALID_PIPELINE &&
@@ -2751,7 +2754,8 @@ ScreenProbeGIOutput ScreenProbeGIPass::AddPass(
                             {27, DescriptorType::StorageBuffer, firstGeometry[1], 1, splitIsVk && firstReady ? first_cache_->GeometryBufferRange(frameIdx,1) : ~0ull},
                             {28, DescriptorType::StorageBuffer, firstGeometry[2], 1, splitIsVk && firstReady ? first_cache_->GeometryBufferRange(frameIdx,2) : ~0ull},
                             {29, DescriptorType::StorageBuffer, firstGeometry[3], 1, splitIsVk && firstReady ? first_cache_->GeometryBufferRange(frameIdx,3) : ~0ull},
-                            {30,DescriptorType::StorageBuffer,firstReady?first_owner_buffers_[frameIdx]:dummy_buffer_},
+                            {30, DescriptorType::StorageBuffer, firstReady ? first_owner_buffers_[frameIdx] : dummy_buffer_,
+                             1, firstReady ? first_owners_.size() * sizeof(math::u32v4) : ~0ull},
                             {31,DescriptorType::StorageBuffer,firstReady?first_materials_:dummy_buffer_},
                         };
                         UpdateDescriptorSet(device_, finalize_ds_[frameIdx], finParams, 32);
@@ -2968,7 +2972,7 @@ ScreenProbeGIOutput ScreenProbeGIPass::AddPass(
                     math::m4x4 prev_view_projection;
                     u32 totalProbes; float alpha; float posThreshold; float normalThreshold;
                     float clampScale; float maxGradient; u32 gridW; u32 gridH;
-                    float mode; float pad_;
+                    float mode; float stabilizeConfidence;
                 };
                 // F3 (M7): strategy → shader mode. EMA=0 (default, behavior
                 // unchanged), EMAVarianceClamp=1 (+ neighborhood AABB clamp),
@@ -2992,7 +2996,7 @@ ScreenProbeGIOutput ScreenProbeGIPass::AddPass(
                         camera_data.prev_proj_matrix * camera_data.prev_view_matrix,
                     slot_count_, temporalAlpha, 0.5f, 0.5f, 2.0f, 2.0f,
                     tier3_enabled_ ? grid_width_ * 4u : grid_width_, grid_height_,
-                    temporalMode, params_.require_measured_transport ? 1.0f : 0.0f};
+                    temporalMode, params_.require_measured_transport ? (firstOwner ? 2.0f : 1.0f) : 0.0f};
 
                 // Vulkan reads the pool UBO (binding 5); Metal uses setBytes below.
                 {
@@ -3071,7 +3075,8 @@ ScreenProbeGIOutput ScreenProbeGIPass::AddPass(
                 if (measuredVisibility && (camera_data.frame_index < 6u || camera_data.frame_index % 120u == 0u)) {
                     PRIMAL_LOG_STREAM(Info, "Render") << "[MeasuredVisibility] frame=" << camera_data.frame_index
                         << " spatial_flags=" << scb.flags << " slot=" << frameIdx
-                        << " geometry_ready=" << spatialGeometryReady;
+                        << " geometry_ready=" << spatialGeometryReady
+                        << " first_ready=" << firstReady << " owner_ready=" << firstOwner;
                 }
                 if (lumencompare::enabled)
                     lumencompare::Output(device_, cmd, "ScreenProbe.spatial", "constants", spatial_cb_[frameIdx], true);

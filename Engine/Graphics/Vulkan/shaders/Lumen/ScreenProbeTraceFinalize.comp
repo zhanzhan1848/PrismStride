@@ -415,6 +415,66 @@ void spgiStatRecord(uint probeIdx, uint branch, vec3 radiance, float cosTheta) {
     atomicAdd(spgi_stats[branch][bucket].w, cosQ);
 }
 
+#ifdef PRIMAL_SURFACE_TRANSPORT
+// Use the same four independently qualified, texel-centred samples as DDGI.
+// Every tap must be on the first hit's plane and inside its card footprint.
+#define SPGI_OPAQUE_OWNER
+#define depth_atlas surface_cache_depth
+#define lighting_atlas surface_cache_lighting
+#include "DDGIMeasuredOwnerCandidate.glsl"
+#undef lighting_atlas
+#undef depth_atlas
+#undef SPGI_OPAQUE_OWNER
+
+bool nearSurfaceRadiance(vec3 pos, vec3 normal, vec3 rayDir, out vec3 light,
+                         out vec4 tracePoint, out uint evaluated) {
+    tracePoint = vec4(pos, 0.0);
+    evaluated = 0u;
+    light = vec3(0.0);
+    if (global.surface_cache_params.z <= 0.5 ||
+        any(notEqual(textureSize(surface_cache_depth, 0), textureSize(surface_cache_albedo, 0))))
+        return false;
+    // Restart at the receiver, not at the SDF's quarter-voxel bias, which can
+    // already be beyond a curtain. Past the first DDGI cell use the far field.
+    float reach = min(global.trace_params.x, global.ddgi_fb[0].w);
+    if (!(reach > 0.006)) return false;
+    vec3 start = pos + normal * 0.006;
+    uint owner, primitive;
+    float t;
+    vec3 n, a, e1, e2;
+    int status = geometryFirstHit(start, rayDir, 0.0002, reach, t, owner, primitive, n, a, e1, e2);
+    if (status == 1) tracePoint = vec4(start + t * rayDir, t);
+    if (status != 1 || dot(n, n) < 0.5 || dot(n, rayDir) >= 0.0 ||
+        owner >= zeroOwners.data.length() || owner >= cardLookup.data.length() / 12u)
+        return false;
+    uvec4 row = zeroOwners.data[owner];
+    if (row.y != 1u || row.z != owner || row.w != uint(global.sdf_extents[1].w) ||
+        row.x >= zeroMaterials.data.length() / 3u) return false;
+    // Only tangent frames and the three texture page selectors affect neither
+    // coverage nor transmission. All unknown flags fail closed.
+    const uint safeMask = 0x8u | (7u << 24u);
+    if ((zeroMaterials.data[row.x * 3u + 2u].w & ~safeMask) != 0u) return false;
+
+    uint begin = cardLookup.data[owner * 12u + 10u];
+    uint end = cardLookup.data[owner * 12u + 11u];
+    if (end > min(uint(cards.data.length()), uint(global.surface_cache_params.y))) return false;
+    vec3 hit = start + t * rayDir;
+    float best = 1e30;
+    for (uint i = begin; i < end; ++i) {
+        vec3 sampleLight;
+        float key;
+        uint reason;
+        ++evaluated;
+        if (ddgiMeasuredOwnerCandidate(cards.data[i], owner, true, hit, n, rayDir,
+                                       sampleLight, key, reason) && key < best) {
+            light = sampleLight;
+            best = key;
+        }
+    }
+    return best < 1e30;
+}
+#endif
+
 void screen_probe_trace_finalize() {
     uint global_id = gl_GlobalInvocationID.x;
     uint gridW = uint(global.grid_params.x);
@@ -447,7 +507,7 @@ void screen_probe_trace_finalize() {
     }
 
     const bool measuredVisibility = global.tier_counts.w > 0.5;
-    const uint zeroFlags=uint(global.surface_cache_params.w);
+    const uint zeroFlags = uint(global.sdf_extents[0].w);
     vec4 posData = probePositions.data[probeIdx];
     vec4 normData = probeNormals.data[probeIdx];
     if (posData.w <= 0.0) {
@@ -489,6 +549,7 @@ void screen_probe_trace_finalize() {
     bool useWorldFallback = false;
     uint scRejectReason = 5u; // no validation path / unknown
     uint auditEvalCount = 0u, auditBounds = 0u, auditOrient = 0u, auditDepth = 0u;
+    vec4 auditedHit = vec4(origin + rayDir * max(hit.x, 0.0), hit.x);
     uint auditCardSlot = 0xFFFFFFFFu;
     if (global.diag_params.x > 5.5 && global.diag_params.x < 6.5) {
         uint px = probeIdx % gridW, py = probeIdx / gridW;
@@ -546,6 +607,22 @@ void screen_probe_trace_finalize() {
         vec3 zeroN=vec3(0),zeroA=vec3(0),zeroE1=vec3(0),zeroE2=vec3(0);
         uint zeroStatus=0u;
         float firstT=-1.0;
+#ifdef PRIMAL_SURFACE_TRANSPORT
+        // At t=0 the launch voxel cannot prove a card identity. A failed
+        // geometry query goes to the visibility-weighted world estimate.
+        if ((zeroFlags & 4u) != 0u && hit.x == 0.0) {
+            usedSurfaceCache = nearSurfaceRadiance(probePos, probeNormal, rayDir, radiance,
+                                                   auditedHit, auditEvalCount);
+            if (usedSurfaceCache) scRejectReason = 0u;
+            if (global.diag_params.x > 0.5) {
+                if (auditEvalCount > 0u) atomicAdd(fail_stats[0], auditEvalCount);
+                if (usedSurfaceCache) {
+                    atomicAdd(fail_stats[4], 1u);
+                    atomicAdd(fail_stats[9], 1u);
+                }
+            }
+        } else
+#endif
         for(uint zeroAttempt=0u;zeroAttempt<3u;++zeroAttempt) {
         if(zeroAttempt==1u) {
             if(usedSurfaceCache || (zeroFlags&1u)==0u || hit.x!=0.0)break;
@@ -556,7 +633,7 @@ void screen_probe_trace_finalize() {
             // uncertain winding keep the original estimate; do not skip them.
             if(first!=1 || dot(zeroN,zeroN)<0.5 || dot(zeroN,rayDir)>=0.0 || zeroOwner>=zeroOwners.data.length())break;
             uvec4 own=zeroOwners.data[zeroOwner];
-            if(own.y!=1u || own.z!=zeroOwner || own.w!=uint(global.camera_position.w) || own.x>=zeroMaterials.data.length()/3u) {zeroStatus=5u;break;}
+            if(own.y!=1u || own.z!=zeroOwner || own.w!=uint(global.sdf_extents[1].w) || own.x>=zeroMaterials.data.length()/3u) {zeroStatus=5u;break;}
             if(zeroMaterials.data[own.x*3u+2u].w!=0u) {zeroStatus=6u;break;}
             if(global.cache_params.x>0. && firstT>global.cache_params.x) {zeroStatus=7u;break;}
             hitPos=origin+rayDir*firstT;hitNormalHint=zeroN;zeroStatus=8u;
@@ -1117,7 +1194,7 @@ void screen_probe_trace_finalize() {
 
     if (auditCardSlot != 0xFFFFFFFFu) {
             uint slot = auditCardSlot;
-            audit_samples[slot][0] = vec4(origin + rayDir * max(hit.x, 0.0), hit.x);
+            audit_samples[slot][0] = auditedHit;
             audit_samples[slot][1] = vec4(probePos, float(probeIdx));
             float reason = hit.w == 2.0 ? float(scRejectReason)
                          : (hit.w == 1.0 ? -1.0 : (hit.w == 3.0 ? -3.0 : -4.0));

@@ -44,6 +44,11 @@ bool ddgiMeasuredOwnerCandidate(SurfaceCacheCard card, uint owner, bool ownerKno
             reject = 15u;
             continue;
         }
+#ifdef SPGI_OPAQUE_OWNER
+        // A depth match is not coverage for a cutout or a transmissive tap.
+        uint tag = uint(round(clamp(texelFetch(surface_cache_albedo, p, 0).a, 0.0, 1.0) * 255.0));
+        if ((tag & 0xf8u) != 0x80u) continue;
+#endif
         vec4 light = texelFetch(lighting_atlas, p, 0);
         if (light.a <= 0.5 || any(isnan(light)) || any(isinf(light))) continue;
         radiance += contribution * light.rgb;

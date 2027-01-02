@@ -7,6 +7,7 @@
 #include "Graphics/RHI/Core/RHITypes.h"
 #include "Graphics/RenderGraph/RenderGraph.h"
 #include "Graphics/RenderPipeline/RenderPasses/PostProcess/TAAPass.h"
+#include "Graphics/RenderPipeline/PipelineQualityConfig.h"
 
 #if defined(ENABLE_VULKAN) && ENABLE_VULKAN
 #include "Graphics/RHI/Platforms/Vulkan/VulkanDevice.h"
@@ -177,7 +178,8 @@ struct Scenario {
   PostProcess::TAADepthInputs depthInputs{};depthInputs.require_raster_jitter=true;depthInputs.currDepth=current;depthInputs.prevDepth=n==118?handles::INVALID_RESOURCE:previous;depthInputs.previous_depth_frame=fault==3?n-2:n-1;depthInputs.current_depth_rg=producer.depth;
   for(u32 i=0;i<4;++i){set_column(depthInputs.currInvViewProj,i,v4{0,0,0,0});set_column(depthInputs.prevViewProj,i,v4{0,0,0,0});}set_elem(depthInputs.currInvViewProj,0,0,1.f);set_elem(depthInputs.currInvViewProj,1,1,1.f);set_elem(depthInputs.currInvViewProj,2,2,1.f);set_elem(depthInputs.currInvViewProj,3,3,1.f);depthInputs.prevViewProj=depthInputs.currInvViewProj;
   if(fault!=1)depthInputs.raster_jitter_provider=[&](prism::math::v2& out){++calls;if(!published)return false;out=jitter;if(fault==2)out.x=std::numeric_limits<float>::quiet_NaN();return true;};
-  auto out=PostProcess::AddTAAPass(graph,in,vel,w,h,n,fault==4?nullptr:&depthInputs).output;graph.MarkAsOutput(out);check(calls==0,"Raster provider must not run during graph construction");if(buildOnly)return {};
+  prism::graphics::TAAConfig config{}; config.compensate_resolve_jitter = label=="ConfigResolveJitter";
+  auto out=PostProcess::AddTAAPass(graph,in,vel,w,h,n,fault==4?nullptr:&depthInputs,true,config).output;graph.MarkAsOutput(out);check(calls==0,"Raster provider must not run during graph construction");if(buildOnly)return {};
   auto command=f.base->CreateCommandBuffer(CommandQueueType::Graphics);auto* cmd=f.vk->GetCommandBuffer(command);check(cmd&&cmd->Reset()&&cmd->Begin(),"Begin RG command");graph.Compile();graph.Execute(cmd);auto* resource=graph.GetResource(out);check(resource!=nullptr,"Actual TAA output RG");prism::graphics::lumencompare::Output(f.base,cmd,"Test.Output","Output",resource->GetPhysicalHandle(),false,ResourceState::CopySource);check(cmd->End()&&cmd->Submit()&&cmd->WaitForCompletion(),"Submit actual TAA RG");f.base->DestroyCommandBuffer(command);check(fault==1||fault==4?calls==0:calls==1,"Exec-only raster provider call count");
   Capture result;for(auto& item:prism::graphics::lumencompare::items){check(item.staging!=handles::INVALID_RESOURCE,"Every selected actual diagnostic resource staged");auto* p=f.base->MapBuffer(item.staging,0,item.bytes);check(p!=nullptr,"Map actual pre-dispatch observer copy");result.data[item.name]=std::vector<u8>(static_cast<u8*>(p),static_cast<u8*>(p)+item.bytes);f.base->UnmapBuffer(item.staging);}
   check(prism::graphics::lumencompare::Drain(f.base,n,n+1),"Actual producer diagnostic Drain");std::ifstream mf(dir/("frame-"+ord)/"taa-inputs.json");check(bool(mf),"Actual execution identity sidecar");result.meta=std::string(std::istreambuf_iterator<char>(mf),{});return result;
@@ -192,10 +194,25 @@ void valid(const Capture& c,u32 n,u32 w,u32 h,bool yRamp){
  const float dx=(p.x-j.x)*w*.5f,dy=-(p.y-j.y)*h*.5f;float worst=0;for(u32 y=3;y<h-3;++y)for(u32 x=3;x<w-3;++x){float sx=x+dx,sy=y+dy;u32 ix=u32(std::floor(sx)),iy=u32(std::floor(sy));float fx=sx-ix,fy=sy-iy;float prior=(1-fy)*((1-fx)*channel(c,"HistoryColor",ix,iy,w)+fx*channel(c,"HistoryColor",ix+1,iy,w))+fy*((1-fx)*channel(c,"HistoryColor",ix,iy+1,w)+fx*channel(c,"HistoryColor",ix+1,iy+1,w));float current=channel(c,"CurrentHDR",x,y,w);float expected=.9f*prior+.1f*current,got=channel(c,"Output",x,y,w);float bound=std::max(.0001f,std::abs(expected)*.0011f);check(std::abs(got-expected)<bound,"Real shader output follows correct fractional historyUV and existing EMA");worst=std::max(worst,std::abs(got-expected));}
  std::cout<<"{\"frame\":"<<n<<",\"history_offset_pixels\":["<<dx<<','<<dy<<"],\"max_abs_output_error\":"<<worst<<",\"axis\":\""<<(yRamp?'Y':'X')<<"\"}\n";
 }
-void registerTests(){auto suite=std::make_shared<TestSuite>("VulkanTAAJitterContract");const char* names[]={"ActualDepthCBAndHistoryUV_X","ActualDepthCBAndHistoryUV_Y","MissingRasterProvider","NonfiniteRasterProvider","WrongPreviousDepthFrame","ChangedCurrentDepthSource","PreviousDepthSizeMismatch","ResetInvalidatesHistory","GraphBuildWithoutExecution","ThreeSlotWrapIdentity","ResizeInvalidatesHistory","LegacyVelocityOnlyAccumulation"};for(int mode=0;mode<12;++mode)suite->AddTestCase(TestCase(names[mode],[=]{PostProcess::ResetTAAHistory();Scenario s(mode==1||mode==11);std::string label=names[mode];fresh(s.frame(label,118,mode==11?4:0));if(mode==5)s.current=s.depth(DataFormat::D32_Float,32,32);if(mode==6)s.previous=s.depth(DataFormat::R32_Float,16,32);if(mode==7)PostProcess::ResetTAAHistory();if(mode==11){
+void registerTests(){auto suite=std::make_shared<TestSuite>("VulkanTAAJitterContract");
+ suite->AddTestCase(TestCase("ConfigResolveJitter",[]{
+    primaltest::UnsetEnv("PRIMAL_TAA_RESOLVE_JITTER");
+    PostProcess::ResetTAAHistory();
+    Scenario s(false);
+    fresh(s.frame("ConfigResolveJitter",118));
+    const auto frame = s.frame("ConfigResolveJitter",119);
+    float offsets[2]{};
+    std::memcpy(offsets, frame.data.at("Parameters").data()+24, sizeof(offsets));
+    auto j = prism::graphics::utils::GetJitterOffset(119,s.w,s.h);
+    auto p = prism::graphics::utils::GetJitterOffset(118,s.w,s.h);
+    check(offsets[0]==(p.x-j.x)*0.5f && offsets[1]==(j.y-p.y)*0.5f, "Configured history UV delta");
+    PostProcess::ShutdownTAAPass(*s.f.base);
+    return TestResult::Passed;
+ }));
+ const char* names[]={"ActualDepthCBAndHistoryUV_X","ActualDepthCBAndHistoryUV_Y","MissingRasterProvider","NonfiniteRasterProvider","WrongPreviousDepthFrame","ChangedCurrentDepthSource","PreviousDepthSizeMismatch","ResetInvalidatesHistory","GraphBuildWithoutExecution","ThreeSlotWrapIdentity","ResizeInvalidatesHistory","LegacyVelocityOnlyAccumulation"};for(int mode=0;mode<12;++mode)suite->AddTestCase(TestCase(names[mode],[=]{PostProcess::ResetTAAHistory();Scenario s(mode==1||mode==11);std::string label=names[mode];fresh(s.frame(label,118,mode==11?4:0));if(mode==5)s.current=s.depth(DataFormat::D32_Float,32,32);if(mode==6)s.previous=s.depth(DataFormat::R32_Float,16,32);if(mode==7)PostProcess::ResetTAAHistory();if(mode==11){
  s.color=s.texture(DataFormat::RGBA16_Float,32,32,[](u32,u32 y,u8* p){for(u32 k=0;k<4;++k){u16 v=float_to_half(k==3?1.f:.375f+.25f*y);std::memcpy(p+2*k,&v,2);}},8);
  s.velocity=s.texture(DataFormat::RG16_Float,32,32,[](u32,u32,u8* p){u16 v[2]={float_to_half(0),float_to_half(2.f/32)};std::memcpy(p,v,4);},4);
  auto c=s.frame(label,119,4);float invalid;u32 depth;std::memcpy(&invalid,c.data.at("Parameters").data()+16,4);std::memcpy(&depth,c.data.at("Parameters").data()+20,4);check(invalid==0&&depth==0,"Legacy velocity-only retains actual history accumulation");check(integer(c.meta,"history_valid")==1&&integer(c.meta,"history_written_frame")==118,"Legacy actual history identity");for(u32 y=3;y<29;++y)for(u32 x=3;x<29;++x){float expected=.9f*channel(c,"HistoryColor",x,y+1,32)+.1f*channel(c,"CurrentHDR",x,y,32);check(std::abs(channel(c,"Output",x,y,32)-expected)<std::abs(expected)*.0011f,"Legacy actual NDC velocity reprojects and blends prior output");}
  }else if(mode==8){s.frame(label,119,0,true);fresh(s.frame(label,120));}else if(mode==10){Scenario resized(false,17);fresh(resized.frame(label,119));}else{auto c=s.frame(label,119,mode==2?1:mode==3?2:mode==4?3:0);if(mode>=2&&mode<=7)fresh(c);else valid(c,119,s.w,s.h,s.yRamp);if(mode==9){valid(s.frame(label,120),120,s.w,s.h,s.yRamp);valid(s.frame(label,121),121,s.w,s.h,s.yRamp);}}return TestResult::Passed;}));TestRunner::RegisterTestSuite(suite);}
 }
-int main(){registerTests();const auto s=TestRunner::RunAllSuites();auto& f=gpu();if(f.base){f.base->Shutdown();f.base=nullptr;f.vk=nullptr;}return s.totalTests==12&&s.passedTests==12&&s.failedTests==0&&s.skippedTests==0?0:1;}
+int main(){registerTests();const auto s=TestRunner::RunAllSuites();auto& f=gpu();if(f.base){f.base->Shutdown();f.base=nullptr;f.vk=nullptr;}return s.totalTests==13&&s.passedTests==13&&s.failedTests==0&&s.skippedTests==0?0:1;}

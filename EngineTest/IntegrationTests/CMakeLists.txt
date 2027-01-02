@@ -678,12 +678,13 @@ if(APPLE)
 
     # 22. TestRenderPipelineAPI (Phase 5 RenderPipeline C ABI + schema-only Bloom/TAA)
     # Validates pass toggles, pass info, settings round-trip, ParamDescriptor table.
-    # No engine init needed — uses static pipeline table and pre-init getters.
+    # Pre-init getters plus a live settings round trip.
     add_executable(TestRenderPipelineAPI
         "TestRenderPipelineAPI.cpp"
         ${COMMON_HEADERS}
     )
     setup_test_target(TestRenderPipelineAPI)
+    target_compile_options(TestRenderPipelineAPI PRIVATE -fno-fast-math)
     target_link_libraries(TestRenderPipelineAPI PRIVATE EngineDLL)
 
     # 23. TestMiscRenderingAPIs (Phase 5 C ABI round-trip for DebugDraw/RenderTarget/PCG)

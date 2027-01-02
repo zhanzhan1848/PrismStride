@@ -85,6 +85,24 @@ void PipelineQualityConfig::SetPassEnabled(RenderPassID id, bool enabled) {
 // PipelineQualityConfig — FromPreset
 // ============================================================================
 
+void ApplyMeasuredSurfaceTransportProfile(RenderPipelineSettings& settings) {
+    auto& config = settings.lumen;
+    settings.quality.enable_ddgi = settings.quality.enable_surface_cache = true;
+    settings.quality.enable_screen_probes = settings.quality.enable_ssgi = true;
+    config.axes.use_surface_cache = config.axes.use_ddgi_volume = config.axes.use_screen_probes = true;
+    config.axes.propagate_sc_to_ddgi = config.axes.fallback_spgi_to_ddgi = true;
+    settings.quality.enable_world_albedo_mips = true;
+    settings.taa.compensate_resolve_jitter = true;
+    config.ssgi_use_history_depth = config.ssgi_enable_edge_trace = true;
+    config.screen_probes_near_field_mode = 2;
+    config.ddgi_use_surface_transport = config.ddgi_sync_depth_history = true;
+    config.ddgi_enable_placement_sdf = true;
+    config.ddgi_fit_to_bounds = config.ddgi_fit_bounds_auto = true;
+    if (!config.surface_cache_capture_budget)
+        config.surface_cache_capture_budget = lumen::LumenConfig{}.surface_cache_capture_budget;
+    config.ddgi_rays_per_probe = 128;
+}
+
 PipelineQualityConfig PipelineQualityConfig::FromPreset(lumen::LumenQualityPreset p) {
     PipelineQualityConfig cfg;
     cfg.preset = p;
@@ -261,6 +279,16 @@ static const ParamDescriptor kParams[] = {
     {"Enable SSAO",             "Passes",  ParamType::Bool, {0,1,1},     OFF(quality.enable_ssao),              SZ(quality.enable_ssao),              nullptr},
     {"Enable DDGI",             "Passes",  ParamType::Bool, {0,1,1},     OFF(quality.enable_ddgi),              SZ(quality.enable_ddgi),              nullptr},
     {"Enable SurfaceCache",     "Passes",  ParamType::Bool, {0,1,1},     OFF(quality.enable_surface_cache),     SZ(quality.enable_surface_cache),     nullptr},
+    {"DDGI Auto Bounds", "DDGI", ParamType::Bool, {0,1,1}, OFF(lumen.ddgi_fit_bounds_auto), SZ(lumen.ddgi_fit_bounds_auto), nullptr},
+    {"DDGI Fit To Bounds", "DDGI", ParamType::Bool, {0,1,1}, OFF(lumen.ddgi_fit_to_bounds), SZ(lumen.ddgi_fit_to_bounds), nullptr},
+    {"DDGI Placement SDF", "DDGI", ParamType::Bool, {0,1,1}, OFF(lumen.ddgi_enable_placement_sdf), SZ(lumen.ddgi_enable_placement_sdf), nullptr},
+    {"DDGI Sync Depth History", "DDGI", ParamType::Bool, {0,1,1}, OFF(lumen.ddgi_sync_depth_history), SZ(lumen.ddgi_sync_depth_history), nullptr},
+    {"DDGI Surface Transport", "DDGI", ParamType::Bool, {0,1,1}, OFF(lumen.ddgi_use_surface_transport), SZ(lumen.ddgi_use_surface_transport), nullptr},
+    {"Screen Probe Near Field", "GI", ParamType::UInt, {0,2,1}, OFF(lumen.screen_probes_near_field_mode), SZ(lumen.screen_probes_near_field_mode), nullptr},
+    {"TAA Resolve Jitter", "TAA", ParamType::Bool, {0,1,1}, OFF(taa.compensate_resolve_jitter), SZ(taa.compensate_resolve_jitter), nullptr},
+    {"SSGI Edge Trace", "SSGI", ParamType::Bool, {0,1,1}, OFF(lumen.ssgi_enable_edge_trace), SZ(lumen.ssgi_enable_edge_trace), nullptr},
+    {"SSGI History Depth", "SSGI", ParamType::Bool, {0,1,1}, OFF(lumen.ssgi_use_history_depth), SZ(lumen.ssgi_use_history_depth), nullptr},
+    {"World Albedo Mips", "Passes", ParamType::Bool, {0,1,1}, OFF(quality.enable_world_albedo_mips), SZ(quality.enable_world_albedo_mips), nullptr},
     {"Enable SSGI",             "Passes",  ParamType::Bool, {0,1,1},     OFF(quality.enable_ssgi),              SZ(quality.enable_ssgi),              nullptr},
     {"Enable ScreenProbes",     "Passes",  ParamType::Bool, {0,1,1},     OFF(quality.enable_screen_probes),     SZ(quality.enable_screen_probes),     nullptr},
     {"Enable VolumePass",       "Passes",  ParamType::Bool, {0,1,1},     OFF(quality.enable_volume_pass),       SZ(quality.enable_volume_pass),       nullptr},

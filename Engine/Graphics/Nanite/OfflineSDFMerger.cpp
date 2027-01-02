@@ -1,4 +1,6 @@
+#include <bit>
 #include "OfflineSDFMerger.h"
+#include "PlacementSdfDiscovery.h"
 #include "CommonHeaders.h"
 // P4c: Vulkan 上传路径仅在 ENABLE_VULKAN 下编译(修 OFF 构建未守卫问题)
 #if defined(ENABLE_VULKAN) && ENABLE_VULKAN
@@ -1036,6 +1038,7 @@ bool OfflineSDFMerger::LoadFromCache(rhi::RHIDeviceBase* device, const char* cac
         u32  _pad;
         u64  texelCount;
     };
+    static_assert(sizeof(CacheHeader) == PlacementSdfHeaderSize);
     std::ifstream in(cachePath, std::ios::binary);
     if (!in) return false;
 
@@ -1045,28 +1048,26 @@ bool OfflineSDFMerger::LoadFromCache(rhi::RHIDeviceBase* device, const char* cac
     // differ, so accept only v2 caches whose encoding matches this merger's.
     const bool hdrOk = std::memcmp(hdr.magic, geometry_decode_?"PGSDFG01":(hit_evidence_?"PGSDFE01":"PGSDFC02"), 8) == 0 && (!hit_evidence_ || hdr._pad==1u);
     const bool flagsOk = (hdr.flags & 1u) == (signed_encoding_ ? 1u : 0u);
-    if (!in || !hdrOk || !flagsOk ||
-        hdr.res != GLOBAL_RES || hdr.texelCount != (u64)GLOBAL_RES * GLOBAL_RES * GLOBAL_RES) {
-        PRIMAL_LOG_STREAM(Error, "Render") << "[OfflineSDFMerger] Cache stale/invalid: " << cachePath
-                  << (hdrOk ? (flagsOk ? " (geometry)" : " (encoding mismatch)") : " (magic)")
-                  << std::endl;
-        return false;
-    }
+    const auto finite = [](float v) { return (std::bit_cast<u32>(v) & 0x7f800000u) != 0x7f800000u; };
+    if (!in || !hdrOk || !flagsOk || !finite(hdr.voxel) || hdr.voxel <= 0 ||
+        hdr.res != GLOBAL_RES || hdr.texelCount != (u64)GLOBAL_RES * GLOBAL_RES * GLOBAL_RES) return false;
+    for (int axis = 0; axis < 3; ++axis)
+        if (!finite(hdr.origin[axis]) || !finite(hdr.extent[axis]) || hdr.extent[axis] <= 0) return false;
 
     const u32 channels=hit_evidence_?2u:1u;
+    const auto payloadBytes = static_cast<std::streamsize>(hdr.texelCount * channels * sizeof(u16));
+    in.seekg(0, std::ios::end);
+    if (in.tellg() < std::streamoff(sizeof hdr) + payloadBytes) return false;
+    in.seekg(sizeof hdr, std::ios::beg);
     std::vector<u16> globalData(hdr.texelCount*channels);
-    in.read(reinterpret_cast<char*>(globalData.data()),
-            (std::streamsize)(hdr.texelCount * channels * sizeof(u16)));
-    if (!in) {
-        PRIMAL_LOG_STREAM(Error, "Render") << "[OfflineSDFMerger] Cache truncated: " << cachePath << std::endl;
-        return false;
-    }
+    in.read(reinterpret_cast<char*>(globalData.data()), payloadBytes);
+    if (!in) return false;
 
     math::set_component(origin_, 0, hdr.origin[0]); math::set_component(origin_, 1, hdr.origin[1]); math::set_component(origin_, 2, hdr.origin[2]);
     math::set_component(extent_, 0, hdr.extent[0]); math::set_component(extent_, 1, hdr.extent[1]); math::set_component(extent_, 2, hdr.extent[2]);
     voxel_size_ = hdr.voxel;
 
-    PRIMAL_LOG_STREAM(Error, "Render") << "[OfflineSDFMerger] Loaded cache: " << cachePath << " ("
+    PRIMAL_LOG_STREAM(Info, "Render") << "[OfflineSDFMerger] Loaded cache: " << cachePath << " ("
               << (hdr.texelCount * channels * sizeof(u16)) / (1024 * 1024) << " MB)" << std::endl;
     return UploadGlobal(device_, globalData.data());
 }

@@ -561,7 +561,8 @@ bool RenderSceneSnapshot::Rebind(const RenderScene& scene, std::optional<u64> ex
     const auto& resources = nanite::NaniteResourceManager::Get();
     const u64 epoch = resources.ResourceEpoch();
     u64 revision{};
-    const auto proxies = scene.CopyProxies(&revision);
+    u64 layoutRevision{};
+    const auto proxies = scene.CopyProxies(&revision, &layoutRevision);
     if (expectedRevision && revision != *expectedRevision) return false;
 
     utl::vector<InstanceData> instances;
@@ -656,6 +657,7 @@ bool RenderSceneSnapshot::Rebind(const RenderScene& scene, std::optional<u64> ex
     geometry_signature_ = geometry_signature;
     source_scene_id_ = scene.SceneIdentity();
     source_revision_ = revision;
+    layout_revision_ = layoutRevision;
     resource_epoch_ = epoch;
     pending_geometry_count_ = pendingGeometry;
     PublishSkinning();
@@ -863,6 +865,7 @@ bool RenderSceneSnapshot::UpdateInstances(const RenderScene& scene,
     PublishSkinning();
     previous_transforms_ = std::move(changedInstances);
     source_revision_ = revision;
+    layout_revision_ = layoutRevision;
     last_update_was_partial_ = !transition && (motion_upload_ || !dirty_entities.empty());
     if (motion_upload_ && !transition)
         PRIMAL_LOG_STREAM(Info, "Render") << "[SnapshotMotion] revision=" << revision

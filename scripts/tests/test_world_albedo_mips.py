@@ -7,6 +7,8 @@ import sys
 import tempfile
 import unittest
 
+from scripts.sponza_dynamic_gi import refinement_options
+
 # The shader generator is also a stand-alone script with sibling imports.
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 try:
@@ -24,6 +26,12 @@ def fragments():
         yield surface, "Full", plain
         yield surface, "Shaded", raster
         yield surface, "Opaque", player.opaque_fragment(raster, surface)
+
+
+class RefinementOptions(unittest.TestCase):
+    def test_both_refinements_enable_world_mips(self):
+        for gi in ("spgi", "ssgi"):
+            self.assertEqual(refinement_options(gi, "1")["PRIMAL_VK_WORLD_ALBEDO_MIPS"], "1")
 
 
 class WorldAlbedoMips(unittest.TestCase):

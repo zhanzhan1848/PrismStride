@@ -6,7 +6,16 @@ import subprocess
 import tempfile
 import unittest
 
+from scripts.sponza_dynamic_gi import refinement_options
+
 from scripts.build_surface_transport_spv import build_surface_transport
+
+
+class RefinementOptions(unittest.TestCase):
+    def test_history_and_edge_are_ssgi_only(self):
+        for key in ("PRIMAL_SSGI_HISTORY_DEPTH", "PRIMAL_SSGI_EDGE_TRACE"):
+            self.assertEqual(refinement_options("ssgi", "1")[key], "1")
+            self.assertNotIn(key, refinement_options("spgi", "1"))
 
 
 @unittest.skipUnless(all(shutil.which(t) for t in ("glslangValidator", "spirv-val", "spirv-dis")),

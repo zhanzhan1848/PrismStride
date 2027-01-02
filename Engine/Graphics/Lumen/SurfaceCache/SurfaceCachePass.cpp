@@ -757,7 +757,7 @@ bool SurfaceCachePass::Initialize(RHIDeviceBase* device, const LumenConfig& conf
 
     device_ = device;
     surface_transport_ = world_lights_ && shadow_atlas_ &&
-        UseSurfaceTransport(device_->GetPlatform()) && WantsWorldShadowMap(device_->GetPlatform());
+        UseSurfaceTransport(device_->GetPlatform(), config) && WantsWorldShadowMap(device_->GetPlatform());
     struct InitRollback {
         SurfaceCachePass& pass;
         ~InitRollback() { if (!pass.IsInitialized()) pass.Shutdown(); }
@@ -792,6 +792,7 @@ bool SurfaceCachePass::Initialize(RHIDeviceBase* device, const LumenConfig& conf
 
     // Initialize card generator (meshes registered later by the pipeline
     // when the scene snapshot rebuilds — real per-mesh AABBs, not test data).
+    card_generator_.EnableOwnerCardDirectory(config.screen_probes_near_field_mode == 2);
     card_generator_.Initialize(device, atlas_size_, page_size_, config.surface_cache_max_cards,
                                worldLights && (device->GetPlatform() == RHIPlatform::Vulkan ||
                                                device->GetPlatform() == RHIPlatform::Metal ||

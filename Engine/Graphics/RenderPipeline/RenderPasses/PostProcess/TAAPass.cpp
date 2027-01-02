@@ -24,6 +24,7 @@ using namespace rhi;
 static constexpr u32 MAX_FRAMES = 3;
 static constexpr u32 MAX_SETS_PER_FRAME = 2;
 
+static bool s_TransportShader{};
 static PipelineHandle s_Pipeline = handles::INVALID_PIPELINE;
 static ShaderHandle s_Shader = handles::INVALID_SHADER;
 static PipelineLayoutHandle s_Layout = handles::INVALID_PIPELINE_LAYOUT;
@@ -114,7 +115,7 @@ static std::vector<u8> LoadShaderBytes(RHIPlatform platform, bool* outIsBinary) 
     *outIsBinary = (platform == RHIPlatform::Vulkan || platform == RHIPlatform::D3D12);
 
     if (platform == RHIPlatform::Vulkan || platform == RHIPlatform::D3D12) {
-        return lumen::LoadLumenComputeBytecode(platform, lumen::UseSurfaceTransport(platform) ? "TAA_transport" : "TAA");
+        return lumen::LoadLumenComputeBytecode(platform, s_TransportShader ? "TAA_transport" : "TAA");
     }
 
     // Metal / Dawn: source text
@@ -279,7 +280,15 @@ static bool EnsurePipeline(RHIDeviceBase& device, u32 width, u32 height) {
 const TAAPassData& AddTAAPass(RenderGraph& graph, RGResourceHandle inputHDR,
                               RGResourceHandle velocityTexture,
                               u32 width, u32 height, u32 frameIndex,
-                              const TAADepthInputs* depth, bool accumulateHistory) {
+                              const TAADepthInputs* depth, bool accumulateHistory, TAAConfig config) {
+    const auto platform = graph.GetDevice().GetPlatform();
+    const bool resolve = platform == RHIPlatform::Vulkan &&
+        lumen::ConfigFlag("PRIMAL_TAA_RESOLVE_JITTER", config.compensate_resolve_jitter);
+    const bool transport = resolve || lumen::UseSurfaceTransport(platform);
+    if (s_TransportShader != transport) {
+        if (s_Pipeline != handles::INVALID_PIPELINE) ShutdownTAAPass(graph.GetDevice());
+        s_TransportShader = transport;
+    }
     u32 fi = frameIndex % MAX_FRAMES;
     s_SetIndex[fi] = 0;
 
@@ -396,7 +405,7 @@ const TAAPassData& AddTAAPass(RenderGraph& graph, RGResourceHandle inputHDR,
                                     ResourceState::Unknown),
                 ResourceState::UnorderedAccess);
         },
-        [inputHDR, velocityTexture, width, height, fi, histReadIdx, histValid, depthActive, frameIndex,
+        [inputHDR, velocityTexture, width, height, fi, histReadIdx, histValid, depthActive, frameIndex, resolve,
          depthInputs = depth ? *depth : TAADepthInputs{},
          currDepthTex = depthActive ? depth->currDepth : handles::INVALID_RESOURCE,
          prevDepthTex = depthActive ? depth->prevDepth : handles::INVALID_RESOURCE,
@@ -452,9 +461,7 @@ const TAAPassData& AddTAAPass(RenderGraph& graph, RGResourceHandle inputHDR,
                     p->currInvViewProj = depthInputs.currInvViewProj *
                         ClipJitter(math::v2{-actualJitter.x,-actualJitter.y});
                     p->prevViewProj = ClipJitter(previous.jitter) * depthInputs.prevViewProj;
-                    const char* resolve = std::getenv("PRIMAL_TAA_RESOLVE_JITTER");
-                    if (device.GetPlatform() == RHIPlatform::Vulkan && resolve &&
-                        std::strcmp(resolve, "1") == 0 && lumen::UseSurfaceTransport(RHIPlatform::Vulkan)) {
+                    if (resolve) {
                         // Raster depth is jittered. Resolved color is on a stable pixel grid.
                         p->historyJitterUVX = (previous.jitter.x - actualJitter.x) * 0.5f;
                         p->historyJitterUVY = (actualJitter.y - previous.jitter.y) * 0.5f;

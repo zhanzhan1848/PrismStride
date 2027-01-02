@@ -1,6 +1,7 @@
 #pragma once
 
 #include "Graphics/RenderGraph/RenderGraphDefinitions.h"
+#include "Graphics/RenderPipeline/PipelineQualityConfig.h"
 #include <array>
 #include <functional>
 
@@ -57,7 +58,8 @@ struct TAADepthInputs {
 const TAAPassData& AddTAAPass(RenderGraph& graph, RGResourceHandle inputHDR,
                               RGResourceHandle velocityTexture,
                               u32 width, u32 height, u32 frameIndex,
-                              const TAADepthInputs* depth = nullptr, bool accumulateHistory = true);
+                              const TAADepthInputs* depth = nullptr, bool accumulateHistory = true,
+                              TAAConfig config = {});
 
 // Marks all internal history slots as uninitialized so the next TAA pass treats
 // the input as a fresh frame (no blend with stale HDR). Call on render-mode or

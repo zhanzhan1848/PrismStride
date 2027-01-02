@@ -1746,6 +1746,14 @@ target_include_directories(TestDDGIFitGrid PRIVATE
 )
 target_compile_definitions(TestDDGIFitGrid PRIVATE $<$<CONFIG:Debug>:DEBUG> $<$<CONFIG:Debug>:_DEBUG>)
 
+if(CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
+    target_compile_options(TestDDGIFitGrid PRIVATE -fno-fast-math)
+endif()
+
+add_executable(TestPlacementSdfDiscovery Graphics/TestPlacementSdfDiscovery.cpp)
+add_test(NAME UnitPlacementSdfDiscovery COMMAND TestPlacementSdfDiscovery)
+target_include_directories(TestPlacementSdfDiscovery PRIVATE ${CMAKE_SOURCE_DIR} ${CMAKE_SOURCE_DIR}/Engine ${CMAKE_SOURCE_DIR}/Engine/Common)
+
 # 创建 PRT Baker 测试
 add_executable(TestPRTBaker Graphics/TestPRTBaker.cpp)
 target_include_directories(TestPRTBaker PRIVATE 

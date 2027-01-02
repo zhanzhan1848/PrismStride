@@ -1329,9 +1329,7 @@ bool ScreenProbeGIPass::CreateBuffers() {
     const u32 probeCount = slot_count_;
 
     // Process opt-in; no additional allocation on the original/default path.
-    const char* firstEnv=std::getenv("PRIMAL_SPGI_ZERO_HIT_GEOMETRY");
-    if(device_->GetPlatform()==RHIPlatform::Vulkan && firstEnv &&
-       (std::strcmp(firstEnv,"1")==0 || std::strcmp(firstEnv,"2")==0)) {
+    if (device_->GetPlatform() == RHIPlatform::Vulkan && params_.near_field_mode != 0) {
         static_assert(sizeof(math::u32v4)==16);
         BufferDesc d{};d.type=BufferType::Structured;d.usage=d.memoryUsage=GPUMemoryUsage::Dynamic;
         d.size=65536*sizeof(math::u32v4);d.structured.elementCount=65536;d.structured.elementStride=16;
@@ -1991,8 +1989,7 @@ ScreenProbeGIOutput ScreenProbeGIPass::AddPass(
             // 补 SRO→GENERAL（RG 只在 pass 入口发一次），tracked/real 从此
             // 失步。UA→UA barrier 由后端按 tracked 解析：已是 GENERAL 时
             ResourceHandle firstGeometry[4]{dummy_buffer_,dummy_buffer_,dummy_buffer_,dummy_buffer_};
-            const char* firstEnv=std::getenv("PRIMAL_SPGI_ZERO_HIT_GEOMETRY");
-            const bool firstRequested=firstEnv && (std::strcmp(firstEnv,"1")==0 || std::strcmp(firstEnv,"2")==0);
+            const bool firstRequested = params_.near_field_mode != 0;
             bool firstReady=splitIsVk && firstRequested && first_cache_ && !first_owners_.empty() && first_owners_.size()<=65536 && first_materials_!=handles::INVALID_RESOURCE && first_owner_buffers_[frameIdx]!=handles::INVALID_RESOURCE;
             for(u32 i=0;i<4 && firstReady;++i) {firstGeometry[i]=first_cache_->GetGeometryFirstHitBuffer(frameIdx,i);firstReady&=firstGeometry[i]!=handles::INVALID_RESOURCE;}
             if(firstReady) {
@@ -2026,7 +2023,7 @@ ScreenProbeGIOutput ScreenProbeGIPass::AddPass(
             if(!spatialGeometryReady) for(auto& b:spatialGeometry)b=dummy_buffer_;
             if (params_.require_measured_transport && !spatialGeometryReady) firstReady = false;
             if (!firstReady) for (auto& b : firstGeometry) b = dummy_buffer_;
-            const bool firstOwner=firstReady && std::strcmp(firstEnv,"2")==0 && first_cache_->GetCardGenerator().HasOwnerCardDirectory();
+            const bool firstOwner=firstReady && params_.near_field_mode == 2 && first_cache_->GetCardGenerator().HasOwnerCardDirectory();
             // no-op，停在 SRO 时发转换。
             auto EnsureStorageWritable = [&](ResourceHandle tex) {
                 if (tex == handles::INVALID_RESOURCE) return;

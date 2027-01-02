@@ -320,7 +320,7 @@ private:
         check(geom.is_valid(), "geometry component valid");
         check(geom.handle().is_valid(), "geometry component handle valid");
 
-        auto& tess = geom.tessellate();
+        const auto& tess = geom.tessellate();
         check(tess.size() >= 2, "geometry component tessellation");
 
         auto bb = geom.bounding_box();

@@ -308,14 +308,11 @@ void LumenSSGIPass::Shutdown() {
 // ============================================================================
 
 void LumenSSGIPass::CreateDescriptorSetLayouts() {
-    surface_transport_ = UseSurfaceTransport(device_->GetPlatform());
-    const auto enabled = [](const char* name) {
-        const char* value = std::getenv(name);
-        return value && std::strcmp(value, "1") == 0;
-    };
-    const bool measuredPlay = surface_transport_ && enabled("PRIMAL_SPONZA_DYNAMIC_GI");
-    history_depth_ = measuredPlay && enabled("PRIMAL_SSGI_HISTORY_DEPTH");
-    edge_trace_ = measuredPlay && enabled("PRIMAL_SSGI_EDGE_TRACE");
+    const bool vk = device_->GetPlatform() == RHIPlatform::Vulkan;
+    history_depth_ = vk && ConfigFlag("PRIMAL_SSGI_HISTORY_DEPTH", params_.use_history_depth);
+    edge_trace_ = vk && ConfigFlag("PRIMAL_SSGI_EDGE_TRACE", params_.enable_edge_trace);
+    surface_transport_ = vk && (params_.use_surface_transport || UsesRasterProjection() ||
+                                UseSurfaceTransport(device_->GetPlatform()));
     if (UsesRasterProjection()) {
         PRIMAL_LOG_STREAM(Info, "Render") << "[LumenSSGI] history_depth=" << history_depth_
             << " edge_trace=" << edge_trace_ << " rays=" << params_.ray_count;

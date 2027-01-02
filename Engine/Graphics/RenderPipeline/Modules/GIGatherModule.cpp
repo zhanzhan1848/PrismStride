@@ -1142,7 +1142,8 @@ GIGatherOutputs GIGatherModule::AddPasses(rendergraph::RenderGraph& graph, const
             const ResourceHandle probeCB = probe_cb_[bindingIdx];
             const ResourceHandle staticProbeCB = static_probe_cb_[bindingIdx];
             const ResourceHandle nvolumesCB = nvolumes_cb_[bindingIdx];
-            const bool transport = lumen::UseSurfaceTransport(device_->GetPlatform());
+            const bool transport = inputs.ddgi_pass ? inputs.ddgi_pass->GetParams().use_surface_transport
+                                                    : lumen::UseSurfaceTransport(device_->GetPlatform());
             const auto volumeBytes = transport ? sizeof(TransportVolumeCB) : sizeof(FlatVolumeCB);
             const char* gatherPrefix = std::getenv("DDGI_GATHER_AUDIT");
             const u32 auditFrame = std::getenv("DDGI_GATHER_FRAME")

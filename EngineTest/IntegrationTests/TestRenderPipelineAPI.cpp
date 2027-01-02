@@ -13,10 +13,8 @@
 //     origin_override, scale clamp 4..128, wireframe endpoints, gizmo.mode.*
 //     panel actions, DLL C ABI pre-init safety
 //
-// No engine init required for these checks — the pipeline static table and
-// per-pipeline-state getters are usable with or without a live RenderPipeline
-// instance. When the pipeline is uninit, Get/Update Settings still round-trip
-// through the static defaults.
+// Static pre-init checks run first. The final round trip uses the owned
+// Metal pipeline so it also exercises the DLL's actual vector lifetime.
 
 #include "../UnitTests/TestFramework.h"
 #include "Engine/Common/PrimitiveTypes.h"
@@ -33,6 +31,7 @@
 // 仅为 BakeStaticProbes 的 ProbeBakingScene/Params 完整类型。
 #include "Engine/Graphics/Lumen/StaticProbe/StaticProbeBaker.h"
 #include "Engine/Graphics/Lumen/GIDebugParams.h"
+#include "Engine/Graphics/Lumen/SurfaceTransport.h"
 
 #include <cmath>
 #include <cstring>
@@ -47,6 +46,16 @@ extern "C" {
     void SetRenderPassEnabled(u32 pass_id, u32 enabled);
     u32  IsRenderPassEnabled(u32 pass_id);
     u32  IsRenderPassActive(u32 pass_id);
+    u32 GetRenderPipelineSettingsSizeNative();
+    u32 GetRenderPipelineSettingsChecked(void*, u32);
+    u32 UpdateRenderPipelineSettingsChecked(const void*, u32);
+    void PipelineSetSceneAssetContext(const char*, const char*);
+    void PipelineSetDDGIPlacementSdfPath(const char*);
+    u32 InitializeEngine(u32, u32);
+    u64 GetEngineDeviceHandle();
+    u32 CreateStandardRenderPipeline(u64);
+    void DestroyStandardRenderPipeline();
+    void ShutdownEngine();
     void GetRenderPipelineSettings(RenderPipelineSettings* out);
     void UpdateRenderPipelineSettings(const RenderPipelineSettings* settings);
     const ParamDescriptor* GetPipelineParamDescriptors(u32* out_count);
@@ -180,7 +189,7 @@ TestResult TestPassToggleAbiDoesNotCrash() {
 TestResult TestSettingsDefaultBloomTAA() {
     RenderPipelineSettings s{};
     TEST_ASSERT(std::abs(s.bloom.intensity - 1.0f) < 0.0001f, "Default bloom.intensity");
-    TEST_ASSERT(std::abs(s.bloom.threshold - 1.0f) < 0.0001f, "Default bloom.threshold");
+    TEST_ASSERT(std::abs(s.bloom.threshold - 4.0f) < 0.0001f, "Default bloom.threshold");
     TEST_ASSERT(std::abs(s.bloom.radius - 0.6f)    < 0.0001f, "Default bloom.radius");
     TEST_ASSERT(std::abs(s.taa.sharpness - 0.8f)   < 0.0001f, "Default taa.sharpness");
     TEST_ASSERT(std::abs(s.taa.feedback  - 0.9f)   < 0.0001f, "Default taa.feedback");
@@ -434,7 +443,7 @@ TestResult TestGIPanelVolumeAndAxesOnLocalPipeline() {
     TEST_ASSERT(v0.probe_count_x == 32 && v0.probe_count_y == 16 &&
                 v0.probe_count_z == 32,
                 "Near volume derived from ddgi_* defaults");
-    TEST_ASSERT(std::abs(v0.probe_spacing - 2.0f) < 1e-6f, "Near spacing default");
+    TEST_ASSERT(std::abs(v0.probe_spacing - 3.0f) < 1e-6f, "Near spacing default");
     lumen::LumenVolumeConfig v1{};
     TEST_ASSERT(GetVolumeOverride(&p, 1, &v1), "Read volume 1 (far)");
     TEST_ASSERT(v1.update_budget_divisor == 4, "Far budget divisor");
@@ -841,7 +850,76 @@ TestResult TestGizmoAbiPreInitSafety() {
     return TestResult::Passed;
 }
 
-void RunRenderPipelineAPITests() {
+TestResult TestMeasuredSettings()
+{
+    using Preset = lumen::LumenQualityPreset;
+    for (auto preset : {Preset::Off, Preset::Low, Preset::Medium, Preset::High, Preset::Ultra}) {
+        auto s = RenderPipelineSettings::FromPreset(preset);
+        TEST_ASSERT(!s.quality.enable_world_albedo_mips && !s.taa.compensate_resolve_jitter &&
+                    !s.lumen.ssgi_use_history_depth && !s.lumen.ssgi_enable_edge_trace &&
+                    !s.lumen.screen_probes_near_field_mode && !s.lumen.ddgi_use_surface_transport &&
+                    !s.lumen.ddgi_sync_depth_history && !s.lumen.ddgi_enable_placement_sdf, "Preset defaults unchanged");
+    }
+    auto medium = RenderPipelineSettings::FromPreset(Preset::Medium);
+    const auto rays = medium.lumen.ddgi_rays_per_probe;
+    TEST_ASSERT(lumen::DerivedDDGIRaysPerProbe(rhi::RHIPlatform::Vulkan, medium.lumen) == rays,
+                "Keep the preset's ray budget without measured transport");
+    medium.lumen.ddgi_use_surface_transport = true;
+    TEST_ASSERT(lumen::DerivedDDGIRaysPerProbe(rhi::RHIPlatform::Vulkan, medium.lumen) == 128 &&
+                lumen::DerivedDDGIRaysPerProbe(rhi::RHIPlatform::Metal, medium.lumen) == rays &&
+                medium.lumen.ddgi_rays_per_probe == rays, "Mode 7 requires 128 rays without editing the preset");
+    auto s = RenderPipelineSettings::FromPreset(Preset::Off);
+    ApplyMeasuredSurfaceTransportProfile(s);
+    TEST_ASSERT(s.quality.enable_ddgi && s.quality.enable_surface_cache && s.quality.enable_screen_probes &&
+                s.quality.enable_ssgi && s.lumen.surface_cache_capture_budget && s.lumen.axes.use_ddgi_volume && s.lumen.axes.use_surface_cache &&
+                s.lumen.axes.use_screen_probes && s.lumen.axes.fallback_spgi_to_ddgi, "Profile enables its passes");
+    TEST_ASSERT(lumen::UseSurfaceTransport(rhi::RHIPlatform::Vulkan,s.lumen) &&
+                !lumen::UseSurfaceTransport(rhi::RHIPlatform::Metal,s.lumen) &&
+                s.lumen.ssgi_use_history_depth && s.lumen.ssgi_enable_edge_trace &&
+                s.lumen.screen_probes_near_field_mode == 2 && s.lumen.ddgi_sync_depth_history,
+                "Config-only measured transport");
+    return TestResult::Passed;
+}
+
+TestResult TestSettingsTransfer()
+{
+    const u32 size = GetRenderPipelineSettingsSizeNative();
+    TEST_ASSERT(size == sizeof(RenderPipelineSettings), "Native byte count");
+    unsigned char guard = 0x5a;
+    TEST_ASSERT(!GetRenderPipelineSettingsChecked(&guard, 1) && guard == 0x5a &&
+                !UpdateRenderPipelineSettingsChecked(&guard, 1), "Reject undersized buffers");
+    TEST_ASSERT(InitializeEngine(static_cast<u32>(rhi::RHIPlatform::Metal), 0), "Metal engine");
+    struct Cleanup { ~Cleanup(){ DestroyStandardRenderPipeline(); ShutdownEngine(); } } cleanup;
+    TEST_ASSERT(CreateStandardRenderPipeline(GetEngineDeviceHandle()), "Live owned pipeline");
+    PipelineSetSceneAssetContext(nullptr, nullptr);
+    PipelineSetSceneAssetContext("", "");
+    PipelineSetSceneAssetContext("/missing/path", "scene");
+    PipelineSetDDGIPlacementSdfPath(nullptr);
+    PipelineSetDDGIPlacementSdfPath("");
+    PipelineSetDDGIPlacementSdfPath("missing.cache");
+    TEST_ASSERT(GIAppendVolumeOverride(), "Seed live vector");
+    const auto count = GIGetVolumeOverrideCount();
+    RenderPipelineSettings input{}, output{};
+    ApplyMeasuredSurfaceTransportProfile(input);
+    output.lumen.volume_overrides.resize(3);
+    auto* storage = output.lumen.volume_overrides.data();
+    UpdateRenderPipelineSettings(&input);
+    GetRenderPipelineSettings(&output);
+    TEST_ASSERT(count && GIGetVolumeOverrideCount() == count && output.lumen.volume_overrides.data() == storage &&
+                output.lumen.volume_overrides.size() == 3, "Neither side transfers vector ownership");
+    TEST_ASSERT(output.quality.enable_world_albedo_mips && output.taa.compensate_resolve_jitter &&
+                output.lumen.ssgi_use_history_depth && output.lumen.ssgi_enable_edge_trace &&
+                output.lumen.screen_probes_near_field_mode == 2 && output.lumen.ddgi_use_surface_transport &&
+                output.lumen.ddgi_sync_depth_history && output.lumen.ddgi_enable_placement_sdf, "Scalar round trip");
+    std::vector<unsigned char> bytes(size+2, 0x5a);
+    TEST_ASSERT(GetRenderPipelineSettingsChecked(bytes.data()+1,size) &&
+                UpdateRenderPipelineSettingsChecked(bytes.data()+1,size) &&
+                bytes.front()==0x5a && bytes.back()==0x5a && GIGetVolumeOverrideCount()==count,
+                "Unaligned managed byte buffer preserves bounds and volumes");
+    return TestResult::Passed;
+}
+
+int RunRenderPipelineAPITests() {
     TestSuite suite("RenderPipeline API C ABI Tests (Phase 5)");
     suite.AddTestCase(TestCase("Pass count matches enum",
         TestPassCountMatchesEnum,
@@ -905,10 +983,11 @@ void RunRenderPipelineAPITests() {
     suite.AddTestCase(TestCase("Gizmo C ABI pre-init safety",
         TestGizmoAbiPreInitSafety,
         "GIGizmo* exports callable without a live pipeline"));
-    suite.RunAllTests();
+    suite.AddTestCase(TestCase("Measured configuration", TestMeasuredSettings));
+    suite.AddTestCase(TestCase("Settings ABI", TestSettingsTransfer));
+    return suite.RunAllTests().failedTests ? 1 : 0;
 }
 
 int main() {
-    RunRenderPipelineAPITests();
-    return 0;
+    return RunRenderPipelineAPITests();
 }

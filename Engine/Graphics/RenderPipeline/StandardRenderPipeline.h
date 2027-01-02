@@ -29,6 +29,7 @@
 #include <unordered_map>
 #include "Graphics/Lumen/LumenTypes.h"
 #include "Graphics/Lumen/GIPlatformProfile.h"
+#include <string_view>
 #include "Engine/Common/CoreLogStream.h"   // SetOfflineSDFSource 的 auto-fit 日志（P1-A）
 #include "Graphics/Volume/VolumePass.h"
 #include "Graphics/RenderPipeline/Modules/GIAdaptiveGovernor.h"
@@ -594,6 +595,8 @@ public:
         if (ddgi_pass_) ddgi_pass_->SetOfflineHitEvidence(offline_sdf_hit_evidence_);
     }
 
+    void SetSceneAssetContext(std::string_view scene_dir, std::string_view scene_name);
+    void SetDDGIPlacementSdfOverride(std::string_view cache_path);
     void SetOfflineSDFSource(rhi::ResourceHandle texture,
                              math::v3 origin, math::v3 extent, u32 resolution,
                              bool signed_field = false) {
@@ -623,6 +626,7 @@ public:
         if (settings_.lumen.ddgi_fit_to_bounds &&
             settings_.lumen.ddgi_fit_bounds_auto &&
             has_offline_sdf_) {
+            ddgi_fit_has_latched_ = false;
             const math::v3 bmin = origin;
             const math::v3 bmax{origin.x + extent.x, origin.y + extent.y,
                                 origin.z + extent.z};
@@ -1038,6 +1042,13 @@ private:
     std::unique_ptr<lumen::SurfaceCachePass> surface_cache_pass_;
     std::unique_ptr<lumen::ScreenProbeGIPass> screen_probe_pass_;
     std::unique_ptr<lumen::StaticProbeVolume> static_probe_volume_;
+    void UpdateStaticProbeFit(const RenderScene& scene);
+    void InvalidatePlacementField();
+    u64 ddgi_fit_layout_revision_{UINT64_MAX}, ddgi_fit_scene_generation_{UINT64_MAX};
+    math::v3 ddgi_fit_latched_min_{}, ddgi_fit_latched_max_{};
+    float ddgi_fit_latched_spacing_{};
+    bool ddgi_fit_has_latched_{};
+    std::string scene_asset_dir_, scene_asset_name_, ddgi_placement_override_;
     std::shared_ptr<nanite::OfflineSDFMerger> ddgi_placement_field_;
     // P1（reaudit §4.1/4.2）: SPGI trace 诊断模式（诊断重建保留）+ 雾阴影开关
     u32 spgi_trace_diag_mode_{ 0 };

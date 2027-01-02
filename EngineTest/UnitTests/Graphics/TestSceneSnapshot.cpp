@@ -889,6 +889,7 @@ namespace {
                         snapshot.GetInstanceData()[1].entity_id == primal::id::invalid_id, "Release the live owner");
             device.platform = rhi::RHIPlatform::Vulkan;
             const auto beforeActivation = snapshot.GetDepthIdentity();
+            const auto beforeLayout = snapshot.LayoutRevision();
             const bool incremental = RenderSceneSnapshot::TransientUpdatesEnabled();
             device.maps.clear();
             scene.AddProxy(extra);
@@ -899,6 +900,8 @@ namespace {
                         snapshot.ActiveInstances()[1].entity_id == previousOwner &&
                         snapshot.GetInstanceData()[1].bounds_radius >= 0 &&
                         snapshot.GetDepthIdentity() != beforeActivation, "Activate the reserved draw row");
+            TEST_ASSERT(snapshot.LayoutRevision() > beforeLayout && snapshot.IsTransientInstance(1) &&
+                        !snapshot.IsTransientInstance(0), "New live transient is excluded from static fits");
             TEST_ASSERT(!snapshot.LastUpdateWasPartial() && snapshot.ChangedInstances().empty() &&
                         snapshot.PreviousTransforms(beforeActivation).empty(),
                         "A draw-only delta never certifies an unchanged GI owner set");
@@ -1031,6 +1034,7 @@ namespace {
                            "An aborted recording publishes no draw command");
 
             const u64 signature_before = snapshot.GetGeometrySignature();
+            const auto layoutBeforeMotion = snapshot.LayoutRevision();
             primal::utl::vector<primal::game_entity::entity_id> dirty_entities;
             dirty_entities.push_back(entities[1].get_id());
             RenderProxy moved_proxy = scene.GetProxies()[1];
@@ -1038,6 +1042,8 @@ namespace {
             scene.UpdateProxy(moved_proxy.entityId, moved_proxy);
             TEST_ASSERT(snapshot.PartialUpdate(scene, dirty_entities), "Dirty transform update should succeed");
             TEST_ASSERT(snapshot.LastUpdateWasPartial(), "A transform-only change must not rebind");
+            TEST_ASSERT(layoutBeforeMotion && snapshot.LayoutRevision() == layoutBeforeMotion,
+                        "Transform-only updates keep the static DDGI fit revision");
             TEST_ASSERT_EQ(1u, tracker.maps.size(), "Only the changed instance is mapped");
             TEST_ASSERT_EQ(staging, tracker.maps[0].buffer, "Instance staging is reused");
             TEST_ASSERT_EQ(stride, tracker.maps[0].offset, "Dirty instance byte offset");

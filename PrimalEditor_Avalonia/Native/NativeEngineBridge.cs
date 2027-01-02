@@ -433,7 +433,7 @@ public static class NativeEngineBridge
     // shader hot-reload, viewport size, and the parameter descriptors
     // used by the editor UI to auto-generate controls.
     //
-    // Settings struct (RenderPipelineSettings = 380 bytes on macOS) is
+    // The native settings layout is
     // intentionally NOT mirrored as a managed struct — we marshal it as
     // a raw byte buffer via IntPtr. The full struct layout in
     // Engine/Graphics/RenderPipeline/PipelineQualityConfig.h and friends
@@ -791,49 +791,54 @@ public static class NativeEngineBridge
         catch (Exception ex) { Logger.Error("GetPipelinePassInfo failed", ex); return (string.Empty, string.Empty, false); }
     }
 
-    // Render pipeline settings — opaque byte buffer; size known at runtime
-    // via sizeof(RenderPipelineSettings) on the C++ side. The editor does
-    // not currently need to round-trip the full struct, so the bytes
-    // marshaling path is provided but not used.
-    public static uint GetRenderPipelineSettingsSize()
-    {
-        // sizeof(RenderPipelineSettings) on macOS is 380 bytes; if that
-        // changes upstream, recompile this constant. The native side
-        // trusts the caller to pass a buffer of the right size.
-        return 380;
-    }
+    // Offsets come from native parameter descriptors. Volume overrides have a separate API.
+    [DllImport("PrimalEngine", EntryPoint = "GetRenderPipelineSettingsSizeNative", CallingConvention = CallingConvention.Cdecl)]
+    private static extern uint _GetRenderPipelineSettingsSizeNative();
 
-    [DllImport("PrimalEngine", EntryPoint = "GetRenderPipelineSettings", CallingConvention = CallingConvention.Cdecl)]
-    private static extern void _GetRenderPipelineSettings(IntPtr outBuffer);
+    public static uint GetRenderPipelineSettingsSize() => _isLoaded ? _GetRenderPipelineSettingsSizeNative() : 0;
+
+    [DllImport("PrimalEngine", EntryPoint = "GetRenderPipelineSettingsChecked", CallingConvention = CallingConvention.Cdecl)]
+    private static extern uint _GetRenderPipelineSettingsChecked([Out] byte[] buffer, uint size);
+
     public static byte[] GetRenderPipelineSettings()
     {
         if (!_isLoaded) return null;
         try
         {
-            var buf = new byte[GetRenderPipelineSettingsSize()];
-            var handle = GCHandle.Alloc(buf, GCHandleType.Pinned);
-            try
-            {
-                _GetRenderPipelineSettings(handle.AddrOfPinnedObject());
-            }
-            finally { handle.Free(); }
-            return buf;
+            var size = GetRenderPipelineSettingsSize();
+            var bytes = new byte[size];
+            return _GetRenderPipelineSettingsChecked(bytes, size) != 0 ? bytes : null;
         }
         catch (Exception ex) { Logger.Error("GetRenderPipelineSettings failed", ex); return null; }
     }
 
-    [DllImport("PrimalEngine", EntryPoint = "UpdateRenderPipelineSettings", CallingConvention = CallingConvention.Cdecl)]
-    private static extern void _UpdateRenderPipelineSettings(IntPtr settings);
+    [DllImport("PrimalEngine", EntryPoint = "UpdateRenderPipelineSettingsChecked", CallingConvention = CallingConvention.Cdecl)]
+    private static extern uint _UpdateRenderPipelineSettingsChecked([In] byte[] buffer, uint size);
+
     public static void UpdateRenderPipelineSettings(byte[] settings)
     {
         if (!_isLoaded || settings == null) return;
         try
         {
-            var handle = GCHandle.Alloc(settings, GCHandleType.Pinned);
-            try { _UpdateRenderPipelineSettings(handle.AddrOfPinnedObject()); }
-            finally { handle.Free(); }
+            if (settings.Length == GetRenderPipelineSettingsSize())
+                _UpdateRenderPipelineSettingsChecked(settings, (uint)settings.Length);
         }
         catch (Exception ex) { Logger.Error("UpdateRenderPipelineSettings failed", ex); }
+    }
+
+    [DllImport("PrimalEngine", EntryPoint = "PipelineSetSceneAssetContext", CallingConvention = CallingConvention.Cdecl)]
+    private static extern void _PipelineSetSceneAssetContext([MarshalAs(UnmanagedType.LPUTF8Str)] string directory,
+                                                            [MarshalAs(UnmanagedType.LPUTF8Str)] string name);
+    public static void PipelineSetSceneAssetContext(string directory, string name)
+    {
+        if (_isLoaded) _PipelineSetSceneAssetContext(directory, name);
+    }
+
+    [DllImport("PrimalEngine", EntryPoint = "PipelineSetDDGIPlacementSdfPath", CallingConvention = CallingConvention.Cdecl)]
+    private static extern void _PipelineSetDDGIPlacementSdfPath([MarshalAs(UnmanagedType.LPUTF8Str)] string path);
+    public static void PipelineSetDDGIPlacementSdfPath(string path)
+    {
+        if (_isLoaded) _PipelineSetDDGIPlacementSdfPath(path);
     }
 
     // Param descriptors for UI auto-generation.

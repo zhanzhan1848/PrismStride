@@ -999,6 +999,11 @@ function(primal_stage_d3d12_agility staged_target)
     endforeach()
 endfunction()
 
+# GI gizmo input validation must reject NaN/Inf even in optimized builds.
+if(CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
+    set_property(SOURCE Graphics/RenderPipeline/GIVolumeGizmo.cpp APPEND PROPERTY COMPILE_OPTIONS -fno-fast-math)
+endif()
+
 # === Jolt Physics（物理内核；Jolt 头文件只允许出现在 Engine/Simulation/ 内部）===
 if(TARGET Jolt)
     target_link_libraries(${PROJECT_NAME} PRIVATE Jolt)

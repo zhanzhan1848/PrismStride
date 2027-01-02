@@ -87,6 +87,14 @@ public:
     std::span<const InstanceData> ActiveInstances() const {
         return {instance_data_cpu_.data(), active_instance_count_};
     }
+    // ActiveInstances excludes empty padding. A woken transient still draws,
+    // but also needs exclusion from static bounds and placement.
+    bool IsTransientInstance(size_t index) const {
+        return transient_slots_ && index < active_instance_count_ &&
+               instance_count_ - index <= transient_slots_ &&
+               instance_data_cpu_[index].geometry_id == transient_geometry_ &&
+               !instance_data_cpu_[index].material_id;
+    }
     u32 ActiveClusterCount() const { return active_cluster_count_; }
     u64 ActiveGeometrySignature() const { return active_signature_; }
     
@@ -101,6 +109,7 @@ public:
     bool RefreshTransforms(const RenderScene& scene, u64 expectedRevision, u32* missingGeometry = nullptr);
     bool PollSkinning(bool enabled);
     const SkinPose* GetSkinPose(id::id_type entity) const { return FindPose(poses_, entity); }
+    u64 LayoutRevision() const { return layout_revision_; }
     u64 PoseRevision() const { return pose_revision_; }
     struct InstanceRange { u32 first, count; };
     // Activation of a preallocated draw row still changes GI membership.
@@ -174,6 +183,7 @@ private:
     u64 geometry_signature_{ 0 };
     u64 source_scene_id_{};
     u64 source_revision_{};
+    u64 layout_revision_{};
     u64 resource_epoch_{};
     u64 pose_revision_{};
     bool track_skinning_{};

@@ -55,6 +55,7 @@ struct ScreenProbeParams {
     float adaptive_pos_threshold = 0.35f;
     // A measured comparison cannot publish an unwritten or sky-only texture.
     bool require_measured_transport = false;
+    u32 near_field_mode{};
 };
 
 /// Per-frame camera data.

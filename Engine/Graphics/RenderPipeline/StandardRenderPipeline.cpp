@@ -46,6 +46,7 @@
 #include "Graphics/Nanite/HZBSystem.h"
 #include "Graphics/Nanite/GlobalSDF.h"
 #include "Graphics/Nanite/OfflineSDFMerger.h"
+#include "Graphics/Nanite/PlacementSdfDiscovery.h"
 #include "Graphics/PCG/GPU/GPUMesher.h"
 #include "Graphics/Scene/RenderSceneSnapshot.h"
 #include "Graphics/Baking/LightmapSceneCollector.h"
@@ -1409,6 +1410,7 @@ bool StandardRenderPipeline::OnSceneChanged(const RenderScene& scene, bool first
     }
     if (scene_reset_pending_) {
         if (!DrainResourceSubmissions()) return false;
+        InvalidatePlacementField();
         // Two worlds can have the same local revision and camera. Neither
         // the previous depth pyramid nor its distance field belongs here.
         if (hzb_system_) hzb_system_->InvalidateHistory();
@@ -2231,9 +2233,108 @@ void StandardRenderPipeline::SetViewportSize(u32 width, u32 height) {
     render_height_ = newHeight;
 }
 
+static void ApplyGIOverrides(RenderPipelineSettings& settings) {
+    auto& config = settings.lumen;
+    if (!config.ddgi_fit_to_bounds && lumen::ConfigFlag("PRIMAL_DDGI_SCENE_FIT", false))
+        config.ddgi_fit_to_bounds = config.ddgi_fit_bounds_auto = true;
+    if (config.ddgi_fit_bounds_auto) {
+        if (const char* value = std::getenv("PRIMAL_DDGI_FIT_SPACING")) {
+            char* end{};
+            const float spacing = std::strtof(value, &end);
+            if (end != value && !*end && lumen::DDGIFinite(spacing) && spacing > 0)
+                config.ddgi_probe_spacing = std::max(0.5f, spacing);
+        }
+    }
+    if (const char* value = std::getenv("PRIMAL_SPGI_ZERO_HIT_GEOMETRY")) {
+        for (u32 mode : {0u, 1u, 2u})
+            if (std::to_string(mode) == value) config.screen_probes_near_field_mode = mode;
+    }
+    if (config.screen_probes_near_field_mode > 2) config.screen_probes_near_field_mode = 0;
+    if (const char* value = std::getenv("PRIMAL_SPGI_SPACING")) {
+        for (u32 spacing : {8u, 12u, 16u, 24u, 32u})
+            if (std::to_string(spacing) == value) config.screen_probes_spacing = spacing;
+    }
+    if (std::getenv("PRIMAL_SPGI_ENABLE")) {
+        config.axes.use_screen_probes = lumen::ConfigFlag("PRIMAL_SPGI_ENABLE", config.axes.use_screen_probes);
+        settings.quality.enable_screen_probes = config.axes.use_screen_probes;
+        if (config.axes.use_screen_probes) config.axes.fallback_spgi_to_ddgi = true;
+    }
+}
+
+void StandardRenderPipeline::InvalidatePlacementField() {
+    ddgi_fit_has_latched_ = false;
+    // The owning texture is retired by ShutdownLumenPasses after the submission drain.
+    if (ddgi_placement_field_ || settings_.lumen.ddgi_fit_to_bounds)
+        settings_dirty_ = true;
+}
+
+void StandardRenderPipeline::SetSceneAssetContext(std::string_view dir, std::string_view name) {
+    if (scene_asset_dir_ == dir && scene_asset_name_ == name) return;
+    scene_asset_dir_ = dir;
+    scene_asset_name_ = name;
+    InvalidatePlacementField();
+}
+
+void StandardRenderPipeline::SetDDGIPlacementSdfOverride(std::string_view path) {
+    if (ddgi_placement_override_ == path) return;
+    ddgi_placement_override_ = path;
+    InvalidatePlacementField();
+}
+
+void StandardRenderPipeline::UpdateStaticProbeFit(const RenderScene& scene) {
+    auto& config = settings_.lumen;
+    if (!config.ddgi_fit_to_bounds || !config.ddgi_fit_bounds_auto || has_offline_sdf_ ||
+        !config.volume_overrides.empty() || !scene_snapshot_ || scene_snapshot_->NeedsFullRebuild() ||
+        scene_snapshot_->HasPendingGeometry()) return;
+    const auto layout = scene_snapshot_->LayoutRevision();
+    if (ddgi_fit_has_latched_ && ddgi_fit_scene_generation_ == scene.SceneIdentity() &&
+        ddgi_fit_layout_revision_ == layout) return;
+    const auto instances = scene_snapshot_->ActiveInstances();
+    const auto& extents = scene_snapshot_->GetInstanceLocalExtents();
+    std::unordered_set<id::id_type> allowed(static_entity_ids_.begin(), static_entity_ids_.end());
+    std::vector<lumen::DDGIStaticInstanceBoundsInput> inputs;
+    inputs.reserve(instances.size());
+    for (size_t i = 0; i < instances.size(); ++i) {
+        const auto& inst = instances[i];
+        if (scene_snapshot_->IsTransientInstance(i) || (!allowed.empty() && !allowed.contains(inst.entity_id)) ||
+            scene_snapshot_->GetSkinPose(inst.entity_id))
+            continue;
+        const game_entity::entity_id eid{inst.entity_id};
+        if (game_entity::entity_exists(eid)) {
+            game_entity::entity entity{eid};
+            if (entity.Has<component::RigidBody>() && entity.Get<component::RigidBody>().mode() != 0) continue;
+        }
+        inputs.push_back({inst.world_matrix, inst.bounds_center, inst.bounds_radius,
+                          i < extents.size() ? extents[i] : math::v3{-1,-1,-1}});
+    }
+    const auto result = lumen::DDGIComputeQuantizedStaticBounds(inputs);
+    ddgi_fit_scene_generation_ = scene.SceneIdentity();
+    ddgi_fit_layout_revision_ = layout;
+    if (!result.valid) return;
+    const auto lo = result.quantized_min, hi = result.quantized_max;
+    const auto budget = std::min(4096u, gi_profile_.max_probes_per_frame);
+    // Even a very large scene can always fit the minimum 4x4x4 grid.
+    const float cap = std::max({64.f, config.ddgi_probe_spacing, hi.x-lo.x+2*config.ddgi_fit_margin,
+                               hi.y-lo.y+2*config.ddgi_fit_margin, hi.z-lo.z+2*config.ddgi_fit_margin});
+    const float spacing = lumen::DDGIAdaptiveSpacingFromBounds(lo, hi, config.ddgi_probe_spacing,
+                                                              cap, budget, config.ddgi_fit_margin);
+    const auto unchanged = [](math::v3 d) {
+        return std::abs(d.x) <= 1e-3f && std::abs(d.y) <= 1e-3f && std::abs(d.z) <= 1e-3f;
+    };
+    if (ddgi_fit_has_latched_ && unchanged(lo-ddgi_fit_latched_min_) && unchanged(hi-ddgi_fit_latched_max_) &&
+        std::abs(spacing-ddgi_fit_latched_spacing_) <= 1e-3f) return;
+    config.ddgi_fit_bounds_min = ddgi_fit_latched_min_ = lo;
+    config.ddgi_fit_bounds_max = ddgi_fit_latched_max_ = hi;
+    ddgi_fit_latched_spacing_ = spacing;
+    ddgi_fit_has_latched_ = true;
+    settings_dirty_ = true;
+}
+
 void StandardRenderPipeline::SetLumenConfig(const lumen::LumenConfig& config) {
     settings_.lumen = config;
+    const bool worldMips = settings_.quality.enable_world_albedo_mips;
     settings_.quality = PipelineQualityConfig::FromPreset(config.quality);
+    settings_.quality.enable_world_albedo_mips = worldMips;
 
     // X3/A6 轴1: axes 覆写 pass 开关（轴视图单一真源）——必须先于下方
     // InitializeSubsystems 的模块创建。注意 FromPreset 与 LumenConfigFromPreset
@@ -2241,6 +2342,8 @@ void StandardRenderPipeline::SetLumenConfig(const lumen::LumenConfig& config) {
     // 覆写在默认路径上是恒等操作；仅当调用方手工构造 LumenConfig 的 axes 与
     // quality 档位不一致时以 axes 为准。
     ApplyGIAxis1_SpaceCaches(settings_);
+    ApplyGIOverrides(settings_);
+    ddgi_fit_has_latched_ = false;
 
     SetViewportSize(logical_width_, logical_height_);
 
@@ -2491,7 +2594,7 @@ EnvironmentVisibilityOutputs StandardRenderPipeline::AddEnvironmentVisibility(
 }
 
 void StandardRenderPipeline::ConfigureGatherGeometry(GIGatherInputs& inputs,u32 slot) {
-    if (lumen::UseSurfaceTransport(device_->GetPlatform()) ||
+    if (lumen::UseSurfaceTransport(device_->GetPlatform(), settings_.lumen) ||
         (gi_gather_module_ && gi_gather_module_->RequiresGeometryConnections())) {
         auto& gpuDraw = nanite::GPUDrivenDrawPipeline::Get();
         inputs.raster_jitter_provider = [&gpuDraw, frame=inputs.frame_index](math::v2& jitter) {
@@ -2625,9 +2728,15 @@ void StandardRenderPipeline::SetSceneFog(bool enabled, float scatteringAlbedo,
 
 void StandardRenderPipeline::UpdateSettings(const RenderPipelineSettings& settings) {
     settings_ = settings;
-    settings_dirty_ = true;
-
+    ApplyGIOverrides(settings_);
+    ddgi_fit_has_latched_ = false;
     SetViewportSize(logical_width_, logical_height_);
+    if (device_ && !subsystems_initialized_) {
+        InitializeSubsystems();
+        subsystems_initialized_ = true;
+    } else {
+        settings_dirty_ = true;
+    }
 }
 
 void StandardRenderPipeline::RefreshCandidateReceipt() {
@@ -3250,11 +3359,11 @@ void StandardRenderPipeline::SelfLoadPipelineShaders() {
         // paths. Keep their original gather module and descriptor layout.
         const auto* rayMode = std::getenv("DDGI_RAY_SAMPLE");
         const bool sdfGather = platform == rhi::RHIPlatform::Vulkan && rayMode && std::atoi(rayMode) == 8;
-        load(lumen::UseSurfaceTransport(platform) ? "Lumen/DDGIGIGather_transport.comp" :
+        load(lumen::UseSurfaceTransport(platform, settings_.lumen) ? "Lumen/DDGIGIGather_transport.comp" :
              sdfGather ? "Lumen/DDGIGIGather_sdf.comp" : "Lumen/DDGIGIGather.comp",
              nullptr, nullptr, "gi_gather", ShaderStage::Compute, gi_gather_shader_,
              "ddgi_gi_gather");
-        load(lumen::UseSurfaceTransport(platform) ? "Lumen/FusionIndirect_transport" : "Lumen/FusionIndirect",
+        load(lumen::UseSurfaceTransport(platform, settings_.lumen) ? "Lumen/FusionIndirect_transport" : "Lumen/FusionIndirect",
              nullptr, nullptr, "fusion_indirect", ShaderStage::Pixel, fusion_indirect_ps_,
              "fusion_indirect");
         load("Lumen/FusionComposite", nullptr, nullptr, "fusion_composite", ShaderStage::Pixel, fusion_composite_ps_,
@@ -3299,7 +3408,7 @@ bool StandardRenderPipeline::NeedsFarProbeUpdates() const {
     // Measured gather has origins and depth moments only for volume zero.
     // A finer secondary volume could still win the selection test, so keep
     // custom layouts and explicit diagnostic/field consumers on the full path.
-    const bool nearOnly = ddgi_pass_ && lumen::UseSurfaceTransport(device_->GetPlatform()) &&
+    const bool nearOnly = ddgi_pass_ && lumen::UseSurfaceTransport(device_->GetPlatform(), settings_.lumen) &&
         settings_.lumen.volume_overrides.empty() && ddgi_volume_count_ == 2 && ddgi_volumes_[1] &&
         ddgi_volumes_[1]->GetParams().probe_spacing >= ddgi_pass_->GetParams().probe_spacing &&
         lumen::GIDebug().probe_vis == lumen::GIDebugParams::ProbeVisMode::Off &&
@@ -3497,41 +3606,11 @@ void StandardRenderPipeline::InitializeSubsystems() {
         option && std::strcmp(option, "1") == 0) bounceSamples = 2048;
     world_bounce_requested_ = world_lights_enabled_ && bounceSamples != 0;
     play_diffuse_ = FusionInputs::RequiredDiffuse::Any;
-    const auto* visualPreset = std::getenv("PRIMAL_SPONZA_DYNAMIC_GI");
     if (wlPlatform == RHIPlatform::Vulkan && UsesWorldSurfaceMaterials() &&
-        visualPreset && std::strcmp(visualPreset, "1") == 0) {
-        // Keep the SSGI comparison by default, even at High quality. Only
-        // measured surface transport can opt into the SPGI + DDGI comparison.
-        const char* spgi = std::getenv("PRIMAL_SPONZA_SPGI");
-        const bool useProbes = !editor_mode_ && !world_bounce_requested_ &&
-            lumen::UseSurfaceTransport(wlPlatform) && spgi && std::strcmp(spgi, "1") == 0;
-        settings_.lumen.axes.use_screen_probes = useProbes;
+        std::getenv("PRIMAL_SPGI_ENABLE")) {
+        const bool useProbes = !editor_mode_ && !world_bounce_requested_ && settings_.quality.enable_screen_probes;
         settings_.quality.enable_screen_probes = useProbes;
-        // Use the reference model's measured static bounds, as in the native
-        // Vulkan mode 7 view. Actor and orb motion must not move the probe grid.
-        const auto* fit = std::getenv("PRIMAL_SPONZA_DDGI_SCENE_FIT");
-        if (!editor_mode_ && !world_bounce_requested_ && lumen::UseSurfaceTransport(wlPlatform) &&
-            fit && std::strcmp(fit, "1") == 0) {
-            auto& config = settings_.lumen;
-            config.ddgi_fit_to_bounds = true;
-            config.ddgi_fit_bounds_auto = false;
-            config.ddgi_fit_bounds_min = {-19.21f, -1.26f, -11.83f};
-            config.ddgi_fit_bounds_max = {18.00f, 14.29f, 11.05f};
-            config.ddgi_probe_spacing = 3.f;
-            if (const char* spacing = std::getenv("SPONZA_FIT_SPACING")) {
-                if (std::strcmp(spacing, "1.5") == 0) config.ddgi_probe_spacing = 1.5f;
-                if (std::strcmp(spacing, "2") == 0) config.ddgi_probe_spacing = 2.f;
-            }
-        }
-        if (useProbes) {
-            settings_.lumen.axes.fallback_spgi_to_ddgi = true;
-            if (const char* value = std::getenv("PRIMAL_SPONZA_SPGI_SPACING")) {
-                for (u32 spacing : {8u, 12u, 16u, 24u, 32u})
-                    if (std::to_string(spacing) == value) settings_.lumen.screen_probes_spacing = spacing;
-            }
-        }
-        // One sharp ray cannot represent a broad non-metallic specular lobe.
-        // Keep glossy and metallic response, including the environment term.
+        settings_.lumen.axes.use_screen_probes = useProbes;
         settings_.ssr.dielectric_max_roughness = 0.5f;
         using Required = FusionInputs::RequiredDiffuse;
         play_diffuse_ = world_bounce_requested_ ? Required::WorldBounce
@@ -3631,6 +3710,7 @@ void StandardRenderPipeline::InitializeSubsystems() {
         nanite::BinningConfig binningConfig{};
         nanite::VisibilityBufferConfig visConfig{};
         visConfig.player_world_materials = UsesWorldSurfaceMaterials();
+        visConfig.enable_world_albedo_mips = settings_.quality.enable_world_albedo_mips;
         visConfig.width = render_width_;
         visConfig.height = render_height_;
         gpuDraw.Initialize(device_, binningConfig, visConfig);
@@ -4349,11 +4429,13 @@ void StandardRenderPipeline::InitializeLumenPasses() {
     // from the coverage box (ceil(extent/spacing)+1 per axis, clamp 4..64)
     // and probe[0] sits on the box's min corner. Pure arithmetic, shared with
     // the unit tests via DDGIFitGrid.h.
-    const bool ddgiFit = config.ddgi_fit_to_bounds;
+    const bool autoFit = config.ddgi_fit_bounds_auto && !has_offline_sdf_;
+    const bool ddgiFit = config.ddgi_fit_to_bounds && (!autoFit || ddgi_fit_has_latched_);
+    const float nearSpacing = ddgiFit && autoFit ? ddgi_fit_latched_spacing_ : config.ddgi_probe_spacing;
     const lumen::DDGIFitGrid fitGrid = ddgiFit
         ? lumen::DDGIFitGridFromBounds(config.ddgi_fit_bounds_min,
                                        config.ddgi_fit_bounds_max,
-                                       config.ddgi_probe_spacing,
+                                       nearSpacing,
                                        config.ddgi_fit_margin)
         : lumen::DDGIFitGrid{};
 
@@ -4386,6 +4468,7 @@ void StandardRenderPipeline::InitializeLumenPasses() {
         // Volume list: explicit overrides win; else derive near + far (T4.4).
         std::vector<lumen::LumenVolumeConfig> vols = config.volume_overrides;
         if (vols.empty()) {
+            const u32 rays = lumen::DerivedDDGIRaysPerProbe(device_->GetPlatform(), config);
             vols.push_back(lumen::LumenVolumeConfig{});   // near defaults filled below
             if (config.ddgi_enable_far_volume) {
                 // R4: 局部变量改名 farVol——Windows 侧 rpcndr.h 把 near/far 定义为
@@ -4395,7 +4478,7 @@ void StandardRenderPipeline::InitializeLumenPasses() {
                 farVol.probe_count_y = config.ddgi_far_probe_count_y;
                 farVol.probe_count_z = config.ddgi_far_probe_count_z;
                 farVol.probe_spacing = config.ddgi_far_probe_spacing;
-                farVol.rays_per_probe = config.ddgi_rays_per_probe;
+                farVol.rays_per_probe = rays;
                 farVol.ray_max_distance = config.ddgi_far_ray_max_distance;
                 farVol.update_budget_divisor = 4;
                 vols.push_back(farVol);
@@ -4413,8 +4496,8 @@ void StandardRenderPipeline::InitializeLumenPasses() {
                 vols[0].probe_count_y = config.ddgi_probe_count_y;
                 vols[0].probe_count_z = config.ddgi_probe_count_z;
             }
-            vols[0].rays_per_probe = config.ddgi_rays_per_probe;
-            vols[0].probe_spacing = config.ddgi_probe_spacing;
+            vols[0].rays_per_probe = rays;
+            vols[0].probe_spacing = nearSpacing;
             vols[0].ray_max_distance = config.ddgi_ray_max_distance;
         }
         if (vols.size() > 4) vols.resize(4);
@@ -4423,6 +4506,8 @@ void StandardRenderPipeline::InitializeLumenPasses() {
         for (u32 vi = 0; vi < vols.size(); ++vi) {
             const auto& vc = vols[vi];
             lumen::DDGIRuntimeParams vp{};
+            vp.use_surface_transport = lumen::UseSurfaceTransport(device_->GetPlatform(), config);
+            vp.sync_depth_history = config.ddgi_sync_depth_history;
             vp.probe_count_x = vc.probe_count_x;
             vp.probe_count_y = vc.probe_count_y;
             vp.probe_count_z = vc.probe_count_z;
@@ -4463,7 +4548,7 @@ void StandardRenderPipeline::InitializeLumenPasses() {
             if (!vol->Initialize(device_, vp)) {
                 PRIMAL_LOG_STREAM(Error, "Render") << "[Lumen] DDGI volume " << vi << " init failed" << std::endl;
                 // Never promote a far field to the near measured source.
-                if (vi == 0 && lumen::UseSurfaceTransport(device_->GetPlatform())) break;
+                if (vi == 0 && lumen::UseSurfaceTransport(device_->GetPlatform(), settings_.lumen)) break;
                 continue;
             }
             vol->SetDynamicMode(true);   // Mode 11: runtime SDF trace
@@ -4522,24 +4607,27 @@ void StandardRenderPipeline::InitializeLumenPasses() {
                   << offline_sdf_resolution_ << "³)" << std::endl;
     }
 
-    // Mode 7 uses geometry for all hit distances, including moving objects.
-    // Only its near volume gets the reference scene's static placement field.
-    // Never publish that field to runtime SDF consumers (SPGI, WRC or cards).
-    const char* placement = std::getenv("PRIMAL_SPONZA_DDGI_PLACEMENT_SDF");
-    const char* visualPreset = std::getenv("PRIMAL_SPONZA_DYNAMIC_GI");
+    // Placement is a near-volume input only. Other passes retain the runtime GlobalSDF.
+    const char* placement = std::getenv("PRIMAL_DDGI_PLACEMENT_SDF");
+    const bool placementPath = placement && *placement && std::strcmp(placement, "0") && std::strcmp(placement, "1");
     if (ddgiFit && ddgi_pass_ && ddgi_pass_->UsesMeasuredVisibility() &&
-        offline_sdf_texture_ == handles::INVALID_RESOURCE && !editor_mode_ &&
-        UsesWorldSurfaceMaterials() && lumen::UseSurfaceTransport(device_->GetPlatform()) &&
-        visualPreset && std::strcmp(visualPreset, "1") == 0 && placement && *placement) {
+        offline_sdf_texture_ == handles::INVALID_RESOURCE &&
+        (!ddgi_placement_override_.empty() || placementPath ||
+         lumen::ConfigFlag("PRIMAL_DDGI_PLACEMENT_SDF", config.ddgi_enable_placement_sdf))) {
+        const auto result = nanite::ResolvePlacementSdfCachePath(ddgi_placement_override_,
+            placementPath ? placement : "", scene_asset_dir_, scene_asset_name_);
         auto field = std::make_shared<nanite::OfflineSDFMerger>();
-        if (field->LoadFromCache(device_, placement) && field->IsValid()) {
+        if (result.valid_header && field->LoadFromCache(device_, result.resolved_path.c_str()) && field->IsValid()) {
+            ddgi_pass_->SetOfflineSDFSource(field->GetTexture(), field->GetOrigin(), field->GetExtent(), field->GetResolution());
+            ddgi_pass_->SetCoarseSdfSigned(field->IsSignedEncoding());
+            PRIMAL_LOG_STREAM(Info, "Render") << "[DynamicGI] Static probe placement res=" << field->GetResolution()
+                << " source=" << result.source << " path=" << result.resolved_path;
             ddgi_placement_field_ = std::move(field);
-            const auto& sdf = *ddgi_placement_field_;
-            ddgi_pass_->SetOfflineSDFSource(sdf.GetTexture(), sdf.GetOrigin(), sdf.GetExtent(), sdf.GetResolution());
-            ddgi_pass_->SetCoarseSdfSigned(sdf.IsSignedEncoding());
-            PRIMAL_LOG_STREAM(Info, "Render") << "[DynamicGI] Static probe placement res=" << sdf.GetResolution();
         } else {
-            PRIMAL_LOG_STREAM(Warn, "Render") << "[DynamicGI] Probe placement cache unavailable, using runtime SDF";
+            ddgi_pass_->SetOfflineSDFSource(handles::INVALID_RESOURCE, {}, {}, 0);
+            ddgi_pass_->SetCoarseSdfSigned(false);
+            PRIMAL_LOG_STREAM(Warn, "Render") << "[DynamicGI] Using runtime GlobalSDF for placement. "
+                << result.diagnostic << result.resolved_path;
         }
     }
 
@@ -4727,6 +4815,9 @@ void StandardRenderPipeline::InitializeLumenPasses() {
     if (settings_.quality.enable_ssgi) {
         ssgi_pass_ = std::make_unique<lumen::LumenSSGIPass>();
         lumen::SSGIParams ssgiParams{};
+        ssgiParams.use_surface_transport = lumen::UseSurfaceTransport(device_->GetPlatform(), config);
+        ssgiParams.use_history_depth = config.ssgi_use_history_depth;
+        ssgiParams.enable_edge_trace = config.ssgi_enable_edge_trace;
         if (!ssgi_pass_->Initialize(device_, render_width_, render_height_, ssgiParams)) {
             PRIMAL_LOG_STREAM(Error, "Render") << "[Lumen] SSGI init failed" << std::endl;
             ssgi_pass_.reset();
@@ -4811,7 +4902,9 @@ void StandardRenderPipeline::InitializeLumenPasses() {
         }
         // P1（reaudit §4.1/4.2）: 重建后保持诊断模式（测试在 init 前设定）
         screen_probe_pass_->SetTraceDiagMode(spgi_trace_diag_mode_);
-        probeParams.require_measured_transport = play_diffuse_ == FusionInputs::RequiredDiffuse::ScreenProbeAndDDGI;
+        probeParams.near_field_mode = config.screen_probes_near_field_mode;
+        probeParams.require_measured_transport = lumen::UseSurfaceTransport(device_->GetPlatform(), config) &&
+            (play_diffuse_ == FusionInputs::RequiredDiffuse::ScreenProbeAndDDGI || probeParams.near_field_mode != 0);
         if (probeParams.require_measured_transport)
             PRIMAL_LOG_STREAM(Info, "Render") << "[DynamicGI.SPGI] spacing=" << probeParams.downsample_factor
                 << " rays=" << probeParams.rays_per_probe << " jitter=" << probeParams.enable_jitter;
@@ -5155,7 +5248,7 @@ bool StandardRenderPipeline::UpdatePerFrame(RenderScene& scene, RenderView& view
                     // invalidate history independently. Measured SPGI also
                     // traces current direct light and reprojects probe history.
                     if (ddgi_pass_ && ddgi_pass_->UsesMeasuredVisibility() &&
-                        lumen::UseSurfaceTransport(device_->GetPlatform()) &&
+                        lumen::UseSurfaceTransport(device_->GetPlatform(), settings_.lumen) &&
                         LocalProbeMotion(*scene_snapshot_, previousPose, ddgi_pass_->GetParams().probe_spacing)) {
                         if (play_diffuse_ != FusionInputs::RequiredDiffuse::ScreenProbeAndDDGI &&
                             screen_probe_pass_ && screen_probe_pass_->IsInitialized())
@@ -5562,6 +5655,8 @@ bool StandardRenderPipeline::UpdatePerFrame(RenderScene& scene, RenderView& view
         }            }
         }
     }
+
+    UpdateStaticProbeFit(scene);
 
     // T4.3: per-mesh detail-SDF slot selection (first slice of detail
     // tracing, PRIMAL_DDGI_DETAIL_SDF=1). Up to 4 instances whose per-mesh
@@ -6000,7 +6095,7 @@ void StandardRenderPipeline::ReserveTransientMesh(id::id_type geometry, u32 slot
     // Warm the same read-only BLAS as the moving geometry path. Reserved
     // meshes have no active instance and must stay out of the scene TLAS.
     if (slots && product_world_gi_ && RenderSceneSnapshot::TransientUpdatesEnabled() &&
-        geometry != id::invalid_id && lumen::UseSurfaceTransport(device_->GetPlatform())) {
+        geometry != id::invalid_id && lumen::UseSurfaceTransport(device_->GetPlatform(), settings_.lumen)) {
         const auto mesh = content::get_rhi_mesh_id(geometry);
         const char* sah = std::getenv("PRIMAL_SC_SAH12");
         if (mesh != id::invalid_id)
@@ -7376,9 +7471,8 @@ bool StandardRenderPipeline::BuildRenderGraph(ResourceHandle backBuffer, u32 cbI
             // Opt-in validated first-surface owner qualification. SC owner IDs
             // are exactly snapshot order; ambiguous proxy contracts stay unknown.
             std::vector<math::u32v4> zeroOwners;
-            const char* firstEnv=std::getenv("PRIMAL_SPGI_ZERO_HIT_GEOMETRY");
-            if(scene_snapshot_ && device_->GetPlatform()==rhi::RHIPlatform::Vulkan && firstEnv &&
-               (std::strcmp(firstEnv,"1")==0 || std::strcmp(firstEnv,"2")==0)) {
+            if (scene_snapshot_ && device_->GetPlatform() == rhi::RHIPlatform::Vulkan &&
+                screen_probe_pass_->GetParams().near_field_mode != 0) {
                 zeroOwners = ScreenProbeOwners(scene_snapshot_->ActiveInstances(), GetCurrentScene()->GetProxies(),
                                                u32(frameCount_), screen_probe_pass_->GetParams().require_measured_transport);
             }
@@ -7790,7 +7884,7 @@ bool StandardRenderPipeline::BuildRenderGraph(ResourceHandle backBuffer, u32 cbI
         fusionIn.gbuffer_albedo = gpuDraw.GetGBufferAlbedo();
         fusionIn.ssao_rg = ssaoOut.ssao_output;
         fusionIn.ssao_tex = useSSAO ? ssao_pass_->GetFilterTexture() : black_texture_;
-        if (!editor_mode_ && fuseGI && lumen::UseDepthUpsample(device_->GetPlatform()))
+        if (!editor_mode_ && fuseGI && lumen::UseDepthUpsample(device_->GetPlatform(), settings_.lumen))
             fusionIn.receiver_depth = gpuDraw.GetGBufferDepthSampleable();
         fusionIn.ssr_rg = ssrOut.outputColor;
         fusionIn.ssr_tex = handles::INVALID_RESOURCE;  // RG-resolved inside module
@@ -8048,7 +8142,7 @@ bool StandardRenderPipeline::BuildRenderGraph(ResourceHandle backBuffer, u32 cbI
             hdrClean = postProcessInputRG;  // TAA_OFF：旁路累积，直读链上输入
         } else {
             auto taaOut = PostProcess::AddTAAPass(graph, postProcessInputRG, velTAA,
-                render_width_, render_height_, static_cast<u32>(frameCount_), taaDepthPtr, !fluid_preview_studio_);
+                render_width_, render_height_, static_cast<u32>(frameCount_), taaDepthPtr, !fluid_preview_studio_, settings_.taa);
             hdrClean = taaOut.output;
         }
         taaResolvedColor = hdrClean;
@@ -10648,9 +10742,8 @@ void StandardRenderPipeline::RenderWithCommandBuffer(
             // Opt-in validated first-surface owner qualification. SC owner IDs
             // are exactly snapshot order; ambiguous proxy contracts stay unknown.
             std::vector<math::u32v4> zeroOwners;
-            const char* firstEnv=std::getenv("PRIMAL_SPGI_ZERO_HIT_GEOMETRY");
-            if(scene_snapshot_ && device_->GetPlatform()==rhi::RHIPlatform::Vulkan && firstEnv &&
-               (std::strcmp(firstEnv,"1")==0 || std::strcmp(firstEnv,"2")==0)) {
+            if (scene_snapshot_ && device_->GetPlatform() == rhi::RHIPlatform::Vulkan &&
+                screen_probe_pass_->GetParams().near_field_mode != 0) {
                 zeroOwners = ScreenProbeOwners(scene_snapshot_->ActiveInstances(), GetCurrentScene()->GetProxies(),
                                                u32(frameCount_), screen_probe_pass_->GetParams().require_measured_transport);
             }
@@ -11132,7 +11225,7 @@ void StandardRenderPipeline::RenderWithCommandBuffer(
             fusionIn.ssao_rg = std::getenv("SSAO_SILENCE")
                 ? rendergraph::RGResourceHandle{} : ssaoOut.ssao_output;
             fusionIn.ssao_tex = ssao_pass_ && NeedsScreenSpaceAO() ? ssao_pass_->GetFilterTexture() : black_texture_;
-            if (!editor_mode_ && fuseGI && lumen::UseDepthUpsample(device_->GetPlatform()))
+            if (!editor_mode_ && fuseGI && lumen::UseDepthUpsample(device_->GetPlatform(), settings_.lumen))
                 fusionIn.receiver_depth = gpuDraw.GetGBufferDepthSampleable();
             fusionIn.ssr_rg = ssrOutRWCB.outputColor;
             fusionIn.ssr_tex = handles::INVALID_RESOURCE;
@@ -11430,7 +11523,7 @@ void StandardRenderPipeline::RenderWithCommandBuffer(
                 hdrCleanRWCB = ppInputRG;
             } else {
                 auto taaRWCB = PostProcess::AddTAAPass(graph, ppInputRG, velRWCB,
-                    render_width_, render_height_, static_cast<u32>(frameCount_), taaDepthRWCBPtr, !fluid_preview_studio_);
+                    render_width_, render_height_, static_cast<u32>(frameCount_), taaDepthRWCBPtr, !fluid_preview_studio_, settings_.taa);
                 hdrCleanRWCB = taaRWCB.output;
             }
             passcapture::Add(graph, ppInputRG, "taa-before", static_cast<u32>(frameCount_));

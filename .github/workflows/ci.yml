@@ -1227,7 +1227,7 @@ jobs:
             TestLightCameraAPI TestRenderPipelineAPI TestMiscRenderingAPIs \
             TestMediatedDataFlow TestPipelineRenderFrame \
             StandaloneRHI_Test StandaloneRHI_Device_Test TestRHIDeviceFactory \
-            TestRenderGraph TestScriptFoundation TestWFCSolver UnitTransformHierarchy \
+            TestRenderGraph TestDDGIFitGrid TestPlacementSdfDiscovery TestScriptFoundation TestWFCSolver UnitTransformHierarchy \
             UnitTestUiRuntime UnitTestUiEvaluator UnitTestUiWorldAnchor \
             UnitTestUiFocus UnitTestUiTheme UnitTestUiImageSampling \
             UnitTestAnimationRuntime UnitTestIK UnitTestAnimLayer \
@@ -1238,7 +1238,7 @@ jobs:
 
       - name: C++ ContentTools 与核心无头单元测试
         run: |
-          bash scripts/macos_ci_env.sh run ctest --test-dir build-wt --output-on-failure --timeout 180 --no-tests=error -R "^(TestAssetPipeline|TestGltfImporter|TestGltfSkeletalImporter|TestLegacyTangentPipeline|TestFbxSkeletalImporter|StandaloneRHI_Test|StandaloneRHI_Device_Test|TestRHIDeviceFactory|TestRenderGraph|TestScriptFoundation|TestWFCSolver|UnitTransformHierarchy|UnitTestUiRuntime|UnitTestUiEvaluator|UnitTestUiWorldAnchor|UnitTestUiFocus|UnitTestUiTheme|UnitTestUiImageSampling|UnitTestAnimationRuntime|UnitTestIK|UnitTestAnimLayer|UnitTestNavigationBake|UnitTestNavigationPath|UnitTestNavigationSerialize|UnitTestNavigationRuntime|UnitTestGameplayMachine|UnitTestGameplayPredicates|UnitTestGameplayTrace|UnitTestGameplayTask|UnitTestGameplayE2E|UnitTestWorldState|UnitTestWorldSlots|UnitTestAudioSpatial)$"
+          bash scripts/macos_ci_env.sh run ctest --test-dir build-wt --output-on-failure --timeout 180 --no-tests=error -R "^(TestAssetPipeline|TestGltfImporter|TestGltfSkeletalImporter|TestLegacyTangentPipeline|TestFbxSkeletalImporter|StandaloneRHI_Test|StandaloneRHI_Device_Test|TestRHIDeviceFactory|TestRenderGraph|UnitDDGIFitGrid|UnitPlacementSdfDiscovery|TestScriptFoundation|TestWFCSolver|UnitTransformHierarchy|UnitTestUiRuntime|UnitTestUiEvaluator|UnitTestUiWorldAnchor|UnitTestUiFocus|UnitTestUiTheme|UnitTestUiImageSampling|UnitTestAnimationRuntime|UnitTestIK|UnitTestAnimLayer|UnitTestNavigationBake|UnitTestNavigationPath|UnitTestNavigationSerialize|UnitTestNavigationRuntime|UnitTestGameplayMachine|UnitTestGameplayPredicates|UnitTestGameplayTrace|UnitTestGameplayTask|UnitTestGameplayE2E|UnitTestWorldState|UnitTestWorldSlots|UnitTestAudioSpatial)$"
 
       - name: 真机 Metal RHI GPU 测试与 C ABI 离屏渲染测试
         run: |
@@ -1251,7 +1251,18 @@ jobs:
           bash scripts/macos_ci_env.sh run dotnet build PrimalEditor_Avalonia/PrimalEditor_Avalonia.csproj -c DebugEditor -m:2 -nodeReuse:false --nologo -v q
           bash scripts/macos_ci_env.sh run dotnet build PrimalEditor_Avalonia.Tests/PrimalEditor_Avalonia.Tests.csproj -c DebugEditor -m:2 -nodeReuse:false --nologo -v q
           bash scripts/macos_ci_env.sh run dotnet test PrimalEditor_Avalonia.Tests/PrimalEditor_Avalonia.Tests.csproj -c DebugEditor --no-build \
-            --filter "FullyQualifiedName~Cli" --nologo
+            --filter "FullyQualifiedName~Cli|FullyQualifiedName~SceneRuntimeSynchronizerTests|FullyQualifiedName~NativeEngineBridge" --nologo
+          # Exercise the checked buffer against the just-built dylib in its own test host.
+          PRIMAL_PIPELINE_ABI_LIBRARY="$PWD/Darwin/DebugEditor/libEngineDLL.dylib" \
+            bash scripts/macos_ci_env.sh run dotnet test PrimalEditor_Avalonia.Tests -c DebugEditor --no-build \
+              --environment "DYLD_LIBRARY_PATH=$PWD/Darwin/DebugEditor" \
+              --filter "FullyQualifiedName~PipelineSettings_UseNativeSizeAndCheckedBuffers"
+
+      - name: Dynamic GI launcher and shader contracts
+        run: |
+          bash scripts/macos_ci_env.sh run python3 -m unittest scripts/tests/test_sponza_dynamic_gi.py \
+            scripts/tests/test_screen_probe_transport.py scripts/tests/test_ssgi_surface_transport.py \
+            scripts/tests/test_world_albedo_mips.py
 
       - name: 离线链路（selftest / engine info / render / cook-mesh / bake-vt / 基线门禁）
         run: |
@@ -1380,7 +1391,7 @@ jobs:
             TestVulkanStagingUpload TestVulkanLayeredRendering TestVulkanComputeBytesLarge \
             TestVulkanSecondaryCommandBuffer TestVulkanDepthAspect TestVulkanDepthPrePass \
             TestVulkanShadowPass TestVulkanBlurPass TestVulkanVSMMomentsBlur \
-            TestVulkanToneMap TestVulkanTAA TestVulkanToon TestVulkanBloom \
+            TestVulkanToneMap TestVulkanTAA TestVulkanTAAJitterContract TestVulkanAlbedoMipmaps TestVulkanDDGIMeasuredSampling TestVulkanToon TestVulkanBloom \
             TestVulkanIBL_BRDFLUT TestVulkanIBLPrecomputer \
             TestVulkanForwardRendererIntegration TestVulkanNaniteSmoke \
             TestVulkanLumenSSAO \
@@ -1398,7 +1409,7 @@ jobs:
 
       - name: 运行真机 Vulkan (MoltenVK) RHI GPU 测试套件
         run: |
-          bash scripts/macos_ci_env.sh run ctest --test-dir build-vulkan --output-on-failure --timeout 180 --no-tests=error -R "^(TestRHIDeviceFactory|TestVulkanDevice|TestVulkanBuffer|TestVulkanSync|TestVulkanCommandBuffer|TestVulkanTriangle|TestVulkanPushConstants|TestVulkanDescriptorSet|TestVulkanSimplePBR|TestVulkanFormatParity|TestVulkanTextureUpdate|TestVulkanStagingUpload|TestVulkanLayeredRendering|TestVulkanComputeBytesLarge|TestVulkanSecondaryCommandBuffer|TestVulkanDepthAspect|TestVulkanDepthPrePass|TestVulkanShadowPass|TestVulkanBlurPass|TestVulkanVSMMomentsBlur|TestVulkanToneMap|TestVulkanTAA|TestVulkanToon|TestVulkanBloom|TestVulkanIBL_BRDFLUT|TestVulkanIBLPrecomputer|TestVulkanForwardRendererIntegration|TestVulkanNaniteSmoke|TestVulkanLumenSSAO|TestVulkanSSRPass|TestVulkanSSRComposite|TestVulkanSSRTrace|TestVulkanForwardPBR_Lite|TestVulkanScreenProbePlaceCenter)$"
+          bash scripts/macos_ci_env.sh run ctest --test-dir build-vulkan --output-on-failure --timeout 180 --no-tests=error -R "^(TestRHIDeviceFactory|TestVulkanDevice|TestVulkanBuffer|TestVulkanSync|TestVulkanCommandBuffer|TestVulkanTriangle|TestVulkanPushConstants|TestVulkanDescriptorSet|TestVulkanSimplePBR|TestVulkanFormatParity|TestVulkanTextureUpdate|TestVulkanStagingUpload|TestVulkanLayeredRendering|TestVulkanComputeBytesLarge|TestVulkanSecondaryCommandBuffer|TestVulkanDepthAspect|TestVulkanDepthPrePass|TestVulkanShadowPass|TestVulkanBlurPass|TestVulkanVSMMomentsBlur|TestVulkanToneMap|TestVulkanTAA|TestVulkanTAAJitterContract|TestVulkanAlbedoMipmaps|TestVulkanDDGIMeasuredSampling|TestVulkanToon|TestVulkanBloom|TestVulkanIBL_BRDFLUT|TestVulkanIBLPrecomputer|TestVulkanForwardRendererIntegration|TestVulkanNaniteSmoke|TestVulkanLumenSSAO|TestVulkanSSRPass|TestVulkanSSRComposite|TestVulkanSSRTrace|TestVulkanForwardPBR_Lite|TestVulkanScreenProbePlaceCenter)$"
 
       - name: 运行 Jolt 物理与柔体（XPBD）单元测试
         run: |

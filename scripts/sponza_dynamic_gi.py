@@ -117,9 +117,9 @@ def play_environment(project, gi, follow=False, *, surface_transport=True):
     mode7 = MODE7_TAG in tags
     measured = gi == "spgi" or (gi == "ssgi" and surface_transport)
     return dict(PRIMAL_OPEN_PROJECT=str(project / "Sponza.primal"), PRIMAL_PLAY_TEST_PROJECT=str(project),
-                PRIMAL_SPONZA_DYNAMIC_GI="1", PRIMAL_SPONZA_FOLLOW=str(int(follow)),
-                PRIMAL_SPONZA_REFERENCE_HDR=str(project / "Content/Sponza/DynamicGI/sunset.hdr"),
-                PRIMAL_SPONZA_SPGI=str(int(gi == "spgi")),
+                PRIMAL_PLAY_CAMERA_TAG=TAG, PRIMAL_PLAY_CAMERA_POSE="-12.5,1.7,-0.7,14,-102,0", PRIMAL_PLAY_CAMERA_FOLLOW=str(int(follow)),
+                PRIMAL_HDR_NO_VERTICAL_FLIP_PATH=str(project / "Content/Sponza/DynamicGI/sunset.hdr"),
+                PRIMAL_SPGI_ENABLE=str(int(gi == "spgi")),
                 PRIMAL_TONE_ADAPT="1", PRIMAL_TONE_EV="0" if mode7 else "-0.15", PRIMAL_RENDER_SCALE="1",
                 PRIMAL_GI_FIXED_SCALE="1", PRIMAL_MODEL_MATERIALS="1", PRIMAL_WORLD_TEXTURE_MASKS="1",
                 # Older projects retain their original lower hemisphere and grading.
@@ -145,6 +145,17 @@ def play_environment(project, gi, follow=False, *, surface_transport=True):
                 PRIMAL_WORLD_BOUNCE_SAMPLES="256" if gi == "bounce" else "0",
                 PRIMAL_WORLD_BOUNCE_SPACING="64", PRIMAL_WORLD_BOUNCE_REUSE="1",
                 PRIMAL_VK_WORLD_BOUNCE_REFERENCE="0")
+
+
+def refinement_options(gi, field):
+    options = dict(PRIMAL_VK_WORLD_ALBEDO_MIPS="1", PRIMAL_TAA_RESOLVE_JITTER="1",
+                   PRIMAL_DDGI_SYNC_DEPTH_HISTORY="1", PRIMAL_DDGI_SCENE_FIT="1",
+                   PRIMAL_DDGI_PLACEMENT_SDF=str(field))
+    if gi == "spgi":
+        options["PRIMAL_SPGI_ZERO_HIT_GEOMETRY"] = "2"
+    else:
+        options.update(PRIMAL_SSGI_HISTORY_DEPTH="1", PRIMAL_SSGI_EDGE_TRACE="1")
+    return options
 
 
 def placement_field(assets):
@@ -184,15 +195,16 @@ def main():
         if not args.command:
             parser.error("Pass the Play host executable after the project directory")
         # Drop ad-hoc pass isolation and shader experiments. Keep the controlled
-        # PRIMAL_SPONZA_SPGI_SPACING and SCREEN_PROBE_RAYS sweeps available.
+        # PRIMAL_SPGI_SPACING and SCREEN_PROBE_RAYS sweeps available.
         env = {k: v for k, v in os.environ.items()
-               if not k.startswith(("PRIMAL_DDGI_GEOMETRY_", "PRIMAL_SPGI_", "SPGI_"))}
+               if k == "PRIMAL_SPGI_SPACING" or not k.startswith(
+                   ("PRIMAL_SPONZA_", "PRIMAL_BISTRO_", "PRIMAL_DDGI_GEOMETRY_", "PRIMAL_SPGI_", "SPGI_"))}
         for key in ("PRIMAL_TONE_PASSTHROUGH", "PRIMAL_TONE_ACES", "PRIMAL_NANITE_DAG_DIR",
                     "PRIMAL_TONE_KEY", "PRIMAL_TONE_CONTRAST", "PRIMAL_TONE_SAT", "PRIMAL_TONE_VIGNETTE",
                     "PRIMAL_BLOOM_INTENSITY", "SPONZA_REFERENCE", "PRIMAL_TEST_LIGHT_FILE",
                     "GI_ISOLATE", "GI_ALL_OFF", "SSGI_FORCE", "SSGI_OFF", "SSGI_SILENCE", "DDGI_SILENCE",
                     "TONE_OFF", "TAA_OFF", "PRIMAL_TAA_RESOLVE_JITTER", "PRIMAL_VK_WORLD_ALBEDO_MIPS",
-                    "PRIMAL_DDGI_SYNC_DEPTH_HISTORY", "PRIMAL_SPONZA_DDGI_SCENE_FIT", "PRIMAL_SPONZA_DDGI_PLACEMENT_SDF", "SPONZA_FIT_SPACING",
+                    "PRIMAL_DDGI_SYNC_DEPTH_HISTORY", "PRIMAL_DDGI_SCENE_FIT", "PRIMAL_DDGI_PLACEMENT_SDF", "PRIMAL_DDGI_FIT_SPACING",
                     "PRIMAL_SSGI_HISTORY_DEPTH", "PRIMAL_SSGI_EDGE_TRACE",
                     "PRIMAL_DDGI_GATHER_BASE", "PRIMAL_DDGI_GATHER_BASE_DIV", "PRIMAL_DDGI_TEMPORAL_ALPHA",
                     "PRIMAL_VK_WORLD_BOUNCE_SAMPLES", "PRIMAL_VK_WORLD_BOUNCE_SPACING",
@@ -207,15 +219,10 @@ def main():
         if refinement:
             try:
                 field = placement_field(args.assets.resolve())
-            except ValueError as error:
-                parser.error(str(error))
-            preset.update(PRIMAL_VK_WORLD_ALBEDO_MIPS="1", PRIMAL_TAA_RESOLVE_JITTER="1",
-                          PRIMAL_DDGI_SYNC_DEPTH_HISTORY="1", PRIMAL_SPONZA_DDGI_SCENE_FIT="1",
-                          PRIMAL_SPONZA_DDGI_PLACEMENT_SDF=str(field))
-            if gi == "spgi":
-                preset["PRIMAL_SPGI_ZERO_HIT_GEOMETRY"] = "2"
-            else:
-                preset.update(PRIMAL_SSGI_HISTORY_DEPTH="1", PRIMAL_SSGI_EDGE_TRACE="1")
+            except (ValueError, OSError):
+                # Let the renderer discover a project sidecar or use incremental GlobalSDF.
+                field = "1"
+            preset.update(refinement_options(gi, field))
         # Allow individual geometry and visibility caches to be disabled for A/B runs.
         for name in ("PRIMAL_NANITE_MIXED_STATIC", "PRIMAL_NANITE_ORDERED_63", "PRIMAL_NANITE_SKINNED_63",
                      "PRIMAL_NANITE_EARLY_MIXED", "PRIMAL_NANITE_BATCH_OPAQUE", "PRIMAL_SC_REMAP_PROJECTIONS",
@@ -227,7 +234,7 @@ def main():
             preset["PRIMAL_NANITE_STATIC_HZB"] = env["PRIMAL_NANITE_STATIC_HZB"]
         env.update(preset)
         if gi == "spgi":
-            env.setdefault("PRIMAL_SPONZA_SPGI_SPACING", "16")
+            env.setdefault("PRIMAL_SPGI_SPACING", "16")
             env.setdefault("SCREEN_PROBE_RAYS", "8")
         return subprocess.run(args.command, env=env).returncode
 

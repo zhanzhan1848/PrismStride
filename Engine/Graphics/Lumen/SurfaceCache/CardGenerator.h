@@ -120,6 +120,7 @@ public:
     uint32_t GetMaxCardCount() const { return max_cards_; }
     const std::vector<SurfaceCacheCard>& GetCards() const { return cards_; }
     const std::vector<SurfaceCacheCardLookup>& GetLookups() const { return lookups_; }
+    void EnableOwnerCardDirectory(bool enabled) { enable_owner_directory_ = enabled; }
     bool HasOwnerCardDirectory() const { return owner_directory_ready_; }
     // T4.2: card-source observability for the one-shot registration log.
     uint32_t GetBakedMeshCount() const { return baked_mesh_count_; }
@@ -178,6 +179,7 @@ private:
     uint32_t static_card_count_ = 0;
     std::vector<SurfaceCacheCardLookup> lookups_;
     bool owner_directory_ready_=false;
+    bool enable_owner_directory_{};
     bool upload_valid_ = false;
     uint32_t lookup_capacity_ = 0;
     uint32_t card_count_ = 0;

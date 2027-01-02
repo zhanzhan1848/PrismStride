@@ -6,10 +6,18 @@ import subprocess
 import tempfile
 import unittest
 
+from scripts.sponza_dynamic_gi import refinement_options
+
 from scripts.build_surface_transport_spv import SOURCE, build_surface_transport
 
 
 TOOLS = ("glslangValidator", "spirv-val", "spirv-dis")
+
+
+class RefinementOptions(unittest.TestCase):
+    def test_owner_lookup_is_spgi_only(self):
+        self.assertEqual(refinement_options("spgi", "1")["PRIMAL_SPGI_ZERO_HIT_GEOMETRY"], "2")
+        self.assertNotIn("PRIMAL_SPGI_ZERO_HIT_GEOMETRY", refinement_options("ssgi", "1"))
 
 
 @unittest.skipUnless(all(shutil.which(tool) for tool in TOOLS), "requires Vulkan shader tools")

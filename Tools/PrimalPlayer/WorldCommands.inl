@@ -80,6 +80,7 @@
         const auto* snapshot=stored==state.scenes.end() ? nullptr : &stored->second;
         scene=std::move(next);
         scene_path=worldPlayer.package.scenes.at(id);
+        if (!headless) PipelineSetSceneAssetContext(std::filesystem::path(scene_path).parent_path().string().c_str(), scene.scene_name.c_str());
         worldPlayer.instances=std::move(dynamic);
         worldPlayer.localStep=snapshot ? snapshot->steps : 0;
         previous_seq_frame=snapshot ? snapshot->sequenceFrame : -1;

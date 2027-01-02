@@ -207,6 +207,9 @@ bool LumenDDGIPass::InitializeResources(RHIDeviceBase* device, const DDGIRuntime
 
     device_ = device;
     params_ = params;
+    params_.use_surface_transport = device_->GetPlatform() == RHIPlatform::Vulkan &&
+        (params.use_surface_transport || UseSurfaceTransport(device_->GetPlatform()));
+    params_.sync_depth_history = ConfigFlag("PRIMAL_DDGI_SYNC_DEPTH_HISTORY", params.sync_depth_history);
     if (!params_.probe_count_x || !params_.probe_count_y ||
         !params_.probe_count_z || !params_.rays_per_probe) return false;
     if (params_.deferred_field_reset && device_->GetPlatform()!=RHIPlatform::Vulkan) return false;
@@ -228,7 +231,7 @@ bool LumenDDGIPass::InitializeResources(RHIDeviceBase* device, const DDGIRuntime
     // mode0=2.0，3 倍差距）。mode 0 每帧方向固定，temporal blend 后完全稳定。
     // DDGI_RAY_SAMPLE=1 可切回 mode 1（动态场景可能需要）。
     ray_sample_mode_ = 0;
-    if (const char* env = std::getenv("DDGI_RAY_SAMPLE")) {
+    if (const char* env = params_.use_surface_transport ? "7" : std::getenv("DDGI_RAY_SAMPLE")) {
         int m = atoi(env);
         // r5w2: mode 7 的采样分布是 UBO 运行时参数（DDGIVolumeData.
         // RaySampleMode，shader 侧 ProbeSampleLib 按 uniform 分派），无
@@ -259,10 +262,10 @@ bool LumenDDGIPass::InitializeResources(RHIDeviceBase* device, const DDGIRuntime
             PRIMAL_LOG_STREAM(Error, "Render") << "[LumenDDGI] DDGI_RAY_SAMPLE='" << env << "' unsupported for this backend/configuration (mode 7 requires measured geometry and 128 rays, mode 8 requires Vulkan SDF and 128 rays), keeping default" << std::endl;
         }
     }
-    const char* measuredGeometryEnv=std::getenv("DDGI_MEASURED_GEOMETRY");
+    const char* measuredGeometryEnv = params_.use_surface_transport ? "1" : std::getenv("DDGI_MEASURED_GEOMETRY");
     measured_geometry_requested_=UsesMeasuredVisibility() && measuredGeometryEnv &&
         std::strcmp(measuredGeometryEnv,"1")==0;
-    if (UseSurfaceTransport(device_->GetPlatform()) && !measured_geometry_requested_) {
+    if (params_.use_surface_transport && !measured_geometry_requested_) {
         PRIMAL_LOG_STREAM(Error, "Render") << "[LumenDDGI] surface transport requires measured geometry and 128 rays per probe";
         return false;
     }
@@ -550,7 +553,7 @@ bool LumenDDGIPass::InitializeResources(RHIDeviceBase* device, const DDGIRuntime
             << "[LumenDDGI] mode 8 requires split SDF trace and finalize, falling back to mode 0";
         ray_sample_mode_ = 0u;
     }
-    if ((device_->GetPlatform() == RHIPlatform::D3D12 || UseSurfaceTransport(device_->GetPlatform())) &&
+    if ((device_->GetPlatform() == RHIPlatform::D3D12 || params_.use_surface_transport) &&
         measured_geometry_requested_ &&
         (sdf_trace_pipeline_ == handles::INVALID_PIPELINE || finalize_pipeline_ == handles::INVALID_PIPELINE ||
          depth_pipeline_ == handles::INVALID_PIPELINE || irradiance_pipeline_ == handles::INVALID_PIPELINE)) {
@@ -1751,12 +1754,12 @@ void LumenDDGIPass::CreatePipelines() {
         }
         if (measured_geometry_requested_ && std::string(name)=="DDGITraceSDF") {
             const char* fullField = std::getenv("PRIMAL_DDGI_TRANSPORT_FULL_FIELD");
-            effectiveName=UseSurfaceTransport(device_->GetPlatform()) &&
+            effectiveName=params_.use_surface_transport &&
                 !std::getenv("DDGI_PATH_DEBUG") && !(fullField && std::strcmp(fullField, "1") == 0)
                 ? "DDGITraceSDF_transport" : "DDGITraceSDF_measured_geometry";
         }
         if (measured_geometry_requested_ && std::string(name)=="DDGITraceFinalize")
-            effectiveName=UseSurfaceTransport(device_->GetPlatform())
+            effectiveName=params_.use_surface_transport
                 ? (std::getenv("DDGI_PATH_DEBUG") ? "DDGITraceFinalize_transport_pathdbg" : "DDGITraceFinalize_transport")
                 : (std::getenv("DDGI_PATH_DEBUG") ? "DDGITraceFinalize_measured_geometry_pathdbg" : "DDGITraceFinalize_measured_geometry");
         auto code = LoadShaderBytecode(effectiveName.c_str(), device_);
@@ -3505,9 +3508,8 @@ LumenDDGIOutput LumenDDGIPass::AddPass(
                     // visibility otherwise modulates much slower radiance.
                     // Retain the startup ramp and the lighting-change window.
                     if (has_offline_sdf_ && params_.use_probe_origin && UsesMeasuredVisibility() &&
-                        UseSurfaceTransport(device_->GetPlatform()) && probeCountTotal == updateCount) {
-                        const char* sync = std::getenv("PRIMAL_DDGI_SYNC_DEPTH_HISTORY");
-                        if (sync && std::strcmp(sync, "1") == 0)
+                        params_.use_surface_transport && probeCountTotal == updateCount) {
+                        if (params_.sync_depth_history)
                             vd.DepthBlurSigma = std::min(vd.DepthBlurSigma, vd.TemporalAlpha);
                     }
                     vd.LightDirection = {camera_data.light_direction.x,
@@ -3770,7 +3772,7 @@ LumenDDGIOutput LumenDDGIPass::AddPass(
             const bool directGrid = allowGridOrder && allowDirectGrid && canRank && !isFirstFrame &&
                 volumeUploaded && probeCountTotal && updateCount == probeCountTotal &&
                 volume_data_.ProbeUpdateCount == probeCountTotal && rg_name_prefix_.empty() &&
-                UsesMeasuredVisibility() && UseSurfaceTransport(device_->GetPlatform()) &&
+                UsesMeasuredVisibility() && params_.use_surface_transport &&
                 !VarianceFenceEnabled(device_) && !VarianceFenceAuditEnabled() &&
                 !cpu_stall_audit::History() && !lumencompare::enabled &&
                 !ray_source_audit_enabled_ && !depth_provenance_enabled_ && !DDGIShProducerAudit::Requested();

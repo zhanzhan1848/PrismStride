@@ -1,4 +1,6 @@
 #include "../TestFramework.h"
+#include "Utilities/MathTypes.h"
+#include <limits>
 #include "../../../Engine/Graphics/Lumen/DDGIFitGrid.h"
 
 using namespace prism::graphics::lumen;
@@ -75,8 +77,77 @@ namespace prism::test
         return Engine::Test::TestResult::Passed;
     }
 
+    Engine::Test::TestResult TestStaticBounds()
+    {
+        DDGIStaticInstanceBoundsInput a{};
+        a.world_matrix = math::make_m4x4({0,2,0,0}, {-3,0,0,0}, {0,0,4,0}, {9,8,7,1});
+        a.bounds_center = {9,8,7}; // Snapshot centers are already in world space.
+        a.bounds_radius = 50;
+        a.local_extents = {1,2,3};
+        auto excluded = a;
+        excluded.bounds_center.x = 100;
+        excluded.excluded = true;
+        auto zero = a;
+        zero.bounds_radius = 0;
+        auto invalid = a;
+        invalid.bounds_center.y = std::numeric_limits<float>::quiet_NaN();
+        auto badMatrix = a;
+        math::set_elem(badMatrix.world_matrix, 3, 0, std::numeric_limits<float>::infinity());
+        auto badExtent = a;
+        badExtent.local_extents.z = std::numeric_limits<float>::infinity();
+        DDGIStaticInstanceBoundsInput rejected[]{excluded, zero, invalid, badMatrix, badExtent};
+        TEST_ASSERT(!DDGIComputeQuantizedStaticBounds({}).valid &&
+                    !DDGIComputeQuantizedStaticBounds(rejected).valid, "No static geometry");
+        DDGIStaticInstanceBoundsInput mixed[]{a, excluded, zero, invalid, badMatrix, badExtent};
+        auto b = DDGIComputeQuantizedStaticBounds(mixed);
+        TEST_ASSERT(b.valid && b.static_instance_count == 1, "Only valid static instances contribute");
+        TEST_ASSERT(b.raw_min.x == 3 && b.raw_min.y == 6 && b.raw_min.z == -5 &&
+                    b.raw_max.x == 15 && b.raw_max.y == 10 && b.raw_max.z == 19, "Rotated nonuniform affine extent");
+        auto sphere = a;
+        sphere.local_extents.x = -1;
+        sphere.bounds_center = {-1.25f,0,0};
+        sphere.bounds_radius = 1;
+        DDGIStaticInstanceBoundsInput pair[]{a, sphere};
+        auto first = DDGIComputeQuantizedStaticBounds(pair);
+        TEST_ASSERT(first.raw_min.x == -2.25f && first.quantized_min.x == -3 && first.quantized_max.x == 15,
+                    "Unresolved extent uses world sphere and rounds outwards");
+        const math::v3 delta{500,-240,1000};
+        for (auto& instance : pair) {
+            instance.bounds_center = instance.bounds_center + delta;
+            math::set_column(instance.world_matrix, 3, {509,-232,1007,1});
+        }
+        auto moved = DDGIComputeQuantizedStaticBounds(pair);
+        auto g = DDGIFitGridFromBounds(first.quantized_min, first.quantized_max, 3);
+        auto h = DDGIFitGridFromBounds(moved.quantized_min, moved.quantized_max, 3);
+        TEST_ASSERT(g.count_x == h.count_x && g.count_y == h.count_y && g.count_z == h.count_z &&
+                    h.origin.x == g.origin.x+500 && h.origin.y == g.origin.y-240 && h.origin.z == g.origin.z+1000,
+                    "Integer translations preserve counts and shift the origin exactly");
+        TEST_ASSERT(h.origin.x+h.covered.x >= moved.raw_max.x && h.origin.y+h.covered.y >= moved.raw_max.y &&
+                    h.origin.z+h.covered.z >= moved.raw_max.z, "Full coverage after transformation");
+        return Engine::Test::TestResult::Passed;
+    }
+
+    Engine::Test::TestResult TestAdaptiveSpacing()
+    {
+        for (auto size : {math::v3{8,4,6}, math::v3{38,17,24}}) {
+            auto spacing = DDGIAdaptiveSpacingFromBounds({}, size, 3, 64, 4096);
+            TEST_ASSERT(spacing == 3, "Small scenes retain requested spacing");
+            auto g = DDGIFitGridFromBounds({}, size, spacing);
+            TEST_ASSERT(size.x < 10 || g.count_x*g.count_y*g.count_z == 882, "Reference grid budget");
+        }
+        const math::v3 large{500,80,500};
+        const float spacing = DDGIAdaptiveSpacingFromBounds({}, large, 3, 64, 4096);
+        auto g = DDGIFitGridFromBounds({}, large, spacing);
+        TEST_ASSERT(spacing > 3 && spacing <= 64 && g.count_x*g.count_y*g.count_z <= 4096 &&
+                    g.covered.x >= 500 && g.covered.y >= 80 && g.covered.z >= 500, "Budget and axis coverage");
+        TEST_ASSERT(DDGIAdaptiveSpacingFromBounds({}, large, 3, 16, 4096) == 16, "Respect infeasible cap");
+        return Engine::Test::TestResult::Passed;
+    }
+
     void RegisterDDGIFitGridTests(Engine::Test::TestSuite& suite)
     {
+        suite.AddTestCase({"Static bounds and affine invariance", TestStaticBounds});
+        suite.AddTestCase({"Adaptive spacing", TestAdaptiveSpacing});
         suite.AddTestCase({"FitCounts Sponza Spacing3", TestFitCountsSponzaSpacing3});
         suite.AddTestCase({"FitGrid FromBounds", TestFitGridFromBounds});
         suite.AddTestCase({"FitGrid Margin", TestFitGridMargin});

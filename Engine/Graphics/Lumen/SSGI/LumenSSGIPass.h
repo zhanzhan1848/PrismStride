@@ -28,6 +28,7 @@ struct SSGIParams {
     float filter_sigma_hit_dist = 8.0f;
     float filter_sigma_spatial = 4.0f;
     u32   filter_kernel_radius = 5;
+    bool use_history_depth{}, enable_edge_trace{}, use_surface_transport{};
 };
 
 /// Per-frame camera data that the caller must provide.

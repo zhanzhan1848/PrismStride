@@ -47,6 +47,8 @@ struct VisibilityBufferConfig {
     bool enable_depth{ true };
     bool enable_conservative_rasterization{ false };
     bool player_world_materials{ false };
+    bool enable_world_albedo_mips{ false };
+    bool UseWorldAlbedoMips(rhi::RHIPlatform platform) const;
 };
 
 // T4.6.5 part 39: Stage2/Stage3 mutual exclusion. Determines which raster

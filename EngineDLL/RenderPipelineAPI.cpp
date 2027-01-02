@@ -178,6 +178,121 @@ prism::graphics::FinalBlitModule* prism::engine_dll::GetWindowBlit() {
     return pipeline ? pipeline->GetFinalBlitModule() : nullptr;
 }
 
+namespace {
+// Keep native parameter-descriptor offsets. Only explicitly listed POD fields
+// cross the boundary. GI volume ownership stays with the volume CRUD API.
+static_assert(sizeof(RenderPipelineSettings) <= UINT32_MAX);
+static_assert(sizeof(bool) == 1 && sizeof(u32) == 4);
+
+template<class Settings, class Transfer>
+void VisitSettingsFields(Settings& settings, Transfer transfer) {
+    const auto field = [&](auto& member) {
+        static_assert(std::is_trivially_copyable_v<std::remove_reference_t<decltype(member)>>);
+        const auto offset = reinterpret_cast<const unsigned char*>(&member) -
+                            reinterpret_cast<const unsigned char*>(&settings);
+        transfer(member, offset);
+    };
+    field(settings.quality);
+    field(settings.lighting);
+    field(settings.advanced);
+    field(settings.bloom);
+    field(settings.taa);
+    field(settings.ssr);
+    field(settings.volume);
+    field(settings.froxel);
+    field(settings.fluid);
+    auto& gi = settings.lumen;
+    field(gi.quality);
+    field(gi.axes);
+    field(gi.ssgi_ray_count);
+    field(gi.ssgi_radius);
+    field(gi.ssgi_temporal_weight);
+    field(gi.ddgi_probe_count_x);
+    field(gi.ddgi_probe_count_y);
+    field(gi.ddgi_probe_count_z);
+    field(gi.ddgi_rays_per_probe);
+    field(gi.ddgi_probe_spacing);
+    field(gi.ddgi_irradiance_temporal_weight);
+    field(gi.ddgi_depth_temporal_weight);
+    field(gi.ddgi_ray_max_distance);
+    field(gi.ddgi_fit_to_bounds);
+    field(gi.ddgi_fit_bounds_min);
+    field(gi.ddgi_fit_bounds_max);
+    field(gi.ddgi_fit_margin);
+    field(gi.ddgi_fit_bounds_auto);
+    field(gi.ddgi_enable_far_volume);
+    field(gi.ddgi_far_probe_count_x);
+    field(gi.ddgi_far_probe_count_y);
+    field(gi.ddgi_far_probe_count_z);
+    field(gi.ddgi_far_probe_spacing);
+    field(gi.ddgi_far_ray_max_distance);
+    field(gi.surface_cache_atlas_size);
+    field(gi.surface_cache_page_size);
+    field(gi.surface_cache_capture_budget);
+    field(gi.surface_cache_max_cards);
+    field(gi.surface_cache_update_distance);
+    field(gi.surface_cache_importance_weight);
+    field(gi.gtao_radius);
+    field(gi.gtao_power);
+    field(gi.gtao_direction_count);
+    field(gi.gtao_sample_count);
+    field(gi.gtao_temporal_weight);
+    field(gi.ssdo_radius);
+    field(gi.ssdo_sample_count);
+    field(gi.ssdo_depth_bias);
+    field(gi.ssdo_color_bleed_intensity);
+    field(gi.ssdo_temporal_weight);
+    field(gi.shadow_cascade_count);
+    field(gi.shadow_map_resolution);
+    field(gi.shadow_cascade_split_0);
+    field(gi.shadow_cascade_split_1);
+    field(gi.shadow_quality);
+    field(gi.screen_probes_spacing);
+    field(gi.screen_probes_rays);
+    field(gi.screen_probes_jitter);
+    field(gi.screen_probes_far_cache_start);
+    field(gi.screen_probes_importance);
+    field(gi.screen_probes_adaptive_pos_error);
+    field(gi.wrc_enable);
+    field(gi.wrc_probe_count_x);
+    field(gi.wrc_probe_count_y);
+    field(gi.wrc_probe_count_z);
+    field(gi.wrc_probe_spacing);
+    field(gi.wrc_rays_per_probe);
+    field(gi.wrc_ray_max_distance);
+    field(gi.wrc_update_budget_probes_per_frame);
+    field(gi.wrc_enable_far_volume);
+    field(gi.wrc_far_probe_count_x);
+    field(gi.wrc_far_probe_count_y);
+    field(gi.wrc_far_probe_count_z);
+    field(gi.wrc_far_probe_spacing);
+    field(gi.wrc_far_ray_max_distance);
+    field(gi.wrc_propagate_sc);
+    field(gi.wrc_spgi_consume);
+    field(gi.max_gi_time_ms);
+    field(gi.ssgi_use_history_depth);
+    field(gi.ssgi_enable_edge_trace);
+    field(gi.screen_probes_near_field_mode);
+    field(gi.ddgi_use_surface_transport);
+    field(gi.ddgi_sync_depth_history);
+    field(gi.ddgi_enable_placement_sdf);
+}
+
+void ReadSettingsFields(void* out) {
+    auto* p = GetStdPipeline();
+    if (p) {
+        VisitSettingsFields(p->GetSettings(), [out](const auto& field, size_t offset) {
+            std::memcpy(static_cast<unsigned char*>(out) + offset, &field, sizeof(field));
+        });
+    } else {
+        RenderPipelineSettings defaults{};
+        VisitSettingsFields(defaults, [out](const auto& field, size_t offset) {
+            std::memset(static_cast<unsigned char*>(out) + offset, 0, sizeof(field));
+        });
+    }
+}
+} // namespace
+
 extern "C" {
 
 // ============================================================================
@@ -210,22 +325,42 @@ EDITOR_INTERFACE u32 GetRenderPassCount() {
 // Settings
 // ============================================================================
 
+EDITOR_INTERFACE u32 GetRenderPipelineSettingsSizeNative() {
+    return static_cast<u32>(sizeof(RenderPipelineSettings));
+}
+
 EDITOR_INTERFACE void GetRenderPipelineSettings(RenderPipelineSettings* out) {
-    if (!out) return;
+    if (out) ReadSettingsFields(out);
+}
+
+EDITOR_INTERFACE u32 GetRenderPipelineSettingsChecked(void* out, u32 size) {
+    if (!out || size != GetRenderPipelineSettingsSizeNative()) return 0;
+    std::memset(out, 0, size); // opaque buffer, including the unused vector slot
+    ReadSettingsFields(out);
+    return 1;
+}
+
+EDITOR_INTERFACE u32 UpdateRenderPipelineSettingsChecked(const void* in, u32 size) {
     auto* p = GetStdPipeline();
-    if (!p) {
-        std::memset(out, 0, sizeof(RenderPipelineSettings));
-        return;
-    }
-    const auto& s = p->GetSettings();
-    std::memcpy(out, &s, sizeof(RenderPipelineSettings));
+    if (!p || !in || size != GetRenderPipelineSettingsSizeNative()) return 0;
+    auto next = p->GetSettings();
+    VisitSettingsFields(next, [in](auto& field, size_t offset) {
+        std::memcpy(&field, static_cast<const unsigned char*>(in) + offset, sizeof(field));
+    });
+    p->UpdateSettings(next);
+    return 1;
 }
 
 EDITOR_INTERFACE void UpdateRenderPipelineSettings(const RenderPipelineSettings* settings) {
-    if (!settings) return;
-    auto* p = GetStdPipeline();
-    if (!p) return;
-    p->UpdateSettings(*settings);
+    UpdateRenderPipelineSettingsChecked(settings, GetRenderPipelineSettingsSizeNative());
+}
+
+EDITOR_INTERFACE void PipelineSetSceneAssetContext(const char* scene_dir, const char* scene_name) {
+    if (auto* p = GetStdPipeline()) p->SetSceneAssetContext(scene_dir ? scene_dir : "", scene_name ? scene_name : "");
+}
+
+EDITOR_INTERFACE void PipelineSetDDGIPlacementSdfPath(const char* cache_path) {
+    if (auto* p = GetStdPipeline()) p->SetDDGIPlacementSdfOverride(cache_path ? cache_path : "");
 }
 
 // ============================================================================

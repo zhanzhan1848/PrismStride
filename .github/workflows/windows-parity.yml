@@ -11,8 +11,7 @@
 #      git since 751b467d, so the toolchain is a hard requirement on a
 #      clean workspace (same degrade semantics as ci.yml windows-d3d12 when
 #      stale mirrors are already present).
-#   3. unit tests: ctest -R "Unit"; UnitDDGIFitGrid "Not Run" is tolerated
-#      (exe never present, r3-r10 convention).
+#   3. unit tests: ctest -R "Unit" (including DDGI fit and placement discovery).
 #   4. TestRHISponzaShared M2-M6 regression: 18 runs driven by
 #      scripts/win-ci/run_harness.py; every PPM/PGM frame must be
 #      byte-identical to the runner-local baseline (PRIMAL_CI_HARNESS_BASELINE;
@@ -704,25 +703,7 @@ jobs:
           ctest --test-dir $build -C Release -R "Unit" --output-on-failure --timeout 300 --no-tests=error | Tee-Object -FilePath ctest-unit.log
           $rc = $LASTEXITCODE
           Write-Output "ctest exit code: $rc"
-          if ($rc -eq 0) { exit 0 }
-          # Tolerate exactly the known "Not Run" case: UnitDDGIFitGrid
-          # (exe never present on this matrix, r3-r10/r11 convention).
-          $log = (Get-Content ctest-unit.log) -join "`n"
-          $unexpected = $false
-          if ($log -match 'tests passed') { Write-Output '[units] summary line present' }
-          foreach ($m in [regex]::Matches($log, '(?m)^\s*\d+ - (\S+) \((Failed|Not Run)\)')) {
-            $name = $m.Groups[1].Value
-            $why  = $m.Groups[2].Value
-            if ($name -eq 'UnitDDGIFitGrid' -and $why -eq 'Not Run') {
-              Write-Output "[units] tolerated: $name ($why)"
-            } else {
-              Write-Output "::error::unexpected unit test problem: $name ($why)"
-              $unexpected = $true
-            }
-          }
-          if ($unexpected) { exit $rc }
-          Write-Output '[units] only UnitDDGIFitGrid Not Run - treated as pass (r3-r11 convention)'
-          exit 0
+          exit $rc
 
       - name: Harness M2-M6 regression (18 runs + baseline byte gate + M6 strict)
         if: ${{ env.PRIMAL_PARITY_HEAVY == '1' }}

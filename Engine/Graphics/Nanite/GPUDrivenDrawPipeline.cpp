@@ -180,6 +180,14 @@ GPUDrivenDrawPipeline::~GPUDrivenDrawPipeline() {
     Shutdown();
 }
 
+bool VisibilityBufferConfig::UseWorldAlbedoMips(rhi::RHIPlatform platform) const {
+    const char* lod0 = std::getenv("PRIMAL_VK_ALBEDO_SAMPLE_LOD0");
+    const char* mips = std::getenv("PRIMAL_VK_WORLD_ALBEDO_MIPS");
+    return platform == rhi::RHIPlatform::Vulkan && player_world_materials &&
+           !(lod0 && std::strcmp(lod0, "1") == 0) &&
+           (mips ? std::strcmp(mips, "1") == 0 : enable_world_albedo_mips);
+}
+
 bool GPUDrivenDrawPipeline::Initialize(rhi::RHIDeviceBase* device,
                                      const BinningConfig& binning_config,
                                      const VisibilityBufferConfig& visibility_config) {
@@ -192,14 +200,7 @@ bool GPUDrivenDrawPipeline::Initialize(rhi::RHIDeviceBase* device,
     binning_config_ = binning_config;
     visibility_config_ = visibility_config;
 #if defined(ENABLE_VULKAN) && ENABLE_VULKAN
-    auto enabled = [](const char* key) {
-        const char* value = std::getenv(key);
-        return value && std::strcmp(value, "1") == 0;
-    };
-    world_albedo_mips_ = device_->GetPlatform() == rhi::RHIPlatform::Vulkan &&
-        visibility_config_.player_world_materials && enabled("PRIMAL_SPONZA_DYNAMIC_GI") &&
-        enabled("PRIMAL_DDGI_SURFACE_TRANSPORT") && enabled("PRIMAL_VK_WORLD_ALBEDO_MIPS") &&
-        !enabled("PRIMAL_VK_ALBEDO_SAMPLE_LOD0");
+    world_albedo_mips_ = visibility_config_.UseWorldAlbedoMips(device_->GetPlatform());
 #endif
     // One request covers all enabled consumers, including shadow views
     // whose capacity may be exceeded before the main view's.

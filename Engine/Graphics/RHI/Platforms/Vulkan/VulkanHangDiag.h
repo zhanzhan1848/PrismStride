@@ -28,7 +28,7 @@
  *   - device init 时查询并打印 memory budget 扩展支持与初始余量；
  *     每 30 帧打印一次预算（NoteFrameBegin）。
  *
- * watchdog（PRIMAL_SPONZA_WATCHDOG_SECS, exit 7）保留不动作为后盾——本
+ * watchdog（exit 7）保留不动作为后盾——本
  * 诊断的目标是在 20s 内定位卡点而不是等 300s。
  */
 #ifndef PRIMAL_GRAPHICS_RHI_VULKAN_HANG_DIAG_H

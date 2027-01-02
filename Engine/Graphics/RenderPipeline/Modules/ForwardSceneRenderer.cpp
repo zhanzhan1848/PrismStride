@@ -1964,7 +1964,7 @@ ResourceHandle ForwardSceneRenderer::LoadEnvironmentCube(const std::string& hdr_
     std::vector<u8> pixels;
     // V5 baked the original HDR rows into faces a quarter of the source
     // width. Only the reference asset opts in, including during scene changes.
-    const char* reference = std::getenv("PRIMAL_SPONZA_REFERENCE_HDR");
+    const char* reference = std::getenv("PRIMAL_HDR_NO_VERTICAL_FLIP_PATH");
     const bool referenceSky = reference && *reference && std::filesystem::path(reference).lexically_normal()
         == std::filesystem::path(hdr_path).lexically_normal();
     std::string ext = std::filesystem::path(hdr_path).extension().string();

@@ -6,6 +6,7 @@
 #include "Graphics/RHI/Platforms/Vulkan/VulkanCommandBuffer.h"
 #include "Graphics/RHI/Platforms/Vulkan/VulkanTexture.h"
 #include "Graphics/Nanite/MaterialDataBuilder.h"
+#include "Graphics/Nanite/GPUDrivenDrawPipeline.h"
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -124,6 +125,18 @@ void rejectionCase(u32 which){
 }
 void registerCases(const std::shared_ptr<TestSuite>& s){
     auto add=[&](const char* name,auto test){s->AddTestCase(TestCase(name,[=]{test();return TestResult::Passed;}));};
+    add("world_mip_config",[]{
+        primaltest::UnsetEnv("PRIMAL_VK_WORLD_ALBEDO_MIPS");
+        primaltest::UnsetEnv("PRIMAL_VK_ALBEDO_SAMPLE_LOD0");
+        nanite::VisibilityBufferConfig config{};
+        config.player_world_materials = true;
+        require(!config.UseWorldAlbedoMips(RHIPlatform::Vulkan), "Default off");
+        config.enable_world_albedo_mips = true;
+        require(config.UseWorldAlbedoMips(RHIPlatform::Vulkan), "Configuration enables mips");
+        primaltest::SetEnv("PRIMAL_VK_ALBEDO_SAMPLE_LOD0", "1");
+        require(!config.UseWorldAlbedoMips(RHIPlatform::Vulkan), "LOD0 wins");
+        primaltest::UnsetEnv("PRIMAL_VK_ALBEDO_SAMPLE_LOD0");
+    });
     add("player_regenerates_only_requested_layer", playerLayerCase);
     add("linear_4x4_two_layers_transfer_dst_sources",[]{chainCase(4,4,2,DataFormat::RGBA8_UNorm,false);});
     add("srgb_4x4_three_layers_shader_read_sources",[]{chainCase(4,4,3,DataFormat::RGBA8_sRGB,true);});
@@ -138,4 +151,4 @@ void registerCases(const std::shared_ptr<TestSuite>& s){
     add("reject_real_layer_resize",[]{rejectionCase(2);});add("reject_nonrecording_command",[]{rejectionCase(3);});
 }
 }
-int main(){auto suite=std::make_shared<TestSuite>("VulkanAlbedoMipmaps");registerCases(suite);TestRunner::RegisterTestSuite(suite);auto r=TestRunner::RunAllSuites();return r.totalTests==14&&r.passedTests==14&&r.failedTests==0&&r.skippedTests==0?0:1;}
+int main(){auto suite=std::make_shared<TestSuite>("VulkanAlbedoMipmaps");registerCases(suite);TestRunner::RegisterTestSuite(suite);auto r=TestRunner::RunAllSuites();return r.totalTests==15&&r.passedTests==15&&r.failedTests==0&&r.skippedTests==0?0:1;}

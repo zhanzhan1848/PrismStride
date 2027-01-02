@@ -25,6 +25,30 @@ namespace PrimalEditor_Avalonia.Tests.Native;
 public sealed class NativeEngineBridgeAdapterSmokeTests
 {
     [Fact]
+    public void PipelineSettings_UseNativeSizeAndCheckedBuffers()
+    {
+        var bridge = typeof(NativeEngineBridge);
+        foreach (var name in new[] { "GetRenderPipelineSettingsSizeNative", "GetRenderPipelineSettingsChecked",
+                                     "UpdateRenderPipelineSettingsChecked", "PipelineSetSceneAssetContext",
+                                     "PipelineSetDDGIPlacementSdfPath" })
+        {
+            var methods = bridge.GetMethods(System.Reflection.BindingFlags.NonPublic |
+                                            System.Reflection.BindingFlags.Static);
+            Assert.Contains(methods, method => method.GetCustomAttributes(
+                typeof(System.Runtime.InteropServices.DllImportAttribute), false)
+                .Cast<System.Runtime.InteropServices.DllImportAttribute>().Any(a => a.EntryPoint == name));
+        }
+        var library = Environment.GetEnvironmentVariable("PRIMAL_PIPELINE_ABI_LIBRARY");
+        if (!string.IsNullOrEmpty(library))
+            Assert.True(NativeEngineBridge.LoadEngine(library), NativeEngineBridge.LoadError);
+        if (!NativeEngineBridge.IsLoaded) return;
+        var size = NativeEngineBridge.GetRenderPipelineSettingsSize();
+        Assert.True(size > 0);
+        Assert.Equal(size, (uint)NativeEngineBridge.GetRenderPipelineSettings().Length);
+        NativeEngineBridge.UpdateRenderPipelineSettings(new byte[size - 1]);
+    }
+
+    [Fact]
     public void Adapter_MethodsDoNotThrowNotSupported()
     {
         var adapter = new NativeEngineBridgeAdapter();

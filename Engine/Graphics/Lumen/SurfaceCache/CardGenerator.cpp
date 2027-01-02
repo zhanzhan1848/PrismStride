@@ -1168,7 +1168,7 @@ bool CardGenerator::UploadToGPU() {
                           (device_->GetPlatform()==rhi::RHIPlatform::Metal &&
                            std::getenv("PRIMAL_METAL_MEASURED_GEOMETRY") &&
                            std::strcmp(std::getenv("PRIMAL_METAL_MEASURED_GEOMETRY"),"1")==0)) &&
-            requested && std::strcmp(requested,"1")==0 &&
+            (requested ? std::strcmp(requested,"1")==0 : enable_owner_directory_) &&
             lookups_.size()==meshes_.size() && BuildOwnerCardDirectory(cards_,lookups_,directory);
     }
 

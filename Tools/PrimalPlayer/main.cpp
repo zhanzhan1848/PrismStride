@@ -165,6 +165,7 @@ void PlayerD3D12SurfaceClose();
 std::uint64_t GetEngineDeviceHandle();
 void          SetPipelineViewportSize(std::uint32_t width, std::uint32_t height);
 std::uint32_t CreateStandardRenderPipeline(std::uint64_t device_handle);
+void PipelineSetSceneAssetContext(const char* scene_dir, const char* scene_name);
 std::uint32_t CreateVulkanWorldGIPipeline(std::uint64_t device_handle);
 void          DestroyStandardRenderPipeline();
 void          PipelineSetEditorMode(std::uint32_t enabled);
@@ -3385,6 +3386,7 @@ extern "C" int player_main(int argc, char** argv)
             return false;
         }
         WorldSetRestoringScripts(saved!=nullptr);
+        if (!headless) PipelineSetSceneAssetContext(std::filesystem::path(scene_path).parent_path().string().c_str(), scene.scene_name.c_str());
         const auto ok=InjectScene(scene,scene_path,texture_cache,camera,mesh_entities,script_handles,headless,false,nullptr,hasWorld);
         WorldSetRestoringScripts(0);
         if (!ok) { worldError="scene injection failed"; return false; }

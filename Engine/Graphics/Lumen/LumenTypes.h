@@ -205,6 +205,13 @@ struct LumenConfig {
 
     // Performance budget (ms)
     float max_gi_time_ms = 6.0f;
+
+    bool ssgi_use_history_depth = false;
+    bool ssgi_enable_edge_trace = false;
+    u32 screen_probes_near_field_mode = 0; // 0 off, 1 geometry, 2 owner card
+    bool ddgi_use_surface_transport = false;
+    bool ddgi_sync_depth_history = false;
+    bool ddgi_enable_placement_sdf = false;
 };
 
 // --- Static Probe Volume ---

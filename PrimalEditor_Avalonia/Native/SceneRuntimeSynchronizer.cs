@@ -245,12 +245,12 @@ public sealed class SceneRuntimeSynchronizer
     private ulong _playCollisionBody;
     private float _playFacing;
     private float _playCameraLowering;
-    private bool _sponzaProjection;
-    private bool _fixedSponzaCamera;
+    private bool _referenceProjection;
+    private bool _fixedPlayCamera;
     private SceneEnvironment? _restorePlayEnvironment;
     // AddEntityCamera mode 2 is the standard right-handed perspective (clip.w = -view.z).
     private const uint StandardPerspective = 2;
-    private const float SponzaFov = 75f * (MathF.PI / 180f);
+    private const float ReferenceFov = 75f * (MathF.PI / 180f);
     internal PlayRobotAnimation PlayAnimation { get; } = new();
     private (string AssetRoot, ulong Mesh, ulong[] Textures)? _defaultRobot;
     private readonly List<GameEntity> _hiddenPlayHelpers = new();
@@ -657,6 +657,8 @@ public sealed class SceneRuntimeSynchronizer
                 _nativeWorldGeneration = _bridge.PublishEditorWorld(ids);
                 ResetEditorHistory();
                 _nativeScene = scene;
+                NativeEngineBridge.PipelineSetSceneAssetContext(
+                    AssetRegistry.ProjectRoot is { } root ? Path.Combine(root, "Scenes") : "", scene.Name);
             }
         }
         // Existing authoring scenes allow a material dependency to arrive late.
@@ -1046,6 +1048,7 @@ public sealed class SceneRuntimeSynchronizer
     internal void BeginPlay(Scene scene, string projectRoot, float aspectRatio, Transform? arrival = null)
     {
         if (IsPlaying) throw new InvalidOperationException("The scene is already playing");
+        NativeEngineBridge.PipelineSetSceneAssetContext(Path.Combine(projectRoot, "Scenes"), scene.Name);
         var meshPath = PlayAssetPath(projectRoot, "robot_v1_play.mesh");
         var assetRoot = Path.GetDirectoryName(meshPath)!;
         string[] texturePaths = [Path.Combine(assetRoot, "albedo.texture"),
@@ -1148,31 +1151,34 @@ public sealed class SceneRuntimeSynchronizer
 
             // Opt in per Play camera. Document cameras and other scenes in the same
             // project keep their own projection, including after a portal transition.
-            _sponzaProjection = spawn?.GetComponent<EntityMetadata>()?.Tags.Contains("primal.sponza-dynamic-gi") == true &&
-                Environment.GetEnvironmentVariable("PRIMAL_SPONZA_DYNAMIC_GI") == "1";
-            _fixedSponzaCamera = _sponzaProjection && Environment.GetEnvironmentVariable("PRIMAL_SPONZA_FOLLOW") != "1";
-            if (_sponzaProjection)
+            var cameraTag = Environment.GetEnvironmentVariable("PRIMAL_PLAY_CAMERA_TAG");
+            _referenceProjection = !string.IsNullOrEmpty(cameraTag) &&
+                spawn?.GetComponent<EntityMetadata>()?.Tags.Contains(cameraTag) == true;
+            _fixedPlayCamera = _referenceProjection && Environment.GetEnvironmentVariable("PRIMAL_PLAY_CAMERA_FOLLOW") != "1";
+            if (_referenceProjection)
             {
-                var environment = Path.Combine(projectRoot, "Content", "Sponza", "DynamicGI", "sunset.hdr");
+                var environment = Environment.GetEnvironmentVariable("PRIMAL_HDR_NO_VERTICAL_FLIP_PATH");
                 if (!File.Exists(environment) || !NativeEngineBridge.PipelineSetEnvironmentMap(environment))
-                    throw new IOException($"Cannot bake the Sponza Dynamic GI environment '{environment}'");
+                    throw new IOException($"Cannot bake the Play environment '{environment}'");
                 _restorePlayEnvironment = (_authorScene ?? scene).Environment;
                 NativeEngineBridge.PipelineSetSkyboxEnabled(true);
-                Logger.Info($"[Sponza.DynamicGI] camera={(_fixedSponzaCamera ? "reference" : "follow")} fov=75 near=0.1 far=1000 skybox=on");
+                Logger.Info($"[Play.Camera] camera={(_fixedPlayCamera ? "reference" : "follow")} fov=75 near=0.1 far=1000 skybox=on");
             }
             PlayCamera = _bridge.CreateEntity(0, 0, 0);
             if (PlayCamera == NativeEngineBridge.InvalidEntityId ||
-                _bridge.AddEntityCamera(PlayCamera, _sponzaProjection ? StandardPerspective : 0u,
-                    _sponzaProjection ? SponzaFov : PlayCameraFov, aspectRatio,
-                    _sponzaProjection ? 0.1f : 0.05f, _sponzaProjection ? 1000f : 500f, [0, 1, 0]) == 0)
+                _bridge.AddEntityCamera(PlayCamera, _referenceProjection ? StandardPerspective : 0u,
+                    _referenceProjection ? ReferenceFov : PlayCameraFov, aspectRatio,
+                    _referenceProjection ? 0.1f : 0.05f, _referenceProjection ? 1000f : 500f, [0, 1, 0]) == 0)
                 throw new InvalidOperationException("Cannot create the Play camera");
-            if (_fixedSponzaCamera)
+            if (_fixedPlayCamera)
             {
-                // SponzaReference.h looks 12 degrees from +X toward +Z, 14 degrees up.
-                // The ECS eye faces local -Z. Keep movement and casting in Play.
+                var poseValues = (Environment.GetEnvironmentVariable("PRIMAL_PLAY_CAMERA_POSE") ?? "")
+                    .Split(',').Select(x => float.Parse(x, System.Globalization.CultureInfo.InvariantCulture)).ToArray();
+                if (poseValues.Length != 6 || !poseValues.All(float.IsFinite))
+                    throw new InvalidDataException("Expected Play camera position and Euler angles in degrees");
                 const float degrees = MathF.PI / 180f;
-                _bridge.SetLocalTransform(PlayCamera, [-12.5f, 1.7f, -0.7f],
-                    [14f * degrees, -102f * degrees, 0f], [1, 1, 1]);
+                _bridge.SetLocalTransform(PlayCamera, poseValues[..3],
+                    [poseValues[3] * degrees, poseValues[4] * degrees, poseValues[5] * degrees], [1, 1, 1]);
             }
 
             var cameraObstacles = _live.Where(e => e.GetComponent<MeshRendererComponent>() != null &&
@@ -1238,12 +1244,12 @@ public sealed class SceneRuntimeSynchronizer
 
     internal float UpdatePlayCamera(float aspect, float bodyHeight, float bodyWidth, float viewYaw, float viewPitch)
     {
-        if (_fixedSponzaCamera) return viewYaw;
+        if (_fixedPlayCamera) return viewYaw;
         var player = NativeEngineBridge.GetEntityPosition(PlayPlayer);
-        var vertical = MathF.Tan((_sponzaProjection ? SponzaFov : PlayCameraFov) * 0.5f);
+        var vertical = MathF.Tan((_referenceProjection ? ReferenceFov : PlayCameraFov) * 0.5f);
         // Keep the reticle above the shoulders and show the full stride for
         // both clip.w = depth and the legacy clip.w = depth + 1.
-        var clipOffset = _sponzaProjection ? 0f : 1f;
+        var clipOffset = _referenceProjection ? 0f : 1f;
         var frameSlope = 0.76f * vertical;
         var distance = MathF.Max(bodyHeight / frameSlope, bodyWidth / (1.6f * vertical * aspect)) - clipOffset;
         // The ECS camera looks down its local -Z. Its +Z points from the
@@ -1443,7 +1449,7 @@ public sealed class SceneRuntimeSynchronizer
             else if (!NativeEngineBridge.PipelineSetEnvironmentMaps(env.EnvMapPath, env.DiffuseEnvMapPath))
             {
                 NativeEngineBridge.PipelineClearEnvironmentMap();
-                Logger.Warning("Failed to restore the authored HDR environment after Sponza Play");
+                Logger.Warning("Failed to restore the authored HDR environment after Play");
                 hasDisplay = false;
             }
             NativeEngineBridge.PipelineSetSkyboxEnabled(hasDisplay && env.SkyboxEnabled);
@@ -1469,7 +1475,7 @@ public sealed class SceneRuntimeSynchronizer
         _playCollisionBody = 0;
         PlayHasCharacter = false;
         _playCameraLowering = 0;
-        _sponzaProjection = _fixedSponzaCamera = false;
+        _referenceProjection = _fixedPlayCamera = false;
         PlaySpawnWarning = null;
         Array.Clear(_playCharacterState);
         PlayAnimation.Reset(0);

@@ -117,6 +117,7 @@ struct BloomConfig {
 struct TAAConfig {
     float sharpness = 0.8f;   // neighborhood-clamping sharpness (0..1)
     float feedback  = 0.9f;   // history blend factor (0..1, higher = smoother)
+    bool compensate_resolve_jitter = false;
 };
 
 // ============================================================================
@@ -164,6 +165,7 @@ struct PipelineQualityConfig {
     // Quality settings
     lumen::ShadowQuality shadow_quality = lumen::ShadowQuality::PCF_16;
     float render_scale = 1.0f;
+    bool enable_world_albedo_mips = false;
 
     // Enum → bool mapping
     bool IsPassEnabled(RenderPassID id) const;
@@ -206,6 +208,8 @@ struct RenderPipelineSettings {
 // ============================================================================
 // 参数描述符 — 供 UI 自动生成控件
 // ============================================================================
+void ApplyMeasuredSurfaceTransportProfile(RenderPipelineSettings& settings);
+
 enum class ParamType : u32 { Bool, Float, Int, UInt, Enum, Vec3, Vec4 };
 
 struct ParamRange {

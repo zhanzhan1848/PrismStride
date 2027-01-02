@@ -61,7 +61,7 @@ layout(set = 0, binding = 5, std140) uniform TemporalConstantsBlock {
     uint  gridW;            // T5.2: probe grid dims for prev-cell lookup
     uint  gridH;
     float mode;             // F3 (M7): 0=EMA (default), 1=EMAVarianceClamp, 2=Reprojection
-    float _pad0;
+    float stabilizeConfidence;
 } params;
 
 layout(set = 0, binding = 6, std430) readonly buffer CurrentNormalsBlock {
@@ -96,6 +96,14 @@ void screen_probe_temporal() {
     // Read current SH and probe confidence (multi-factor from Average)
     vec4 curSH0 = currentSH.data[base + 0u];
     float probeConfidence = curSH0.w;
+
+    if (params.stabilizeConfidence > 0.5 && params.baseAlpha >= 1.0) {
+        // No previous surface on startup, cuts or resize. Do not read
+        // undefined history even with a zero blend weight.
+        for (uint b = 0u; b < 4u; ++b)
+            outputSH.data[base + b] = probeConfidence > 0.0 ? currentSH.data[base + b] : vec4(0.0);
+        return;
+    }
 
     if (probeConfidence <= 0.0) {
         // No valid rays -> output zeros
@@ -217,6 +225,10 @@ void screen_probe_temporal() {
     // single-frame SH difference selects noisy bright samples and kills EMA.
     // Mode 1 retains the neighborhood variance clamp above; reset uses alpha=1.
     float alpha = clamp(params.baseAlpha, 0.0, 1.0);
+    // The confidence controls a second blend with DDGI. Varying it
+    // independently of radiance makes a stationary receiver flicker.
+    if (params.stabilizeConfidence > 0.5)
+        probeConfidence = mix(clamp(histSH[0].w, 0.0, 1.0), probeConfidence, max(alpha, 0.2));
     for (int b = 0; b < 4; b++) {
         vec4 cur = currentSH.data[base + uint(b)];
         vec3 blended = mix(histSH[b].rgb, cur.rgb, alpha);

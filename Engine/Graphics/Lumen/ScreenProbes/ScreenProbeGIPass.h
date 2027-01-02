@@ -6,6 +6,7 @@
 #include "Graphics/Lumen/GICacheView.h"
 #include "Graphics/Lumen/WRC/WRCCacheView.h"
 #include "ScreenProbeCacheValidation.h"
+#include <functional>
 
 namespace prism::graphics::rhi {
     class RHIDeviceBase;
@@ -52,6 +53,8 @@ struct ScreenProbeParams {
     // neighbors, world units). 0 falls back to the T5.3 depth/normal
     // variance heuristic.
     float adaptive_pos_threshold = 0.35f;
+    // A measured comparison cannot publish an unwritten or sky-only texture.
+    bool require_measured_transport = false;
 };
 
 /// Per-frame camera data.
@@ -65,6 +68,7 @@ struct ScreenProbeCameraData {
     // probe-grid disocclusion checks).
     math::m4x4 prev_view_matrix{};
     math::m4x4 prev_proj_matrix{};
+    std::function<bool(u32, math::v2&)> raster_jitter;
 };
 
 /// Output from AddPass.
@@ -677,6 +681,9 @@ private:
     GITemporalStrategy temporal_strategy_ = GITemporalStrategy::EMA;
     // A11: one-shot temporal reset flag (alpha forced to 1.0 for one pass)
     bool temporal_reset_pending_ = false;
+    math::m4x4 previous_raster_vp_{};
+    u32 previous_raster_frame_{};
+    bool previous_raster_valid_ = false;
 
     // P1（reaudit §4.1/4.2）: finalize 分支统计缓冲（uvec4[7][17] +
     // mode-6 的 vec4[36][4] 右廊射线样本，host-visible；

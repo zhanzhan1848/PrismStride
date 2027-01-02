@@ -32,6 +32,9 @@ struct FusionInputs {
     lumen::ScreenProbeGIPass* spgi_pass = nullptr;
     rendergraph::RGResourceHandle ssao_rg{};
     rhi::ResourceHandle ssao_tex{rhi::handles::INVALID_RESOURCE};
+    // The Vulkan surface transport variant can use binding 4 for receiver
+    // depth. Ambient occlusion is already accounted for in the lighting.
+    rhi::ResourceHandle receiver_depth{rhi::handles::INVALID_RESOURCE};
     rhi::ResourceHandle gbuffer_albedo{rhi::handles::INVALID_RESOURCE};
 
     // SSR reflection color (RGBA16_Float: RGB=reflection, A=reflection strength mask).
@@ -71,13 +74,18 @@ struct FusionInputs {
     bool pixel_gi_spgi_only = false;
     // A comparison must not silently use black fallback textures or a different
     // diffuse estimator. WorldBounce and the probe gather share the DDGI slot.
-    enum class RequiredDiffuse { Any, ScreenAndProbes, WorldBounce };
+    enum class RequiredDiffuse { Any, ScreenAndProbes, WorldBounce, ScreenProbeAndDDGI };
     RequiredDiffuse required_diffuse = RequiredDiffuse::Any;
     bool world_bounce_bound = false;
     bool MatchesDiffuseBindings(rhi::ResourceHandle ssgi, rhi::ResourceHandle spgi) const {
         if (required_diffuse == RequiredDiffuse::Any) return true;
         if (environment_only || !ddgi_rg.IsValid() || ddgi_tex == rhi::handles::INVALID_RESOURCE ||
-            ddgi_tex == black_texture || spgi != black_texture) return false;
+            ddgi_tex == black_texture) return false;
+        if (required_diffuse == RequiredDiffuse::ScreenProbeAndDDGI)
+            return pixel_gi_spgi_only && !world_bounce_bound && ssgi == black_texture &&
+                   spgi_rg.IsValid() && spgi != rhi::handles::INVALID_RESOURCE &&
+                   spgi != black_texture && spgi != ddgi_tex;
+        if (spgi != black_texture) return false;
         if (required_diffuse == RequiredDiffuse::WorldBounce)
             return world_bounce_bound && ssgi == black_texture;
         return !world_bounce_bound && ssgi_rg.IsValid() && ssgi != rhi::handles::INVALID_RESOURCE &&

@@ -43,10 +43,10 @@ struct Scene {
     const SkinPose* GetSkinPose(id::id_type entity) const {
         return entity == 11 && !skin.positions.empty() ? &skin : nullptr;
     }
-    bool Build(WorldPrimitiveUV& table, bool enabled) const {
+    bool Build(WorldPrimitiveUV& table, bool enabled, size_t reserved = 0) const {
         return BuildWorldSurfaceGeometry(*this, parts, table, enabled,
             [&](u32 id) { return id < sources.size() ? &sources[id] : nullptr; },
-            [&](const InstanceData& inst) { return assets[inst.geometry_id]; });
+            [&](const InstanceData& inst) { return assets[inst.geometry_id]; }, reserved);
     }
     void Add(u32 id, u32 material) {
         auto& inst = instances.emplace_back();
@@ -91,6 +91,21 @@ void Test() {
     Require(std::bit_cast<float>(current.words[12]) == .125f &&
             std::bit_cast<float>(current.words[15]) == .75f, "UV order and V flip");
     for (auto& slot : slots) Require(slot.Upload(current) == 96, "cold slot");
+    {
+        WorldPrimitiveUV reserved, reference;
+        Slot resident;
+        for (int step = 0; step < 6; ++step) {
+            if (step % 2) scene.Add(2, step == 3 ? 0 : 99);
+            else scene.instances.resize(2);
+            Require(scene.Build(reserved, true, 3) && scene.Build(reference, false, 3) &&
+                    reserved.words == reference.words && reserved.words[1] == scene.instances.size(),
+                    "reserved UV slot identity");
+            const auto copied = resident.Upload(reserved);
+            if (step == 1 || step == 2 || step == 5)
+                Require(copied == 64 && reserved.hits == 2, "transient changed resident static UVs");
+        }
+        scene.instances.resize(2);
+    }
     scene.instances[1].world_matrix = rhi::math::MatrixTranslation({4, 5, 6});
     scene.instances[0].material_id = 2;
     scene.sources[2].values.masked = true;

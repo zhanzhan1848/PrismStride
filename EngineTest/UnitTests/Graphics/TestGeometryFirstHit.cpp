@@ -302,6 +302,11 @@ int main() {
         // A temporary light may follow an animated owner. Only the static
         // prefix is upload-free, even when the pose keeps its packed links.
         auto animated = poses;
+        static u32 packBlocks = 0;
+        const auto reversePack = [](u32 count, const std::function<void(u32)>& copy) {
+            packBlocks += count;
+            while (count) copy(--count);
+        };
         animated[1].bind_mesh = blas;
         animated[1].mesh = std::make_shared<ray_geometry::MeshBLAS>(*blas);
         check(moving.BuildMoving(animated, reused, true), "seed posed prefix");
@@ -311,11 +316,46 @@ int main() {
         changed->nodes[0].hi[0] += .01f;
         animated[1].mesh = changed;
         animated.push_back({sah, world, 35});
-        check(moving.BuildMoving(animated, reused, true) && !reused && reference.Build(animated) &&
+        check(moving.BuildMoving(animated, reused, true, reversePack) && !packBlocks && !reused && reference.Build(animated) &&
               moving.RetainedMeshes().nodes == blas->nodes.size() &&
               same(moving.top, reference.top) && same(moving.instances, reference.instances) &&
               same(moving.bottom, reference.bottom) && same(moving.triangles, reference.triangles),
               "rebase added mesh without stale posed geometry");
+        {
+            // Odd sizes leave a remainder in both arrays. A static owner
+            // before this pose also makes every packed link non-local.
+            constexpr u32 leaves = 8193;
+            auto bind = std::make_shared<ray_geometry::MeshBLAS>();
+            bind->geometry_digest = 42;
+            bind->nodes.resize(2 * leaves - 1, blas->nodes[0]);
+            bind->triangles.resize(leaves, blas->triangles[0]);
+            for (u32 i = 0; i < bind->nodes.size(); ++i) {
+                auto& links = bind->nodes[i].links;
+                if (i < leaves - 1) {
+                    links[0] = 2 * i + 1;
+                    links[1] = 2 * i + 2;
+                    links[3] = 0;
+                } else links[2] = i - (leaves - 1);
+            }
+            auto large = poses;
+            large[1].bind_mesh = bind;
+            large[1].mesh = std::make_shared<ray_geometry::MeshBLAS>(*bind);
+            ray_geometry::SceneBVH packed;
+            check(packed.BuildMoving(large, reused, true, reversePack) && !packBlocks, "cold pose packs serially");
+            auto moved = std::make_shared<ray_geometry::MeshBLAS>(*bind);
+            ++moved->geometry_digest;
+            for (auto& node : moved->nodes) { node.lo[2] += 1; node.hi[2] += 1; }
+            for (auto& tri : moved->triangles) tri.a[2] += 1;
+            large[1].mesh = moved;
+            large.push_back({sah, world, 35});
+            check(packed.BuildMoving(large, reused, true, reversePack) && !reused && packBlocks == 2 &&
+                  reference.Build(large) && same(packed.bottom, reference.bottom) &&
+                  same(packed.triangles, reference.triangles) && same(packed.top, reference.top) &&
+                  same(packed.instances, reference.instances) && packed.PoseRanges().size() == 1 &&
+                  packed.PoseRanges()[0].digest == moved->geometry_digest, "parallel pose followed by spawn");
+            check(packed.BuildMoving(large, reused, true, reversePack) && reused && packBlocks == 2,
+                  "unchanged pose skips every block");
+        }
         poses[1].mesh = sah;
         check(moving.BuildMoving(poses, reused) && !reused && moving.triangles.size()==2,
               "same digest with different packing cannot retain the shared root");

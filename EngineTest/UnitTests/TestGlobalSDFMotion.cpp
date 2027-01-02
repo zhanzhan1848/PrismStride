@@ -11,7 +11,7 @@ namespace {
 // Dense, uncached reference: project old and new geometry separately, then
 // walk every current meshlet in owner order for every touched tile.
 bool CheckTable(const MotionGrid& grid, const MotionBounds& source, std::span<const Word> mask,
-                const DynamicTiles& cache) {
+                const DynamicTiles& cache, std::span<const MotionBox> layout = {}) {
     const Word n = grid.axis * grid.axis * grid.axis;
     std::vector<Word> expected(n + 1);
     std::vector<std::vector<Word>> cells(n);
@@ -37,8 +37,10 @@ bool CheckTable(const MotionGrid& grid, const MotionBounds& source, std::span<co
         for (Word y = lo[1]; y < hi[1]; ++y)
         for (Word x = lo[0]; x < hi[0]; ++x) emit(x + grid.axis * (y + grid.axis * z));
     };
+    for (const auto& box : layout)
+        box.Visit(grid.axis, [&](Word index) { dirty[index] = true; });
     for (const auto& row : source.owners) {
-        if (!row.changed) continue;
+        if (!layout.empty() || !row.changed) continue;
         for (Word i = row.first; i < row.first + row.count; ++i) {
             auto mark = [&](Word index) { dirty[index] = true; };
             project(row.previous, source.entries[i].local, mark);
@@ -117,6 +119,53 @@ int CheckAppendedRanks() {
     CHECK(!cache.Build(grid, source, mask, stats)); // reject invalid rank ranges before access
     CHECK(cache.table.empty());
     CHECK(verify(66, 66));
+    return 0;
+}
+
+int CheckLayoutRepair() {
+    MotionBounds source;
+    DynamicTiles cache;
+    const MotionGrid grid{{0,0,0}, .25f, 12};
+    const MotionTransform pose{{{1,0,0}, {0,1,0}, {0,0,1}, {0,0,0}}};
+    std::vector<MotionBounds::Owner> owners{{1,0,65,pose,pose}};
+    const auto read = [](Word owner, Word j, MotionSphere& sphere) {
+        // One loose meshlet crosses the instance footprint boundary. Its
+        // rank survives, but its cells outside the dirty set must not run.
+        sphere = {{owner == 1 ? 3.5f : 6.5f, 3.5f, 3.5f}, j ? .1f : 1.55f};
+        return owner * 100 + j;
+    };
+    MotionStats prior;
+    source.Update(owners, 65, read, prior);
+    CHECK(cache.Build(grid, source, {}, prior));
+    owners.push_back({33,65,6,pose,pose});
+    const std::array<Word,2> mask{2,2};
+    const MotionSphere spheres[] = {
+        {{3.5f,3.5f,3.5f},.1f}, {{6.5f,3.5f,3.5f},.1f}, {{10.5f,3.5f,3.5f},.1f}
+    };
+    // Four voxels are exactly one cell. The last footprint has no current
+    // contributors and must emit empty Multi records to erase the old pose.
+    const MotionBox expected[] = {
+        {{2,2,2},{5,5,5}}, {{5,2,2},{8,5,5}}, {{9,2,2},{12,5,5}}
+    };
+    MotionStats append;
+    source.Update(owners, 71, read, append);
+    CHECK(cache.Build(grid, source, mask, append, spheres));
+    CHECK(append.projections == 6 && cache.tileCount == 81);
+    CHECK(CheckTable(grid, source, mask, cache, expected));
+    MotionStats stats;
+    CHECK(cache.Build(grid, source, mask, stats, std::span{spheres}.first(2)));
+    CHECK(CheckTable(grid, source, mask, cache, std::span{expected}.first(2)));
+    CHECK(cache.Build(grid, source, mask, stats)); // identical bounds, ordinary dirty set
+    CHECK(CheckTable(grid, source, mask, cache));
+    CHECK(!cache.Build(grid, source, mask, stats, std::span{spheres}.first(1))); // clipped orb ranks
+    CHECK(cache.table.empty());
+    CHECK(cache.Build(grid, source, mask, stats, spheres));
+    CHECK(CheckTable(grid, source, mask, cache, expected));
+    const MotionSphere invalid[] = {{{0,0,0},-1.f}};
+    CHECK(!cache.Build(grid, source, mask, stats, invalid));
+    CHECK(!cache.Build(grid, source, {}, stats, spheres));
+    CHECK(cache.Build(grid, source, mask, stats));
+    CHECK(CheckTable(grid, source, mask, cache));
     return 0;
 }
 
@@ -211,6 +260,7 @@ int CheckDynamicTiles() {
 
 int main() {
     CHECK(CheckAppendedRanks() == 0);
+    CHECK(CheckLayoutRepair() == 0);
     CHECK(CheckDynamicTiles() == 0);
     // The ball occupies appended ordinal 133. Its old footprint must still
     // be repaired as Multi before the post-dispatch transition below.

@@ -22,6 +22,13 @@ class ReferenceMaterials(unittest.TestCase):
         self.assertEqual(hashlib.sha256(lookup).hexdigest(),
                          "f0a330a1ce9bab9525a361f9b6a1ca89134f34f748c31a5300152f111a193dc6")
 
+    def test_native_floor_preserves_rgb_and_alpha(self):
+        from PIL import Image
+        source = Image.new("RGBA", (1, 1), (255, 140, 0, 53))
+        self.assertEqual(self.cook._floor_albedo(source, art=False).getpixel((0, 0)), (255, 140, 0, 53))
+        self.assertEqual(self.cook._floor_albedo(source, art=True).getpixel((0, 0)),
+                         (self.cook._floor_byte(255), self.cook._floor_byte(140), 0, 53))
+
     def test_play_texture_format_and_cutout(self):
         from PIL import Image
         with tempfile.TemporaryDirectory() as tmp:

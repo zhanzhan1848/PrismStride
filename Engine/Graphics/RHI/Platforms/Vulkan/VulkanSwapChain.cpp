@@ -468,9 +468,30 @@ bool VulkanSwapChain::PresentChecked(SyncHandle semaphore, bool* outOfDate) {
         PRIMAL_LOG_STREAM(Info,"RHI") << "[WorldGI.DisplayTiming] mode=" << int(presentMode_)
             << " refresh_result=" << int(result) << " refresh_ns=" << duration.refreshDuration;
     }
+    const auto collectTiming = [&] {
+        VkPastPresentationTimingGOOGLE observed[32]{};
+        u32 count=32;
+        const auto query=past_timing_(vk.GetNativeDevice(),swapchain_,&count,observed);
+        if (query==VK_SUCCESS || query==VK_INCOMPLETE) {
+            for (u32 i=0; i<count; ++i) {
+                const auto& item=observed[i];
+                if (requestDeadline_) deadline_.Displayed(item.presentID, item.actualPresentTime);
+                if (!logDisplayTiming_) continue;
+                PRIMAL_LOG_STREAM(Info,"RHI") << "[WorldGI.Displayed] id=" << item.presentID
+                    << " actual_ns=" << item.actualPresentTime << " queried_id=" << auditId
+                    << " desired_ns=" << item.desiredPresentTime;
+            }
+        } else PRIMAL_LOG_STREAM(Warn,"RHI") << "[WorldGI.DisplayTiming] past_result=" << int(query);
+    };
+    bool collected = false;
 #if defined(__APPLE__)
-    if (requestDeadline_ && auditId && past_timing_ && presentMode_ == VK_PRESENT_MODE_IMMEDIATE_KHR)
+    if (requestDeadline_ && auditId && past_timing_ && presentMode_ == VK_PRESENT_MODE_IMMEDIATE_KHR) {
+        // Include the latest drawable before estimating the next deadline.
+        // The timing extension consumes the receipts on read. Query once.
+        collectTiming();
+        collected = true;
         time.desiredPresentTime = deadline_.Prepare(auditId, clock_gettime_nsec_np(CLOCK_UPTIME_RAW));
+    }
 #endif
     pi.pNext = auditId && past_timing_ ? &times : nullptr;
     pi.waitSemaphoreCount = sem != VK_NULL_HANDLE ? 1 : 0;
@@ -486,21 +507,7 @@ bool VulkanSwapChain::PresentChecked(SyncHandle semaphore, bool* outOfDate) {
         hangdiag::ScopedHangWatch watch("present", "queuePresent");
         res = vkQueuePresentKHR(vk.GetGraphicsQueue(), &pi);
     }
-    if (auditId && past_timing_ && res == VK_SUCCESS) {
-        VkPastPresentationTimingGOOGLE observed[32]{};
-        u32 count=32;
-        const auto query=past_timing_(vk.GetNativeDevice(),swapchain_,&count,observed);
-        if (query==VK_SUCCESS || query==VK_INCOMPLETE) {
-            for (u32 i=0; i<count; ++i) {
-                const auto& item=observed[i];
-                if (requestDeadline_) deadline_.Displayed(item.presentID, item.actualPresentTime);
-                if (!logDisplayTiming_) continue;
-                PRIMAL_LOG_STREAM(Info,"RHI") << "[WorldGI.Displayed] id=" << item.presentID
-                    << " actual_ns=" << item.actualPresentTime << " queried_id=" << auditId
-                    << " desired_ns=" << item.desiredPresentTime;
-            }
-        } else PRIMAL_LOG_STREAM(Warn,"RHI") << "[WorldGI.DisplayTiming] past_result=" << int(query);
-    }
+    if (!collected && auditId && past_timing_ && res == VK_SUCCESS) collectTiming();
     if (res == VK_ERROR_DEVICE_LOST) hangdiag::ReportDeviceLost("present", res);
     if (res == VK_SUCCESS) hangdiag::NotePresentOk(currentIndex_);
     if (res == VK_ERROR_OUT_OF_DATE_KHR || res == VK_SUBOPTIMAL_KHR) {

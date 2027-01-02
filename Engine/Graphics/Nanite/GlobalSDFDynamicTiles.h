@@ -53,6 +53,23 @@ struct MotionTransform {
 struct MotionSphere {
     float center[3], radius;
     bool operator==(const MotionSphere&) const = default;
+
+    // Layout changes invalidate old meshlet IDs. Both versions of the
+    // world-space instance sphere cover the shader's four-voxel test.
+    bool ProjectInstance(const MotionGrid& grid, MotionBox& box) const {
+        if (!grid.axis || grid.axis > 32 || !(grid.voxel > 0.f) || radius < 0.f) return false;
+        const float side = grid.voxel * 4.f;
+        const float r = radius + side;
+        for (Word k = 0; k < 3; ++k) {
+            const float d = center[k] - grid.origin[k];
+            const float magnitude = std::abs(center[k]) + std::abs(grid.origin[k]) + r + grid.axis * side;
+            const float expanded = r + 32.f * std::numeric_limits<float>::epsilon() * magnitude;
+            if (!std::isfinite(d) || !std::isfinite(expanded)) return false;
+            box.lo[k] = std::uint8_t(std::clamp(std::floor((d - expanded) / side), 0.f, float(grid.axis)));
+            box.hi[k] = std::uint8_t(std::clamp(std::floor((d + expanded) / side) + 1.f, 0.f, float(grid.axis)));
+        }
+        return true;
+    }
 };
 
 struct WorldBound {
@@ -167,7 +184,7 @@ struct DynamicTiles {
     // and no consecutive duplicate IDs. A settled mover can remain in
     // Multi: its geometry still contributes but never expands the dirty set.
     bool Build(const MotionGrid& grid, const MotionBounds& input, std::span<const Word> movedMask,
-               MotionStats& stats) {
+               MotionStats& stats, std::span<const MotionSphere> layoutSpheres = {}) {
         if (!grid.axis || grid.axis > 32 || !(grid.voxel > 0) || input.entries.empty() ||
             input.entries.size() > maxBounds) return Fail();
         const Word cells = grid.axis * grid.axis * grid.axis;
@@ -186,8 +203,12 @@ struct DynamicTiles {
             intervals_.assign(count, {});
             grid_ = grid;
         } else if (count != priorCount) intervals_.resize(count);
-        bool same = !reset && count == priorCount && !table.empty() &&
+        // Layout repair uses an explicit dirty set. Its table cannot serve
+        // a subsequent pose update even if all meshlet intervals match.
+        const bool rebind = !layoutSpheres.empty();
+        bool same = !reset && !rebind && !layoutTable_ && count == priorCount && !table.empty() &&
             std::equal(mask_.begin(), mask_.end(), movedMask.begin(), movedMask.end());
+        layoutTable_ = rebind;
         Word cursor = 0;
         for (const auto& owner : input.owners) {
             if (owner.first != cursor || owner.count > count - cursor) return Fail();
@@ -248,24 +269,45 @@ struct DynamicTiles {
             }
         }
         mask_.assign(movedMask.begin(), movedMask.end());
-        // Restore old-only cells that lost their last contributor.
-        for (const auto& span : intervals_)
-            if (span.changed && span.previous != span.current)
-                span.previous.Visit(grid.axis, [&](Word t) { tiles_[t].dirty = true; }, &span.current);
-        for (const auto& row : input.owners) {
-            if (row.changed) continue;
-            for (Word i = row.first; i < row.first + row.count; ++i) {
-                bool hit = false;
-                intervals_[i].current.Visit(grid.axis, [&](Word t) {
-                    hit |= tiles_[t].dirty || tiles_[t].changedPopulation != 0;
+        if (rebind) {
+            if (movedMask.empty()) return Fail();
+            // The reference emits a rank only when the meshlet actually
+            // intersects a dirty tile. Prove the dense order by unioning
+            // membership bits, including retained owners and deleted cells.
+            std::vector<std::uint64_t> covered(blocks);
+            for (const auto& sphere : layoutSpheres) {
+                MotionBox box;
+                if (!sphere.ProjectInstance(grid, box)) return Fail();
+                box.Visit(grid.axis, [&](Word t) {
+                    auto& tile = tiles_[t];
+                    if (tile.dirty) return;
+                    tile.dirty = true;
+                    for (Word i = 0; i < tile.members.size(); ++i) covered[i] |= tile.members[i];
                 });
-                if (!hit) return Fail(); // clipped ranks require the general builder
+            }
+            Word ranks = 0;
+            for (auto bits : covered) ranks += std::popcount(bits);
+            if (ranks != count) return Fail();
+        } else {
+            // Restore old-only cells that lost their last contributor.
+            for (const auto& span : intervals_)
+                if (span.changed && span.previous != span.current)
+                    span.previous.Visit(grid.axis, [&](Word t) { tiles_[t].dirty = true; }, &span.current);
+            for (const auto& row : input.owners) {
+                if (row.changed) continue;
+                for (Word i = row.first; i < row.first + row.count; ++i) {
+                    bool hit = false;
+                    intervals_[i].current.Visit(grid.axis, [&](Word t) {
+                        hit |= tiles_[t].dirty || tiles_[t].changedPopulation != 0;
+                    });
+                    if (!hit) return Fail(); // clipped ranks require the general builder
+                }
             }
         }
         tileCount = 0;
         Word size = cells + 1u + Word(bounds_.size()) + Word(mask_.size());
         for (auto& tile : tiles_) {
-            tile.dirty |= tile.changedPopulation != 0;
+            if (!rebind) tile.dirty |= tile.changedPopulation != 0;
             if (tile.rebuild) {
                 if (!tile.population) {
                     const bool dirty = tile.dirty;
@@ -328,6 +370,7 @@ private:
     std::vector<Interval> intervals_;
     std::vector<Tile> tiles_;
     MotionGrid grid_{};
+    bool layoutTable_{};
 };
 
 } // namespace prism::graphics::nanite::sdf_motion

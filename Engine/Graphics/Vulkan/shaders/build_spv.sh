@@ -227,7 +227,7 @@ freshness_candidates_for_spv() {
         */*_legacy.comp.spv)
             printf '%s\n' "$DEST_DIR/${rel%_legacy.comp.spv}.comp"
             ;;
-        Lumen/FusionIndirect_no*.frag.spv)
+        Lumen/FusionIndirect_no*.frag.spv|Lumen/FusionIndirect_transport.frag.spv)
             printf '%s\n' "$DEST_DIR/Lumen/FusionIndirect.frag"
             ;;
         Lumen/SurfaceCacheCaptureWrite.comp.spv|Lumen/SurfaceCacheCaptureClear.comp.spv)

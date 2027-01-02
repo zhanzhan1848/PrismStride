@@ -52,6 +52,7 @@
 #endif
 #include "Engine/Common/CoreLogStream.h"
 #if defined(ENABLE_VULKAN) && ENABLE_VULKAN
+#include "Graphics/RenderPipeline/Modules/SCProbeBatchGroup.h"
 #include "Graphics/RHI/Platforms/Vulkan/VulkanDevice.h"
 #include "Graphics/RHI/Platforms/Vulkan/VulkanTexture.h"
 #include "Graphics/RHI/Platforms/Vulkan/VulkanCommandBuffer.h"
@@ -1853,9 +1854,27 @@ bool SurfaceCachePass::SetGeometryScene(std::span<const ray_geometry::InstanceIn
     if (indexedSun && build == GeometryBuild::Assemble) build = GeometryBuild::Cached;
     bool ok = false;
     if (identityValid) {
-        if (build == GeometryBuild::Moving)
-            ok = geometry_scene_.BuildMoving(instances, reusedMeshes, allowRefit);
-        else if (build == GeometryBuild::Assemble)
+        if (build == GeometryBuild::Moving) {
+            ray_geometry::PoseParallelFor packPose = nullptr;
+#if defined(ENABLE_VULKAN) && ENABLE_VULKAN
+            static const bool parallel = [] {
+                const char* value = std::getenv("PRIMAL_SC_PARALLEL_POSE_PACK");
+                return value && std::strcmp(value, "1") == 0;
+            }();
+            using jobsystem::JobSystem;
+            if (parallel && allowRefit && device_->GetPlatform() == RHIPlatform::Vulkan &&
+                JobSystem::IsRunning() && JobSystem::GetWorkerCount()) {
+                packPose = [](u32 count, const std::function<void(u32)>& copy) {
+                    static thread_local std::weak_ptr<SCProbeBatchGroup> previous;
+                    if (!SCProbeBatchGroup::Run(previous, count, JobSystem::GetWorkerCount(), copy)) {
+                        // Finish joined all issued writers. Retry from the immutable pose.
+                        for (u32 i = 0; i < count; ++i) copy(i);
+                    }
+                };
+            }
+#endif
+            ok = geometry_scene_.BuildMoving(instances, reusedMeshes, allowRefit, packPose);
+        } else if (build == GeometryBuild::Assemble)
             ok = geometry_scene_.Build(instances);
         else
             ok = ray_geometry::LoadOrBuildSceneBVH(instances, ray_geometry::GeometryCacheDirectory(),

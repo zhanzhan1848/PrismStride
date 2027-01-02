@@ -41,6 +41,14 @@ public:
 
     bool Initialize() override;
 
+    // Only for private, already retired packets reused on the next frame.
+    bool ResetForReuse() {
+        retainRecordingStorage_ = true;
+        const bool ok = Reset();
+        retainRecordingStorage_ = false;
+        return ok;
+    }
+
     // Exclusive editor primary only. Arm before Begin. Cancel consumes an
     // ended list that never reached Submit, including its layout changes.
     void BeginEditorLayoutRecording();
@@ -165,6 +173,7 @@ private:
     // A private Nanite packet may keep recording storage after its fence
     // retires. Its reset fence can be consumed once by the next submission.
     bool            depthPacket_{false};
+    bool            retainRecordingStorage_{false};
     bool            recycledDepthFence_{false};
     bool ConsumeDepthFenceReset();
     VulkanStagingAllocator::BlitBatch stagedBlits_;

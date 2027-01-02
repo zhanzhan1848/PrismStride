@@ -445,7 +445,8 @@ WorldLightBinding StandardRenderPipeline::UploadWorldLights(rendergraph::RenderG
             const auto build = [&](WorldPrimitiveUV& data, bool reuse) {
                 return BuildWorldSurfaceGeometry(*scene_snapshot_, mesh_parts_by_owner_, data, reuse,
                     [&](u32 id) { return surfaceDraw.GetWorldSurfaceSource(id); },
-                    [](const InstanceData& inst) { return content::acquire_rhi_mesh_asset(inst.ResolveRHIMeshId()); });
+                    [](const InstanceData& inst) { return content::acquire_rhi_mesh_asset(inst.ResolveRHIMeshId()); },
+                    cacheUV ? scene_snapshot_->GetInstanceData().size() : 0);
             };
             const auto start = trace ? Clock::now() : Clock::time_point{};
             geometryReady = build(surface_uv_, cacheUV);
@@ -3205,7 +3206,8 @@ void StandardRenderPipeline::SelfLoadPipelineShaders() {
              sdfGather ? "Lumen/DDGIGIGather_sdf.comp" : "Lumen/DDGIGIGather.comp",
              nullptr, nullptr, "gi_gather", ShaderStage::Compute, gi_gather_shader_,
              "ddgi_gi_gather");
-        load("Lumen/FusionIndirect", nullptr, nullptr, "fusion_indirect", ShaderStage::Pixel, fusion_indirect_ps_,
+        load(lumen::UseSurfaceTransport(platform) ? "Lumen/FusionIndirect_transport" : "Lumen/FusionIndirect",
+             nullptr, nullptr, "fusion_indirect", ShaderStage::Pixel, fusion_indirect_ps_,
              "fusion_indirect");
         load("Lumen/FusionComposite", nullptr, nullptr, "fusion_composite", ShaderStage::Pixel, fusion_composite_ps_,
              "fusion_composite");
@@ -3450,15 +3452,26 @@ void StandardRenderPipeline::InitializeSubsystems() {
     const auto* visualPreset = std::getenv("PRIMAL_SPONZA_DYNAMIC_GI");
     if (wlPlatform == RHIPlatform::Vulkan && UsesWorldSurfaceMaterials() &&
         visualPreset && std::strcmp(visualPreset, "1") == 0) {
-        // A High world-player preset otherwise starts screen probes, which
-        // suppress the SSGI pass. Play mode 3 uses the same comparison pair.
-        settings_.lumen.axes.use_screen_probes = false;
-        settings_.quality.enable_screen_probes = false;
+        // Keep the SSGI comparison by default, even at High quality. Only
+        // measured surface transport can opt into the SPGI + DDGI comparison.
+        const char* spgi = std::getenv("PRIMAL_SPONZA_SPGI");
+        const bool useProbes = !editor_mode_ && !world_bounce_requested_ &&
+            lumen::UseSurfaceTransport(wlPlatform) && spgi && std::strcmp(spgi, "1") == 0;
+        settings_.lumen.axes.use_screen_probes = useProbes;
+        settings_.quality.enable_screen_probes = useProbes;
+        if (useProbes) {
+            settings_.lumen.axes.fallback_spgi_to_ddgi = true;
+            if (const char* value = std::getenv("PRIMAL_SPONZA_SPGI_SPACING")) {
+                for (u32 spacing : {8u, 12u, 16u, 24u, 32u})
+                    if (std::to_string(spacing) == value) settings_.lumen.screen_probes_spacing = spacing;
+            }
+        }
         // One sharp ray cannot represent a broad non-metallic specular lobe.
         // Keep glossy and metallic response, including the environment term.
         settings_.ssr.dielectric_max_roughness = 0.5f;
-        play_diffuse_ = world_bounce_requested_ ? FusionInputs::RequiredDiffuse::WorldBounce
-                                               : FusionInputs::RequiredDiffuse::ScreenAndProbes;
+        using Required = FusionInputs::RequiredDiffuse;
+        play_diffuse_ = world_bounce_requested_ ? Required::WorldBounce
+                      : useProbes ? Required::ScreenProbeAndDDGI : Required::ScreenAndProbes;
     }
     if (world_bounce_requested_) {
         const bool isMetalBounce = wlPlatform == RHIPlatform::Metal;
@@ -4713,6 +4726,10 @@ void StandardRenderPipeline::InitializeLumenPasses() {
         }
         // P1（reaudit §4.1/4.2）: 重建后保持诊断模式（测试在 init 前设定）
         screen_probe_pass_->SetTraceDiagMode(spgi_trace_diag_mode_);
+        probeParams.require_measured_transport = play_diffuse_ == FusionInputs::RequiredDiffuse::ScreenProbeAndDDGI;
+        if (probeParams.require_measured_transport)
+            PRIMAL_LOG_STREAM(Info, "Render") << "[DynamicGI.SPGI] spacing=" << probeParams.downsample_factor
+                << " rays=" << probeParams.rays_per_probe << " jitter=" << probeParams.enable_jitter;
         if (!screen_probe_pass_->Initialize(device_, render_width_, render_height_, probeParams)) {
             PRIMAL_LOG_STREAM(Error, "Render") << "[Lumen] Screen Probes init failed" << std::endl;
             screen_probe_pass_.reset();
@@ -4826,12 +4843,23 @@ void StandardRenderPipeline::ShutdownLumenPasses() {
 
 void StandardRenderPipeline::RecycleVulkanCommand(CommandBufferHandle handle, CommandBufferHandle& spare) {
     auto* cmd = GetCommandBuffer(handle);
+    const auto reset = [&]() {
+#if defined(ENABLE_VULKAN) && ENABLE_VULKAN
+        static const bool retain = [] {
+            const char* opt = std::getenv("PRIMAL_VK_RETAIN_RECORDING");
+            return opt && std::strcmp(opt, "1") == 0;
+        }();
+        if (retain && device_->GetPlatform() == RHIPlatform::Vulkan)
+            return static_cast<VulkanCommandBuffer*>(cmd)->ResetForReuse();
+#endif
+        return cmd->Reset();
+    };
     // The final graphics fence has fired. Also consume the individual fence of
     // each preceding packet, retiring its staging blits before resetting it.
     if (spare == handles::INVALID_COMMAND_BUFFER && cmd &&
         (cmd->GetState() == CommandBufferState::Executed ||
          (cmd->GetState() == CommandBufferState::Submitted && cmd->WaitForCompletion())) &&
-        cmd->Reset()) {
+        reset()) {
         spare = handle;
         return;
     }
@@ -5038,11 +5066,13 @@ bool StandardRenderPipeline::UpdatePerFrame(RenderScene& scene, RenderView& view
                     // SSGI reproject and clip its history, and leave DDGI's
                     // existing convergence window intact during local motion.
                     // Lighting edits, camera cuts and submission gaps still
-                    // invalidate history independently. SPGI uses prior colour.
+                    // invalidate history independently. Measured SPGI also
+                    // traces current direct light and reprojects probe history.
                     if (ddgi_pass_ && ddgi_pass_->UsesMeasuredVisibility() &&
                         lumen::UseSurfaceTransport(device_->GetPlatform()) &&
                         LocalProbeMotion(*scene_snapshot_, previousPose, ddgi_pass_->GetParams().probe_spacing)) {
-                        if (screen_probe_pass_ && screen_probe_pass_->IsInitialized())
+                        if (play_diffuse_ != FusionInputs::RequiredDiffuse::ScreenProbeAndDDGI &&
+                            screen_probe_pass_ && screen_probe_pass_->IsInitialized())
                             screen_probe_pass_->RequestTemporalReset();
                     } else {
                         for (u32 vi = 0; vi < ddgi_volume_count_; ++vi)
@@ -7528,11 +7558,13 @@ bool StandardRenderPipeline::BuildRenderGraph(ResourceHandle backBuffer, u32 cbI
         RGResourceHandle spRadiance;
         if (deferredOut.deferred_output_rg.IsValid()) {
             spRadiance = deferredOut.deferred_output_rg;
-        } else {
+        } else if (!screen_probe_pass_->GetParams().require_measured_transport) {
             spRadiance = graph.ImportResource("SPBlackFallback", black_texture_);
         }
 
         lumen::ScreenProbeCameraData spCam{};
+        if (screen_probe_pass_->GetParams().require_measured_transport)
+            spCam.raster_jitter = [&gpuDraw](u32 frame, math::v2& j) { return gpuDraw.GetLastRasterJitterNDC(frame, j); };
         spCam.view_matrix = view_matrix_;
         spCam.proj_matrix = proj_matrix_;
         spCam.prev_view_matrix = prev_view_matrix_;
@@ -7680,6 +7712,8 @@ bool StandardRenderPipeline::BuildRenderGraph(ResourceHandle backBuffer, u32 cbI
         fusionIn.gbuffer_albedo = gpuDraw.GetGBufferAlbedo();
         fusionIn.ssao_rg = ssaoOut.ssao_output;
         fusionIn.ssao_tex = useSSAO ? ssao_pass_->GetFilterTexture() : black_texture_;
+        if (!editor_mode_ && fuseGI && lumen::UseDepthUpsample(device_->GetPlatform()))
+            fusionIn.receiver_depth = gpuDraw.GetGBufferDepthSampleable();
         fusionIn.ssr_rg = ssrOut.outputColor;
         fusionIn.ssr_tex = handles::INVALID_RESOURCE;  // RG-resolved inside module
         fusionIn.gbuffer_orm = gpuDraw.GetGBufferORM();
@@ -10760,9 +10794,12 @@ void StandardRenderPipeline::RenderWithCommandBuffer(
 
             RGResourceHandle spRadiance = deferredOut.deferred_output_rg.IsValid()
                 ? deferredOut.deferred_output_rg
+                : screen_probe_pass_->GetParams().require_measured_transport ? RGResourceHandle{}
                 : graph.ImportResource("SPBlackFallback", black_texture_);
 
             lumen::ScreenProbeCameraData spCam{};
+            if (screen_probe_pass_->GetParams().require_measured_transport)
+                spCam.raster_jitter = [&gpuDraw](u32 frame, math::v2& j) { return gpuDraw.GetLastRasterJitterNDC(frame, j); };
             spCam.view_matrix = view_matrix_;
             spCam.proj_matrix = proj_matrix_;
             spCam.prev_view_matrix = prev_view_matrix_;
@@ -11025,6 +11062,8 @@ void StandardRenderPipeline::RenderWithCommandBuffer(
             fusionIn.ssao_rg = std::getenv("SSAO_SILENCE")
                 ? rendergraph::RGResourceHandle{} : ssaoOut.ssao_output;
             fusionIn.ssao_tex = ssao_pass_ && NeedsScreenSpaceAO() ? ssao_pass_->GetFilterTexture() : black_texture_;
+            if (!editor_mode_ && fuseGI && lumen::UseDepthUpsample(device_->GetPlatform()))
+                fusionIn.receiver_depth = gpuDraw.GetGBufferDepthSampleable();
             fusionIn.ssr_rg = ssrOutRWCB.outputColor;
             fusionIn.ssr_tex = handles::INVALID_RESOURCE;
             fusionIn.gbuffer_orm = gpuDraw.GetGBufferORM();
@@ -12283,7 +12322,6 @@ void StandardRenderPipeline::Render(RenderScene& scene, RenderView& view,
     }
     auto& finalTiming = split ? continuation_timing_ : main_command_timing_;
 
-    AuditGraphTiming(*renderGraph_, frameCount_, "render");
     CaptureDrawGBuffer(device_, cmd, gpuDraw, scene_snapshot_.get());
 
     if (depth_history_ && gpuDraw.IsInitialized()) {
@@ -12329,6 +12367,9 @@ void StandardRenderPipeline::Render(RenderScene& scene, RenderView& view,
             AbortAfterNaniteSubmit(cbIdx);
             return;
         }
+        // Timestamps were resolved during graph execution. Publish the CPU
+        // diagnostics while the GPU runs the tail, before waiting on it.
+        if (submitted) AuditGraphTiming(*renderGraph_, frameCount_, "render");
         // Includes the existing completion wait and resource retirement.
         cpu_stall_audit::Scope phase("render.finish_submission");
         if (!FinishOffscreenSubmission(cbIdx, signalFence, cmdHandle, submitted)) return;

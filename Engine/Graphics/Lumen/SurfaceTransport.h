@@ -16,4 +16,8 @@ inline bool UseSurfaceTransport(rhi::RHIPlatform platform) {
            enabled("PRIMAL_DDGI_SURFACE_TRANSPORT", "1") &&
            enabled("DDGI_RAY_SAMPLE", "7") && enabled("DDGI_MEASURED_GEOMETRY", "1");
 }
+inline bool UseDepthUpsample(rhi::RHIPlatform platform) {
+    const char* guided = std::getenv("PRIMAL_DDGI_DEPTH_UPSAMPLE");
+    return guided && std::strcmp(guided, "1") == 0 && UseSurfaceTransport(platform);
+}
 } // namespace prism::graphics::lumen

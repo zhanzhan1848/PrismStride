@@ -70,7 +70,8 @@ struct SceneBVH {
     bool Build(std::span<const InstanceInput> inputs);
     // Refit keeps the first moving pose's leaf order while immutable BLAS
     // identities and input order match. Full builds remain the reference.
-    bool BuildMoving(std::span<const InstanceInput> inputs, bool& reusedMeshes, bool allowRefit = false);
+    bool BuildMoving(std::span<const InstanceInput> inputs, bool& reusedMeshes, bool allowRefit = false,
+                     PoseParallelFor packPose = nullptr);
     u32 RefittedLeaves() const { return refitted_leaves_; }
     u32 SingleRefittedLeaf() const {
         return refitted_leaves_ == 1 ? leaves_[unchanged_prefix_].node : ~0u;
@@ -103,7 +104,8 @@ private:
     u32 refitted_leaves_{};
     u32 unchanged_prefix_{};
     void RefitBounds(u32 node, const Node& bounds);
-    bool BuildInternal(std::span<const InstanceInput> inputs, bool* reusedMeshes, bool allowRefit);
+    bool BuildInternal(std::span<const InstanceInput> inputs, bool* reusedMeshes, bool allowRefit,
+                       PoseParallelFor packPose);
 };
 struct Hit {
     float t{}, u{}, v{};

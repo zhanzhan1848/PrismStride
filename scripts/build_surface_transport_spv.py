@@ -22,6 +22,9 @@ def build_surface_transport(out, compiler='glslangValidator'):
         ('SSGITemporal', 'ssgi_temporal', 'transport', [transport]),
         ('TAA', 'taa_main', 'transport', [transport]),
     )
+    subprocess.run([compiler, '--quiet', '-V', '--source-entrypoint', 'main', '-e', 'fusion_indirect',
+                    '-Dfusion_indirect=main', '-D' + transport, SOURCE / 'FusionIndirect.frag',
+                    '-o', out / 'FusionIndirect_transport.frag.spv'], check=True)
     for name, entry, suffix, defines in variants:
         subprocess.run([compiler, '--quiet', '-V', '--source-entrypoint', 'main', '-e', entry,
                         '-D' + entry + '=main', *('-D' + d for d in defines),

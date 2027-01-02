@@ -3,8 +3,11 @@
 
     python3 scripts/sponza_dynamic_gi.py prepare path/to/Sponza path/to/Reference --assets EngineTest/assets
     python3 scripts/sponza_dynamic_gi.py run path/to/Reference -- <Play host> [args...]
+    python3 scripts/sponza_dynamic_gi.py run --gi spgi path/to/Reference -- <Play host> [args...]
     python3 scripts/sponza_dynamic_gi.py run --gi bounce path/to/Reference -- <Play host> [args...]
 
+Prepare uses the native Vulkan Dynamic GI mode 7 sun, exposure and albedo.
+Use prepare --art to reproduce the older art-directed reference instead.
 The host must load PRIMAL_OPEN_PROJECT or PRIMAL_PLAY_TEST_PROJECT and enter Play.
 Use --follow before the project to keep the third-person camera. The default
 locks the Dynamic GI reference view while the character and light orb remain playable.
@@ -22,6 +25,7 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[1]
 FILL_LIGHTS = {"Arcade Light -9", "Arcade Light 4", "Arcade Light 10", "Courtyard Light", "Portal Beacon"}
 TAG = "primal.sponza-dynamic-gi"
+MODE7_TAG = TAG + ".mode7"
 
 
 def component(entity, kind):
@@ -31,31 +35,41 @@ def component(entity, kind):
     return matches[0]
 
 
-def reference_scene(scene):
-    """Only transform the known default Play light rig. Reject unknown local lights."""
+def reference_scene(scene, *, art=False):
+    """Accept the default Play light rig or a previously prepared reference."""
     entities = scene["Entities"]
     lights = [e for e in entities if any(c["$type"] == "light" for c in e["Components"])]
-    if (scene["Name"] != "Sponza" or len(lights) != 6 or
-            {e["Name"] for e in lights} != FILL_LIGHTS | {"Sun"}):
-        raise ValueError("Expected the original Sponza Play Sun and five local lights")
-    sun, = [e for e in lights if e["Name"] == "Sun"]
     spawn, = [e for e in entities if e["Name"] == "Player Init Point"]
     tags = component(spawn, "metadata")["Tags"]
     if "primal.player-init" not in tags:
         raise ValueError("Missing Play spawn")
-    # Read the reference sun in legacy units. PackWorldLights applies the same
-    # intensity conversion as the native renderer. ECS lights point along +Z.
-    path = ROOT / "Testing/DynamicGI/sponza_reference_receivers/sponza-sun.txt"
-    header, row = path.read_text().splitlines()
-    light = list(map(float, row.split()))
-    if header != "world-lights-v1" or len(light) != 16 or light[1] != 0:
-        raise ValueError("Expected one directional reference light")
-    x, y, z, red, green, blue, intensity = light[5:12]
+    original = len(lights) == 6 and {e["Name"] for e in lights} == FILL_LIGHTS | {"Sun"}
+    prepared = TAG in tags and len(lights) == 1 and lights[0]["Name"] == "Sun"
+    if scene["Name"] != "Sponza" or not (original or prepared):
+        raise ValueError("Expected the original Sponza Play lights or a prepared reference Sun")
+    sun, = [e for e in lights if e["Name"] == "Sun"]
+    # TestVulkanSponzaRenderGraph's default world light, in legacy units.
+    # PackWorldLights applies the intensity conversion. ECS lights point along +Z.
+    x, y, z = .5, -.7, .3
+    red, green, blue, intensity = 1., .95, .9, 3.
+    if art:
+        path = ROOT / "Testing/DynamicGI/sponza_reference_receivers/sponza-sun.txt"
+        header, row = path.read_text().splitlines()
+        light = list(map(float, row.split()))
+        if header != "world-lights-v1" or len(light) != 16 or light[1] != 0:
+            raise ValueError("Expected one directional reference light")
+        x, y, z, red, green, blue, intensity = light[5:12]
     component(sun, "transform").update(RotationX=math.atan2(-y, math.hypot(x, z)),
                                        RotationY=math.atan2(x, z), RotationZ=0)
     component(sun, "light").update(LightType=0, Photometric=False, CastShadow=True,
                                    ColorR=red, ColorG=green, ColorB=blue, Intensity=intensity)
-    tags.append(TAG)
+    # Keep the tag recognized by SceneRuntimeSynchronizer on both presets.
+    if TAG not in tags:
+        tags.append(TAG)
+    if art and MODE7_TAG in tags:
+        tags.remove(MODE7_TAG)
+    elif not art and MODE7_TAG not in tags:
+        tags.append(MODE7_TAG)
     scene["Entities"] = [e for e in entities if e not in lights or e is sun]
 
 
@@ -64,12 +78,12 @@ def main_scene(project):
     return project / "Scenes" / (project_data["DefaultScene"] + ".scene")
 
 
-def prepare(source, output, assets):
+def prepare(source, output, assets, *, art=False):
     from sponza_reference_materials import apply_reference_materials
     if output.exists() or source in output.parents:
         raise ValueError("Choose a new output directory outside the input project")
     scene = json.loads(main_scene(source).read_text())
-    reference_scene(scene)
+    reference_scene(scene, art=art)
     hdr = assets / "textures/hdr/sunset.hdr"
     manifest = json.loads((ROOT / "asset-manifests/sponza.json").read_text())
     expected = next(a["sha256"] for a in manifest["assets"] if a["id"] == "sunset-hdr")
@@ -83,7 +97,7 @@ def prepare(source, output, assets):
         shutil.copytree(source / "Content", project / "Content")
         shutil.copyfile(source / "Sponza.primal", project / "Sponza.primal")
         main_scene(project).write_text(json.dumps(scene, indent=2) + "\n")
-        apply_reference_materials(project, assets / "Sponza.model")
+        apply_reference_materials(project, assets / "Sponza.model", art=art)
         shutil.copyfile(hdr, project / "Content/Sponza/DynamicGI/sunset.hdr")
         project.rename(output)
     print(output / "Sponza.primal")
@@ -92,26 +106,30 @@ def prepare(source, output, assets):
 def play_environment(project, gi, follow=False, *, surface_transport=True):
     scene = json.loads(main_scene(project).read_text())
     spawn, = [e for e in scene["Entities"] if e["Name"] == "Player Init Point"]
-    if TAG not in component(spawn, "metadata")["Tags"]:
+    tags = component(spawn, "metadata")["Tags"]
+    if TAG not in tags:
         raise ValueError("Prepare a reference project before running it")
     sun, = [e for e in scene["Entities"] if e["Name"] == "Sun"]
     if component(sun, "light").get("Photometric") is not False:
         raise ValueError("Obsolete solar units. Prepare a new reference project with this script.")
-    measured = gi == "ssgi" and surface_transport
+    mode7 = MODE7_TAG in tags
+    measured = gi == "spgi" or (gi == "ssgi" and surface_transport)
     return dict(PRIMAL_OPEN_PROJECT=str(project / "Sponza.primal"), PRIMAL_PLAY_TEST_PROJECT=str(project),
                 PRIMAL_SPONZA_DYNAMIC_GI="1", PRIMAL_SPONZA_FOLLOW=str(int(follow)),
                 PRIMAL_SPONZA_REFERENCE_HDR=str(project / "Content/Sponza/DynamicGI/sunset.hdr"),
-                PRIMAL_TONE_ADAPT="1", PRIMAL_TONE_EV="-0.15", PRIMAL_RENDER_SCALE="1",
+                PRIMAL_SPONZA_SPGI=str(int(gi == "spgi")),
+                PRIMAL_TONE_ADAPT="1", PRIMAL_TONE_EV="0" if mode7 else "-0.15", PRIMAL_RENDER_SCALE="1",
                 PRIMAL_GI_FIXED_SCALE="1", PRIMAL_MODEL_MATERIALS="1", PRIMAL_WORLD_TEXTURE_MASKS="1",
-                # Keep the reference lighting and the lower hemisphere policy.
-                # Only the SSGI + DDGI preset binds measured first surfaces.
+                # Older projects retain their original lower hemisphere and grading.
                 PRIMAL_GI_SKY_INTENSITY="2", PRIMAL_VK_WORLD_SKY_SAMPLES="0",
-                DDGI_RAY_SAMPLE="7" if measured else "8", DDGI_LOWER_ENV_SCALE="0.1",
+                DDGI_RAY_SAMPLE="7" if measured else "8", DDGI_LOWER_ENV_SCALE="1" if mode7 else "0.1",
                 PRIMAL_DDGI_SURFACE_TRANSPORT=str(int(measured)),
                 # Half-resolution gather and a settled EMA for local animation.
                 # True light changes still trigger the rapid convergence window.
                 **({"DDGI_MEASURED_GEOMETRY": "1", "PRIMAL_DDGI_GATHER_BASE_DIV": "1",
-                    "PRIMAL_DDGI_TEMPORAL_ALPHA": "0.045"} if measured else {}),
+                    "PRIMAL_DDGI_TEMPORAL_ALPHA": "0.025" if mode7 else "0.045",
+                    "PRIMAL_DDGI_DEPTH_UPSAMPLE": str(int(mode7))} if measured else {}),
+                PRIMAL_SC_PARALLEL_POSE_PACK=str(int(mode7)), PRIMAL_VK_RETAIN_RECORDING=str(int(mode7)),
                 PRIMAL_NANITE_SKINNED_63="1", PRIMAL_NANITE_BATCH_OPAQUE="1",
                 PRIMAL_NANITE_EARLY_MIXED="1", PRIMAL_SC_REMAP_PROJECTIONS="1",
                 PRIMAL_NANITE_MIXED_STATIC="1", PRIMAL_NANITE_ORDERED_63="1",
@@ -134,20 +152,28 @@ def main():
     build.add_argument("source", type=Path)
     build.add_argument("output", type=Path)
     build.add_argument("--assets", type=Path, default=ROOT / "EngineTest/assets")
+    build.add_argument("--art", action="store_true", help="Reproduce the older art-directed reference")
     run = tasks.add_parser("run", help="Run Play with Dynamic GI reference settings and the selected GI mode")
-    run.add_argument("--gi", choices=("ssgi", "bounce"), default="ssgi")
+    run.add_argument("--gi", choices=("ssgi", "spgi", "bounce"), default="ssgi")
     run.add_argument("--follow", action="store_true")
     run.add_argument("project", type=Path)
     run.add_argument("command", nargs=argparse.REMAINDER)
     args = parser.parse_args()
     if args.operation == "prepare":
-        prepare(args.source.resolve(), args.output.resolve(), args.assets.resolve())
+        prepare(args.source.resolve(), args.output.resolve(), args.assets.resolve(), art=args.art)
     else:
         if not args.command:
             parser.error("Pass the Play host executable after the project directory")
-        # Measured-geometry variants require a different producer and bindings.
-        env = {k: v for k, v in os.environ.items() if not k.startswith("PRIMAL_DDGI_GEOMETRY_")}
+        # Drop ad-hoc pass isolation and shader experiments. Keep the controlled
+        # PRIMAL_SPONZA_SPGI_SPACING and SCREEN_PROBE_RAYS sweeps available.
+        env = {k: v for k, v in os.environ.items()
+               if not k.startswith(("PRIMAL_DDGI_GEOMETRY_", "PRIMAL_SPGI_", "SPGI_"))}
         for key in ("PRIMAL_TONE_PASSTHROUGH", "PRIMAL_TONE_ACES", "PRIMAL_NANITE_DAG_DIR",
+                    "PRIMAL_TONE_KEY", "PRIMAL_TONE_CONTRAST", "PRIMAL_TONE_SAT", "PRIMAL_TONE_VIGNETTE",
+                    "PRIMAL_BLOOM_INTENSITY", "SPONZA_REFERENCE", "PRIMAL_TEST_LIGHT_FILE",
+                    "GI_ISOLATE", "GI_ALL_OFF", "SSGI_FORCE", "SSGI_OFF", "SSGI_SILENCE", "DDGI_SILENCE",
+                    "TONE_OFF", "TAA_OFF",
+                    "PRIMAL_DDGI_GATHER_BASE", "PRIMAL_DDGI_GATHER_BASE_DIV", "PRIMAL_DDGI_TEMPORAL_ALPHA",
                     "PRIMAL_VK_WORLD_BOUNCE_SAMPLES", "PRIMAL_VK_WORLD_BOUNCE_SPACING",
                     "PRIMAL_VK_WORLD_BOUNCE_REUSE", "PRIMAL_SC_TILE_SKY_OVERRIDE",
                     "DDGI_LEGACY_CONSUMERS", "DDGI_MEASURED_GEOMETRY", "DDGI_PATH_DEBUG",
@@ -158,12 +184,16 @@ def main():
         # Allow individual geometry and visibility caches to be disabled for A/B runs.
         for name in ("PRIMAL_NANITE_MIXED_STATIC", "PRIMAL_NANITE_ORDERED_63", "PRIMAL_NANITE_SKINNED_63",
                      "PRIMAL_NANITE_EARLY_MIXED", "PRIMAL_NANITE_BATCH_OPAQUE", "PRIMAL_SC_REMAP_PROJECTIONS",
-                     "PRIMAL_SC_REUSE_PROBE_VISIBILITY", "PRIMAL_SC_EXACT_CARD_CHANGES"):
+                     "PRIMAL_SC_REUSE_PROBE_VISIBILITY", "PRIMAL_SC_EXACT_CARD_CHANGES",
+                     "PRIMAL_SC_PARALLEL_POSE_PACK", "PRIMAL_VK_RETAIN_RECORDING", "PRIMAL_DDGI_DEPTH_UPSAMPLE"):
             if env.get(name) == "0":
                 preset[name] = "0"
         if env.get("PRIMAL_NANITE_STATIC_HZB") in ("0", "1"):
             preset["PRIMAL_NANITE_STATIC_HZB"] = env["PRIMAL_NANITE_STATIC_HZB"]
         env.update(preset)
+        if args.gi == "spgi":
+            env.setdefault("PRIMAL_SPONZA_SPGI_SPACING", "16")
+            env.setdefault("SCREEN_PROBE_RAYS", "8")
         return subprocess.run(args.command, env=env).returncode
 
 

@@ -267,7 +267,9 @@ bool VulkanCommandBuffer::resetImpl() {
     const bool recycle = depthPacket_ && state_ == CommandBufferState::Executed &&
                          !externalFenceSignaled_ && submitFence_ != VK_NULL_HANDLE;
     recycledDepthFence_ = false;
-    const VkCommandBufferResetFlags flags = recycle ? 0 : VK_COMMAND_BUFFER_RESET_RELEASE_RESOURCES_BIT;
+    // Storage reuse does not imply ownership of an external submit fence.
+    const bool keep = recycle || (retainRecordingStorage_ && state_ == CommandBufferState::Executed);
+    const VkCommandBufferResetFlags flags = keep ? 0 : VK_COMMAND_BUFFER_RESET_RELEASE_RESOURCES_BIT;
     VkResult res = vkResetCommandBuffer(cmdBuffer_, flags);
     if (res != VK_SUCCESS) {
         PRIMAL_LOG_STREAM(Error, "RHI") << "[VulkanCommandBuffer] vkResetCommandBuffer failed: " << res << std::endl;

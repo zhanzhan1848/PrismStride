@@ -1294,6 +1294,7 @@ bool ScreenProbeGIPass::CreateProbeStorage() {
 }
 
 void ScreenProbeGIPass::ReleaseProbeStorage() {
+    previous_raster_valid_ = false;
     auto release = [&](ResourceHandle& buffer) {
         if (buffer != handles::INVALID_RESOURCE) device_->DestroyBuffer(buffer);
         buffer = handles::INVALID_RESOURCE;
@@ -1786,6 +1787,19 @@ ScreenProbeGIOutput ScreenProbeGIPass::AddPass(
 
     u32 frameIdx = current_frame_index % 3;
     u32 histIdx = (current_frame_index + 2) % 3;
+    // An imported output can remain valid across frames even if its producer
+    // is missing. Reject the comparison before registering such an output.
+    if (params_.require_measured_transport &&
+        (!gbuffer_depth.IsValid() || !gbuffer_normal.IsValid() || !prev_frame_color.IsValid() ||
+         !ddgi_fallback_available_ || !ddgi_measured_visibility_ ||
+         place_pipeline_ == handles::INVALID_PIPELINE || avg_pipeline_ == handles::INVALID_PIPELINE ||
+         gather_pipeline_ == handles::INVALID_PIPELINE || sdf_trace_pipeline_ == handles::INVALID_PIPELINE ||
+         finalize_pipeline_ == handles::INVALID_PIPELINE || hit_distance_buffer_ == handles::INVALID_RESOURCE ||
+         SpgiStageSkipped("trace") || SpgiStageSkipped("average") || SpgiStageSkipped("gather"))) {
+        PRIMAL_LOG_STREAM(Error, "Render") << "[DynamicGI.SPGI] missing producer frame=" << current_frame_index
+            << " ddgi=" << ddgi_fallback_available_ << " measured=" << ddgi_measured_visibility_;
+        return output;
+    }
     // D3D12 与 Vulkan 同形：split trace（HZB/SDF/finalize 三件套）+ flat 绑定
     // 写入 + 显式内存屏障；Metal 才走统一入口 + SetComputeBytes 回退。
     const bool splitIsVk = device_->GetPlatform() == RHIPlatform::Vulkan ||
@@ -1943,11 +1957,14 @@ ScreenProbeGIOutput ScreenProbeGIPass::AddPass(
         // ====================================================================
         // Execute lambda: dispatch 3 compute sub-passes
         // ====================================================================
-        [this, camera_data, frameIdx, histIdx, giFilteredHandle, splitIsVk,
+        [this, camera_data, frameIdx, histIdx, giFilteredHandle, splitIsVk, denoiseOutput,
          cascadeActive, cascadeWriteRG, cascadePrevRG](
             const ScreenProbePassData& data, RenderGraphContext& context) {
             auto cmd = context.cmdBuffer;
-            if (!cmd) return;
+            if (!cmd) {
+                if (params_.require_measured_transport) context.Fail();
+                return;
+            }
 
             // Keep the HZB bisect single-stage: when skipped, both the dispatch
             // and the shader's early HZB-hit gate are disabled. Otherwise SDF
@@ -2020,7 +2037,11 @@ ScreenProbeGIOutput ScreenProbeGIPass::AddPass(
 
             if (depthTex == handles::INVALID_RESOURCE ||
                 normalTex == handles::INVALID_RESOURCE ||
-                outputTex == handles::INVALID_RESOURCE) {
+                outputTex == handles::INVALID_RESOURCE ||
+                (params_.require_measured_transport &&
+                 (prevColorTex == handles::INVALID_RESOURCE ||
+                  (denoiseOutput && filteredTex == handles::INVALID_RESOURCE)))) {
+                if (params_.require_measured_transport) context.Fail();
                 return;
             }
 
@@ -2075,6 +2096,19 @@ ScreenProbeGIOutput ScreenProbeGIPass::AddPass(
             ScreenProbeGlobalData gd{};
             {
                 math::m4x4 vp = camera_data.proj_matrix * camera_data.view_matrix;
+                if (params_.require_measured_transport) {
+                    // The placement seed is independent of raster jitter.
+                    // Read the transform only once the G-buffer has executed.
+                    math::v2 jitter{};
+                    if (!camera_data.raster_jitter || !camera_data.raster_jitter(camera_data.frame_index, jitter)) {
+                        previous_raster_valid_ = false;
+                        context.Fail();
+                        return;
+                    }
+                    vp = rhi::math::MatrixTranslation({jitter.x, jitter.y, 0.0f}) * vp;
+                    if (!previous_raster_valid_ || previous_raster_frame_ + 1 != camera_data.frame_index)
+                        RequestTemporalReset();
+                }
                 gd.view_projection = vp;
                 gd.inv_view_projection = rhi::math::Inverse(vp);
                 // F5 (M7): camera_position.w carries the jitter seed (frame
@@ -2941,10 +2975,11 @@ ScreenProbeGIOutput ScreenProbeGIPass::AddPass(
                 // (gridW*4 × gridH) grid, so the reprojection bilinear works
                 // unchanged over the denser lattice.
                 TemporalCB tcb{
-                    camera_data.prev_proj_matrix * camera_data.prev_view_matrix,
+                    params_.require_measured_transport ? previous_raster_vp_ :
+                        camera_data.prev_proj_matrix * camera_data.prev_view_matrix,
                     slot_count_, temporalAlpha, 0.5f, 0.5f, 2.0f, 2.0f,
                     tier3_enabled_ ? grid_width_ * 4u : grid_width_, grid_height_,
-                    temporalMode, 0.0f};
+                    temporalMode, params_.require_measured_transport ? 1.0f : 0.0f};
 
                 // Vulkan reads the pool UBO (binding 5); Metal uses setBytes below.
                 {
@@ -2972,6 +3007,11 @@ ScreenProbeGIOutput ScreenProbeGIPass::AddPass(
 
                 cmd->Dispatch((slot_count_ + 63) / 64, 1, 1);
                 filteredSH = probe_temporal_radiance_[frameIdx];
+                if (params_.require_measured_transport) {
+                    previous_raster_vp_ = gd.view_projection;
+                    previous_raster_frame_ = camera_data.frame_index;
+                    previous_raster_valid_ = true;
+                }
                 SpgiStageMark(frameIdx, "temporal");
                 if (lumencompare::enabled) lumencompare::Output(device_, cmd, "ScreenProbe.temporal", "SH", probe_temporal_radiance_[frameIdx], true);
             }

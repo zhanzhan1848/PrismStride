@@ -98,7 +98,8 @@ public:
             resident = valid_ ? generation_ : 0;
             return size;
         }
-        const size_t header = 4 + 4ull * words[1], end = words[3];
+        // Include the zeroed inactive rows when a transient disappears.
+        const size_t header = 4 + 4 * ranges_.size(), end = words[3];
         std::memcpy(dst, words.data(), header * sizeof(u32));
         if (end < words.size())
             std::memcpy(static_cast<u32*>(dst) + end, words.data() + end, (words.size() - end) * sizeof(u32));

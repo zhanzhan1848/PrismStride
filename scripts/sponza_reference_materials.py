@@ -22,6 +22,13 @@ def _floor_byte(value):
     return int(encoded * 255 + .5)
 
 
+def _floor_albedo(rgba, *, art):
+    # Native mode 7 uses the source bytes. The art preset darkens only RGB.
+    if not art:
+        return rgba
+    return rgba.point([_floor_byte(i) for i in range(256)] * 3 + list(range(256)))
+
+
 def _texture(path, image, source, *, srgb=False, clip=False):
     texture = Texture()
     texture.width, texture.height = image.size
@@ -43,7 +50,7 @@ def _save(path, data):
     path.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
 
 
-def apply_reference_materials(project: Path, reference: Path):
+def apply_reference_materials(project: Path, reference: Path, *, art=False):
     """Run after prepare_default_play.make_project. Re-running never scales the floor twice."""
     project = Path(project)
     scene_id = json.loads((project / "Sponza.primal").read_text())["DefaultScene"]
@@ -87,7 +94,7 @@ def apply_reference_materials(project: Path, reference: Path):
                 rgba = source.convert("RGBA")
                 if key == "sponza_floor_diffuse.png":
                     floor_meshes += count
-                    rgba = rgba.point([_floor_byte(i) for i in range(256)] * 3 + list(range(256)))
+                    rgba = _floor_albedo(rgba, art=art)
                 _texture(albedo, rgba, sources[key].name, srgb=True, clip=clip)
             # V5 searches per-colour maps. Only Play substitutes a shared weave.
             if key.startswith(("sponza_fabric_", "sponza_curtain_")):
@@ -133,5 +140,6 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("project", type=Path, help="Generated Sponza Play project directory")
     parser.add_argument("reference", type=Path, help="Source .model next to models/Sponza/")
+    parser.add_argument("--art", action="store_true", help="Use the older reference floor albedo")
     args = parser.parse_args()
-    apply_reference_materials(args.project, args.reference)
+    apply_reference_materials(args.project, args.reference, art=args.art)

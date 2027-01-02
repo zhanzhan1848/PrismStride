@@ -20,14 +20,18 @@ template<class Snapshot, class MaterialLookup, class MeshLookup>
 inline bool BuildWorldSurfaceGeometry(const Snapshot& scene,
                                       const std::unordered_map<id::id_type, std::vector<id::id_type>>& meshParts,
                                       WorldPrimitiveUV& table, bool cacheUV,
-                                      MaterialLookup material, MeshLookup asset) {
+                                      MaterialLookup material, MeshLookup asset, size_t reservedRecords = 0) {
     auto& words = table.words;
     const auto& instances = scene.ActiveInstances();
     constexpr size_t maxWords = (128ull << 20) / sizeof(u32);
-    if (instances.size() > (maxWords - 4) / 4) return false;
-    size_t cursor = 4 + 4 * instances.size();
+    // Keep the packed UV offsets stable when a reserved transient slot is
+    // activated. Only the live prefix is addressable via words[1].
+    const auto records = std::max<size_t>(instances.size(), reservedRecords);
+    if (records > (maxWords - 4) / 4) return false;
+    size_t cursor = 4 + 4 * records;
     if (cacheUV) {
-        table.Begin(instances.size());
+        table.Begin(records);
+        for (size_t i = instances.size(); i < records; ++i) table.Skip(u32(i));
         if (words.size() < cursor) words.resize(cursor);
         std::fill_n(words.begin(), cursor, 0u);
     } else {

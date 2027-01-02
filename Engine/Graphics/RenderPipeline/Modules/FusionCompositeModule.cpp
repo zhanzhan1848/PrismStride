@@ -925,7 +925,8 @@ FusionOutputs FusionCompositeModule::AddPasses(rendergraph::RenderGraph& graph, 
         sampled("FusionDDGI", inputs.ddgi_tex),
         sampled("FusionSPGI", inputs.spgi_tex, inputs.spgi_rg),
         sampled("FusionAlbedo", inputs.gbuffer_albedo),
-        sampled("FusionAO", inputs.ssao_tex)};
+        inputs.receiver_depth != handles::INVALID_RESOURCE
+            ? sampled("FusionReceiverDepth", inputs.receiver_depth) : sampled("FusionAO", inputs.ssao_tex)};
     graph.AddPass<IndirectData>("FusionIndirect",
         rendergraph::RGPassType::Graphics,
         rendergraph::RGPassCategory::PostProcess,
@@ -1000,8 +1001,9 @@ FusionOutputs FusionCompositeModule::AddPasses(rendergraph::RenderGraph& graph, 
             if (const char* p = std::getenv("PRIMAL_FUSION_PERPIXEL")) {
                 if (p[0] == '1') fusionMode = 0.0f;
             }
+            const bool guided = inputs.receiver_depth != handles::INVALID_RESOURCE;
             if (indirect_gain_cb_[cbIdx] != handles::INVALID_RESOURCE) {
-                const float gainUbo[2] = { giIndirectGain, fusionMode };
+                const float gainUbo[4] = { giIndirectGain, fusionMode, guided ? 1.0f : 0.0f, 0.0f };
                 device_->UpdateBufferData(indirect_gain_cb_[cbIdx], gainUbo, sizeof(gainUbo), 0);
             }
             DescData params[7] = {
@@ -1009,12 +1011,20 @@ FusionOutputs FusionCompositeModule::AddPasses(rendergraph::RenderGraph& graph, 
                 {1, DescriptorType::SampledImage, inputs.ddgi_tex != handles::INVALID_RESOURCE ? inputs.ddgi_tex : inputs.black_texture},
                 {2, DescriptorType::SampledImage, spgiTex},
                 {3, DescriptorType::SampledImage, inputs.gbuffer_albedo != handles::INVALID_RESOURCE ? inputs.gbuffer_albedo : inputs.black_texture},
-                {4, DescriptorType::SampledImage, inputs.ssao_tex != handles::INVALID_RESOURCE ? inputs.ssao_tex : inputs.black_texture},
+                {4, DescriptorType::SampledImage, guided ? inputs.receiver_depth :
+                    (inputs.ssao_tex != handles::INVALID_RESOURCE ? inputs.ssao_tex : inputs.black_texture)},
                 {5, DescriptorType::Sampler, static_cast<ResourceHandle>(default_sampler_)},
             };
             if (isVk && indirect_gain_cb_[cbIdx] != handles::INVALID_RESOURCE) {
                 params[6] = {6, DescriptorType::UniformBuffer, indirect_gain_cb_[cbIdx]};
                 paramCount = 7;
+            }
+            // Vulkan mode 1 blends SPGI with DDGI according to probe confidence.
+            const bool compareSPGI = inputs.required_diffuse == FusionInputs::RequiredDiffuse::ScreenProbeAndDDGI;
+            if (compareSPGI && (paramCount != 7 || fusionMode != 1.0f)) {
+                PRIMAL_LOG_STREAM(Error, "Render") << "[DynamicGI.Fusion] invalid SPGI mode frame=" << inputs.frame_index;
+                context.Fail();
+                return;
             }
             // Diagnostic source identity comes from the actual selected descriptor
             // array, including ScreenProbeGI's filtered-output fallback.
@@ -1053,9 +1063,10 @@ FusionOutputs FusionCompositeModule::AddPasses(rendergraph::RenderGraph& graph, 
             if (inputs.required_diffuse != FusionInputs::RequiredDiffuse::Any &&
                 (inputs.frame_index < 3 || inputs.frame_index == 119 || inputs.frame_index == 179 || inputs.frame_index == 719)) {
                 PRIMAL_LOG_STREAM(Info, "Render") << "[DynamicGI.Fusion] frame=" << inputs.frame_index
-                    << " diffuse=" << (inputs.world_bounce_bound ? "world_bounce" : "ssgi_ddgi")
+                    << " diffuse=" << (inputs.world_bounce_bound ? "world_bounce" : compareSPGI ? "spgi_ddgi" : "ssgi_ddgi")
                     << " ssgi=" << params[0].resource << " irradiance=" << params[1].resource
-                    << " spgi=" << params[2].resource << " black=" << inputs.black_texture;
+                    << " spgi=" << params[2].resource << " black=" << inputs.black_texture
+                    << " fusion_mode=" << fusionMode;
             }
             if (inputs.indirect_draw_recorded && !inputs.environment_only) {
                 const bool ddgi = params[1].resource != inputs.black_texture;

@@ -1,4 +1,7 @@
 #version 450 core
+#ifdef PRIMAL_SURFACE_TRANSPORT
+#extension GL_EXT_samplerless_texture_functions : require
+#endif
 // Vulkan Lumen FusionIndirect — GLSL port of DeferredLighting.metal::fragmentFusionIndirect.
 // Entry point: fusion_indirect  (glslangValidator --source-entrypoint main -e fusion_indirect)
 //
@@ -44,11 +47,56 @@ layout(set = 0, binding = 5) uniform sampler defaultSampler;
 layout(set = 0, binding = 6) uniform GiGainUBO {
     float giIndirectGain;
     float fusionMode;
+#ifdef PRIMAL_SURFACE_TRANSPORT
+    float depthUpsample;
+#endif
 };
+
+#ifdef PRIMAL_SURFACE_TRANSPORT
+// Binding 4 carries the sampled G-buffer depth in this mode. Gather uses
+// fullTexel = floor((tile + 0.5) * fullSize / gridSize), i.e. the odd
+// pixel on each axis for a 2x grid. Reconstruct at those sample locations
+// and suppress cross-surface taps in relative view depth.
+vec3 reconstructDiffuse(vec2 uv) {
+    ivec2 size = textureSize(ssaoTex, 0);
+    ivec2 grid = textureSize(sampler2D(ddgiColor, defaultSampler), 0);
+    if (any(notEqual(size, 2 * grid)))
+        return texture(sampler2D(ddgiColor, defaultSampler), uv).rgb;
+    ivec2 pixel = clamp(ivec2(uv * vec2(size)), ivec2(0), size - 1);
+    float depth = texelFetch(ssaoTex, pixel, 0).r;
+    if (depth >= 1.0) return vec3(0.0);
+    vec2 pos = (vec2(pixel) - 1.0) * 0.5;
+    ivec2 base = ivec2(floor(pos));
+    vec2 f = fract(pos);
+    vec3 sum = vec3(0.0);
+    float total = 0.0;
+    for (int i = 0; i < 4; ++i) {
+        ivec2 offset = ivec2(i & 1, i >> 1);
+        vec2 w = mix(1.0 - f, f, vec2(offset));
+        if (w.x * w.y <= 0.0) continue;
+        ivec2 q = clamp(base + offset, ivec2(0), grid - 1);
+        float z = texelFetch(ssaoTex, q * 2 + 1, 0).r;
+        float delta = (z - depth) / max(1.0 - depth, 1e-6);
+        float weight = w.x * w.y / (1.0 + 1024.0 * delta * delta);
+        sum += weight * texelFetch(sampler2D(ddgiColor, defaultSampler), q, 0).rgb;
+        total += weight;
+    }
+    // No matching surface on the half-resolution lattice. Avoid
+    // amplifying an arbitrary outlier on a thin silhouette.
+    if (total < 0.02)
+        return textureLod(sampler2D(ddgiColor, defaultSampler), uv, 0.0).rgb;
+    return sum / total;
+}
+#endif
 
 void fusion_indirect() {
     vec4 ssgi4   = texture(sampler2D(ssgiColor, defaultSampler), inUv);
+#ifdef PRIMAL_SURFACE_TRANSPORT
+    vec3 ddgi    = depthUpsample > 0.5 ? reconstructDiffuse(inUv)
+                                     : texture(sampler2D(ddgiColor, defaultSampler), inUv).rgb;
+#else
     vec3 ddgi    = texture(sampler2D(ddgiColor, defaultSampler), inUv).rgb;
+#endif
     vec4 spgi4   = texture(sampler2D(spgiColor, defaultSampler), inUv);
 #ifdef GI_NO_DDGI
     ddgi = vec3(0.0);
@@ -57,8 +105,10 @@ void fusion_indirect() {
     spgi4 = vec4(0.0);
 #endif
     vec3 albedo  = texture(sampler2D(albedoTex, defaultSampler), inUv).rgb;
+#ifndef PRIMAL_SURFACE_TRANSPORT
     float ssao   = texture(sampler2D(ssaoTex, defaultSampler), inUv).r;
     if (ssao <= 0.0) ssao = 1.0;
+#endif
     // SSAO is a local contact-shadow approximation, not a validity mask for
     // probe lighting.  Let it shape DDGI without erasing the low-frequency
     // coloured bounce in the heavily occluded second-floor arcades.

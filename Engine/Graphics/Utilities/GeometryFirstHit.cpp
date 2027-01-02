@@ -214,10 +214,11 @@ std::shared_ptr<const MeshBLAS> MeshPoseRefitter::Refit(const rhi::RHIMeshAsset&
 }
 
 bool SceneBVH::Build(std::span<const InstanceInput> inputs) {
-    return BuildInternal(inputs, nullptr, false);
+    return BuildInternal(inputs, nullptr, false, nullptr);
 }
-bool SceneBVH::BuildMoving(std::span<const InstanceInput> inputs, bool& reusedMeshes, bool allowRefit) {
-    return BuildInternal(inputs, &reusedMeshes, allowRefit);
+bool SceneBVH::BuildMoving(std::span<const InstanceInput> inputs, bool& reusedMeshes, bool allowRefit,
+                           PoseParallelFor packPose) {
+    return BuildInternal(inputs, &reusedMeshes, allowRefit, packPose);
 }
 void SceneBVH::RefitBounds(u32 node, const Node& bounds) {
     for (u32 k = 0; k < 3; ++k) {
@@ -240,7 +241,8 @@ void SceneBVH::RefitBounds(u32 node, const Node& bounds) {
         if (!changed) break;
     }
 }
-bool SceneBVH::BuildInternal(std::span<const InstanceInput> inputs, bool* reusedMeshes, bool allowRefit) {
+bool SceneBVH::BuildInternal(std::span<const InstanceInput> inputs, bool* reusedMeshes, bool allowRefit,
+                             PoseParallelFor packPose) {
     refitted_leaves_ = 0;
     if (reusedMeshes) *reusedMeshes = false;
     if (inputs.empty()) { *this = {}; return false; }
@@ -262,6 +264,7 @@ bool SceneBVH::BuildInternal(std::span<const InstanceInput> inputs, bool* reused
     if (!reuse) {
         // A spawned or expired mesh changes the TLAS, but need not displace
         // the earlier immutable BLAS. Keep only a verified, contiguous prefix.
+        roots.reserve(inputs.size());
         u64 nodes = 0, tris = 0;
         bool retaining = allowRefit && reusedMeshes;
         PackedPrefix packed{};
@@ -315,13 +318,26 @@ bool SceneBVH::BuildInternal(std::span<const InstanceInput> inputs, bool* reused
             if (range.digest != in.mesh->geometry_digest) {
                 // The bind topology is immutable. Only bounds and positions
                 // change. Keep the rebased child links and primitive IDs.
-                for (u32 j = 0; j < range.nodes; ++j) {
-                    auto& dst = bottom[range.root + j];
-                    const auto& src = in.mesh->nodes[j];
-                    std::memcpy(dst.lo, src.lo, sizeof(dst.lo));
-                    std::memcpy(dst.hi, src.hi, sizeof(dst.hi));
-                }
-                std::copy(in.mesh->triangles.begin(), in.mesh->triangles.end(), triangles.begin() + range.first);
+                const u32 records = std::max(range.nodes, range.triangles);
+                const u32 blocks = packPose ? std::min(8u, 1u + (records - 1u) / 16384u) : 1u;
+                // Partition each array independently. The synchronous runner
+                // finishes all writers before publishing the new digest.
+                const auto copyBlock = [&](u32 block) {
+                    const auto split = [blocks](u32 count, u32 at) { return u32(u64(count) * at / blocks); };
+                    const auto end = split(range.nodes, block + 1);
+                    for (u32 j = split(range.nodes, block); j < end; ++j) {
+                        auto& dst = bottom[range.root + j];
+                        const auto& src = in.mesh->nodes[j];
+                        std::memcpy(dst.lo, src.lo, sizeof(dst.lo));
+                        std::memcpy(dst.hi, src.hi, sizeof(dst.hi));
+                    }
+                    const auto first = split(range.triangles, block);
+                    const auto last = split(range.triangles, block + 1);
+                    std::copy(in.mesh->triangles.data() + first, in.mesh->triangles.data() + last,
+                              triangles.data() + range.first + first);
+                };
+                if (blocks > 1) packPose(blocks, copyBlock);
+                else copyBlock(0);
                 range.digest = in.mesh->geometry_digest;
                 posed = true;
             }

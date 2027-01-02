@@ -4863,7 +4863,7 @@ bool GPUDrivenDrawPipeline::ExecuteShadowCulling(rhi::RHICommandBuffer* cmd_buff
     // become part of a persistent static depth layer.
     const auto& resident = scene_snapshot.GetInstanceData();
     const auto instances = allowOrdered63 || !exclude_instances.empty() ? scene_snapshot.ActiveInstances()
-        : std::span<const InstanceData>{resident.data(), resident.size()};
+        : std::span<const InstanceData>{resident.data(), static_cast<std::size_t>(resident.size())};
     const math::m4x4& lightVP = (cascade_index == 0) ? light_data.shadowMatrix0 : light_data.shadowMatrix1;
 
     // --- Extract light frustum planes from VP matrix ---

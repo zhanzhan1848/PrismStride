@@ -589,7 +589,7 @@ bool RenderSceneSnapshot::Rebind(const RenderScene& scene, std::optional<u64> ex
         *missingGeometry = pendingGeometry;
         return false;
     }
-    if (track_skinning_ && !SampleSkinning({instances.data(), instances.size()})) return false;
+    if (track_skinning_ && !SampleSkinning({instances.data(), static_cast<std::size_t>(instances.size())})) return false;
     if (!sampled_poses_.empty()) {
         for (u32 i = 0; i < instances.size(); ++i) {
             auto& instance = instances[i];

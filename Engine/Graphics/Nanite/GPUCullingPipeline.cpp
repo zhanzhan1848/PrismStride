@@ -863,7 +863,7 @@ GPUCullingPipeline::BatchPreparation GPUCullingPipeline::PrepareBatches(
     cache = {};
     if (!CanBatch(snapshot)) return BatchPreparation::Invalid;
     const auto& source = snapshot.GetInstanceData();
-    const std::span<const InstanceData> instances{source.data(), source.size()};
+    const std::span<const InstanceData> instances{source.data(), static_cast<std::size_t>(source.size())};
 
     const bool mixed = PreferMixedStatic(snapshot);
     const bool opaque = !mixed && static_occlusion_ && !force_pass_all_debug_ && !config_.enable_debug_output && !config_.debug_visualization &&

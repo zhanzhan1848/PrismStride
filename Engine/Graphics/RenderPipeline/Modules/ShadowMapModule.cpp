@@ -461,7 +461,7 @@ ShadowMapOutputs ShadowMapModule::AddPasses(rendergraph::RenderGraph& graph, con
     worldSource.sunId = inputs.world_sun_id;
     worldSource.sceneEpoch = inputs.world_scene_epoch;
     worldSource.geometryDigest = inputs.world_geometry_digest;
-    worldSource.casterBuffers = {draw.GetClusterMapBuffer(), draw.GetGlobalInstanceDataBuffer(),
+    worldSource.casterBuffers = {draw.GetGlobalInstanceDataBuffer(),
         draw.GetGlobalMeshletBuffer(), draw.GetGlobalMeshletVerticesBuffer(),
         draw.GetGlobalMeshletTrianglesBuffer(), draw.GetGlobalVertexBuffer()};
     worldSource.pipeline = draw.GetShadowDepthPipeline();

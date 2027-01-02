@@ -43,18 +43,21 @@ struct InstanceData {
     u32 cluster_start;                    // 4 bytes - offset 136
     u32 cluster_count;                    // 4 bytes - offset 140
     u32 cluster_map_base;                 // 4 bytes - offset 144
-    u32 padding;                         // 4 bytes - offset 148
+    u32 meshlet_base{ 0 };                // 4 bytes - offset 148 (meta1.y: base index into global_meshlet_buffer_)
     id::id_type entity_id{id::invalid_id}; // Offset 152; complete ECS identity for emitter ownership.
-    u32 padding2;                         // 4 bytes - offset 156 (extra padding for alignment)
+    u32 source_instance_index{0};         // offset 156, global owner in packed batches
     math::v3 bounds_center;               // 16 bytes - offsets 160-175 (simd::float3 is 16 B on arm64; lane 4 = padding)
-    f32 bounds_radius;                    // 4 bytes - offset 176 (verified via offsetof; all shader mirrors must read @176)
-    u32 bounds_padding[2];                // 4 bytes - offsets 180-187
+    alignas(16) f32 bounds_radius;        // 4 bytes - offset 176 (verified via offsetof; all shader mirrors must read @176)
+    u32 culling_flags{0};                 // offset 180, bit 0 enables static HZB
+    u32 bounds_padding;                   // 4 bytes - offset 184-187
     u32 bounds_padding2;                  // 4 bytes - offset 188-191 (total 192 bytes)
     // Geometry handles (including individual views of a multi-primitive asset)
     // and RHI mesh slots have separate lifetimes and numbering.
     id::id_type ResolveRHIMeshId() const;
 };
 
+static_assert(offsetof(InstanceData, meshlet_base) == 148 && offsetof(InstanceData, source_instance_index) == 156 &&
+              offsetof(InstanceData, bounds_radius) == 176 && offsetof(InstanceData, culling_flags) == 180);
 static_assert(sizeof(InstanceData) == 192, "InstanceData must be 192 bytes for GPU alignment");
 
 struct ClusterRef {

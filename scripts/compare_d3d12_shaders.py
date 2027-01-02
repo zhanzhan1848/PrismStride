@@ -61,7 +61,7 @@ def build_reference(e, tmp):
         # Some SPIRV-Cross versions omit the declaration of a *discarded*
         # atomic result. Supply a local only if this is its sole occurrence.
         code = hlsl.read_text(encoding='utf-8')
-        atomic = re.compile(r'^([ ]*)(\w+\.InterlockedExchange\([^;]+, (_\d+)\);)$', re.MULTILINE)
+        atomic = re.compile(r'^([ ]*)((?:\w+\.)?InterlockedExchange\([^;]+, (_\d+)\);)$', re.MULTILINE)
         def declare_unused(match):
             if len(re.findall(r'\b' + match[3] + r'\b', code)) == 1:
                 return f'{match[1]}uint {match[3]};\n' + match[0]

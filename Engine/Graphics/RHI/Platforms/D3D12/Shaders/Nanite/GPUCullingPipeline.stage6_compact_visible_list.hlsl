@@ -1,162 +1,164 @@
-// Vulkan reference: Nanite/GPUCullingPipeline.spv (stage6_compact_visible_list).
-struct InstanceData
+struct _8
 {
-    row_major float4x4 world_matrix;
-    row_major float4x4 inverse_world_matrix;
-    uint4 meta0;
-    uint4 meta1;
-    float bounds_center_x;
-    float bounds_center_y;
-    float bounds_center_z;
-    uint _pad_after_center;
-    float bounds_radius;
-    uint _pad_br0;
-    uint _pad_br1;
-    uint _pad_br2;
+    row_major float4x4 _m0;
+    row_major float4x4 _m1;
+    uint4 _m2;
+    uint4 _m3;
+    float _m4;
+    float _m5;
+    float _m6;
+    uint _m7;
+    float _m8;
+    uint _m9;
+    uint _m10;
+    uint _m11;
 };
 
-struct MeshletData
+struct _9
 {
-    uint4 header;
-    float4 cone0;
-    float4 cone1;
-    float4 cone2;
+    uint4 _m0;
+    float4 _m1;
+    float4 _m2;
+    float4 _m3;
 };
 
-struct ClusterRef
+struct _10
 {
-    uint geometry_id;
-    uint cluster_index;
-    uint meshlet_id;
-    uint _pad;
+    uint _m0;
+    uint _m1;
+    uint _m2;
+    uint _m3;
 };
 
-struct ClusterMapEntry
+struct _11
 {
-    uint globalMeshletIndex;
-    uint instanceIndex;
-    uint materialID;
-    uint _pad;
+    row_major float4x4 _m0;
+    row_major float4x4 _m1;
+    row_major float4x4 _m2;
+    float4 _m3;
+    float _m4;
+    float _m5;
+    uint _m6;
+    uint _m7;
+    uint _m8;
+    uint _m9;
+    float _m10;
+    float _m11;
+    uint _m12;
+    uint _m13;
+    uint _m14;
+    uint _m15;
+    uint _m16;
+    uint _m17;
+    float _m18;
+    uint _m19;
+    uint _m20;
+    float _m21;
+    float _m22;
 };
 
-struct CullingUniforms
+struct _12
 {
-    row_major float4x4 view_matrix;
-    row_major float4x4 projection_matrix;
-    row_major float4x4 view_projection_matrix;
-    float4 camera_position;
-    float near_plane;
-    float far_plane;
-    uint frame_index;
-    uint enable_occlusion_culling;
-    uint enable_lod_selection;
-    uint enable_small_object_culling;
-    float small_object_threshold;
-    float lod_bias;
-    uint max_lod_levels;
-    uint instance_count;
-    uint cluster_count;
-    uint force_pass_all;
-    uint enable_debug_output;
-    uint total_meshlet_count;
-    uint _pad_cm0;
-    uint global_cluster_base;
-    uint _pad_cm2;
+    uint _m0;
+    uint _m1;
+    uint _m2;
+    uint _m3;
+    uint _m4;
+    float _m5;
+    float _m6;
+    float _m7;
+    float _m8;
+    uint _m9;
+    uint _m10;
+    uint _m11;
 };
 
-struct ClusterVisibility
+struct _21
 {
-    uint is_visible;
-    uint cluster_index;
-    uint instance_index;
-    uint lod_level;
-    uint frame_index;
-    float center_x;
-    float center_y;
-    float center_z;
-    float cluster_radius;
-    uint _pad0;
-    uint _pad1;
-    uint _pad2;
+    uint _m0;
+    uint _m1;
+    uint _m2;
+    uint _m3;
 };
 
-struct InstanceVis
+static const float4 _95[6] = { 0.0f.xxxx, 0.0f.xxxx, 0.0f.xxxx, 0.0f.xxxx, 0.0f.xxxx, 0.0f.xxxx };
+static const _21 _134 = { 0u, 0u, 0u, 0u };
+static const _21 _357 = { 0u, 0u, 0u, 0u };
+static const _21 _432 = { 0u, 0u, 0u, 0u };
+static const _21 _434 = { 0u, 0u, 0u, 0u };
+static const _21 _436 = { 0u, 0u, 0u, 0u };
+static const _21 _518 = { 0u, 0u, 0u, 0u };
+static const _21 _568 = { 0u, 0u, 0u, 0u };
+static const _21 _572 = { 0u, 0u, 0u, 0u };
+
+ByteAddressBuffer _30 : register(t0, space0);
+RWByteAddressBuffer _33 : register(u1, space0);
+cbuffer _37_36 : register(b2, space0)
 {
-    uint is_visible;
-    uint instance_index;
-    uint lod_level;
-    uint distance_rank;
+    _11 _36_m0 : packoffset(c0);
 };
 
-static const float4 _100[6] = { 0.0f.xxxx, 0.0f.xxxx, 0.0f.xxxx, 0.0f.xxxx, 0.0f.xxxx, 0.0f.xxxx };
-static const InstanceVis _140 = { 0u, 0u, 0u, 0u };
-static const InstanceVis _292 = { 0u, 0u, 0u, 0u };
-static const InstanceVis _356 = { 0u, 0u, 0u, 0u };
-static const InstanceVis _358 = { 0u, 0u, 0u, 0u };
-static const InstanceVis _360 = { 0u, 0u, 0u, 0u };
-static const InstanceVis _442 = { 0u, 0u, 0u, 0u };
-static const InstanceVis _490 = { 0u, 0u, 0u, 0u };
-static const InstanceVis _494 = { 0u, 0u, 0u, 0u };
+ByteAddressBuffer _39 : register(t3, space0);
+RWByteAddressBuffer _42 : register(u4, space0);
+RWByteAddressBuffer _45 : register(u5, space0);
+RWByteAddressBuffer _48 : register(u6, space0);
+RWByteAddressBuffer _51 : register(u7, space0);
+RWByteAddressBuffer _56 : register(u9, space0);
+ByteAddressBuffer _59 : register(t11, space0);
+Texture2D<float4> _54 : register(t8, space0);
 
-ByteAddressBuffer instances : register(t0, space0);
-RWByteAddressBuffer instance_visibility : register(u1, space0);
-cbuffer uniforms : register(b2, space0)
+static uint3 gl_GlobalInvocationID;
+struct SPIRV_Cross_Input
 {
-    CullingUniforms uniforms_1_m0 : packoffset(c0);
+    uint3 gl_GlobalInvocationID : SV_DispatchThreadID;
 };
 
-ByteAddressBuffer cluster_refs : register(t3, space0);
-RWByteAddressBuffer cluster_visibility : register(u4, space0);
-RWByteAddressBuffer visible_counter : register(u5, space0);
-RWByteAddressBuffer visible_cluster_list : register(u6, space0);
-RWByteAddressBuffer indirect_commands : register(u7, space0);
-RWByteAddressBuffer cluster_visibility_counter : register(u9, space0);
-ByteAddressBuffer meshlets : register(t11, space0);
-ByteAddressBuffer cluster_map : register(t12, space0);
-Texture2D<float4> hzb_texture : register(t8, space0);
-
-struct StageInput
+void comp_main()
 {
-    uint3 dispatchThreadID : SV_DispatchThreadID;
-};
-
-[numthreads(64, 1, 1)]
-void main(StageInput input)
-{
-    bool _981 = false;
-    bool _983 = false;
-    uint _987;
-    cluster_visibility_counter.InterlockedAdd(0, 0, _987);
-    if (input.dispatchThreadID.x >= _987)
+    bool _1314 = false;
+    bool _1316 = false;
+    bool _1318 = false;
+    uint _1322;
+    _56.InterlockedAdd(0, 0, _1322);
+    if (gl_GlobalInvocationID.x >= _1322)
     {
         return;
     }
-    uint _991 = input.dispatchThreadID.x * 12u;
-    uint _995 = _991 + 1u;
-    uint _997 = cluster_visibility.Load(_995 * 4);
-    if (cluster_visibility.Load((_991 + 0u) * 4) != 0u)
+    uint _1326 = gl_GlobalInvocationID.x * 12u;
+    uint _1330 = _1326 + 1u;
+    uint _1332 = _42.Load(_1330 * 4 + 0);
+    if (!(_36_m0._m17 == 0u))
     {
-        _981 = _997 != 4294967295u;
+        _1314 = _1332 < _36_m0._m17;
     }
     else
     {
-        _981 = false;
+        _1314 = true;
     }
-    if (_981)
+    if (_42.Load((_1326 + 0u) * 4 + 0) != 0u)
     {
-        _983 = _997 < uniforms_1_m0.cluster_count;
+        _1316 = _1332 != 4294967295u;
     }
     else
     {
-        _983 = false;
+        _1316 = false;
     }
-    if (_983)
+    if (_1316)
     {
-        uint _1014;
-        visible_counter.InterlockedAdd(0, 1u, _1014);
-        if (_1014 < uniforms_1_m0.cluster_count)
+        _1318 = _1314;
+    }
+    else
+    {
+        _1318 = false;
+    }
+    if (_1318)
+    {
+        uint _1357;
+        _45.InterlockedAdd(0, 1u, _1357);
+        if (_1357 < _36_m0._m14)
         {
-            visible_cluster_list.Store(_1014 * 4 + 0, uniforms_1_m0.global_cluster_base + _997);
+            _48.Store((2u * _1357) * 4 + 0, _42.Load((_1326 + 2u) * 4 + 0));
+            _48.Store(((2u * _1357) + 1u) * 4 + 0, _1332);
             return;
         }
         else
@@ -168,4 +170,11 @@ void main(StageInput input)
     {
         return;
     }
+}
+
+[numthreads(64, 1, 1)]
+void main(SPIRV_Cross_Input stage_input)
+{
+    gl_GlobalInvocationID = stage_input.gl_GlobalInvocationID;
+    comp_main();
 }

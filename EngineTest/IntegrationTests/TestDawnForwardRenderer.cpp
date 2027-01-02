@@ -2395,7 +2395,7 @@ bool Engine_Test::InitializeMeshletPipeline() {
     //    tries to GetOrCreateResource(geometry_content_id). Without this, the
     //    manager's device_ is null, every lookup returns nullptr, and every
     //    instance ends up with cluster_count=0 — which makes UpdateGeometryData
-    //    bail early (totalMeshlets == 0), so cluster_map_buffer_ and
+    //    bail early (totalMeshlets == 0), so the meshlet buffer and
     //    global_instance_data_buffer_ never get created.
     auto& resourceManager = prism::graphics::nanite::NaniteResourceManager::Get();
     if (!resourceManager.Initialize(device_)) {
@@ -2466,7 +2466,6 @@ bool Engine_Test::InitializeMeshletPipeline() {
             vox.meshlet_buffer           = gpuDrawPipeline_forSDF.GetGlobalMeshletBuffer();
             vox.meshlet_vertices_buffer  = gpuDrawPipeline_forSDF.GetGlobalMeshletVerticesBuffer();
             vox.meshlet_triangles_buffer = gpuDrawPipeline_forSDF.GetGlobalMeshletTrianglesBuffer();
-            vox.cluster_map_buffer       = gpuDrawPipeline_forSDF.GetClusterMapBuffer();
             vox.instance_data_buffer     = gpuDrawPipeline_forSDF.GetGlobalInstanceDataBuffer();
             vox.num_instances            = meshletSceneSnapshot_.GetInstanceCount();
             if (!globalSDF.InitVoxelization(vox)) {
@@ -3379,7 +3378,6 @@ void Engine_Test::RenderMeshletFrame(prism::graphics::rhi::RHICommandBuffer* cmd
             fresh.meshlet_buffer           = gpuDrawPipeline.GetGlobalMeshletBuffer();
             fresh.meshlet_vertices_buffer  = gpuDrawPipeline.GetGlobalMeshletVerticesBuffer();
             fresh.meshlet_triangles_buffer = gpuDrawPipeline.GetGlobalMeshletTrianglesBuffer();
-            fresh.cluster_map_buffer       = gpuDrawPipeline.GetClusterMapBuffer();
             fresh.instance_data_buffer     = gpuDrawPipeline.GetGlobalInstanceDataBuffer();
             fresh.num_instances            = meshletSceneSnapshot_.GetInstanceCount();
 

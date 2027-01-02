@@ -70,7 +70,6 @@ struct SDFVoxelizationResources {
     rhi::ResourceHandle meshlet_buffer{ rhi::handles::INVALID_RESOURCE };
     rhi::ResourceHandle meshlet_vertices_buffer{ rhi::handles::INVALID_RESOURCE };
     rhi::ResourceHandle meshlet_triangles_buffer{ rhi::handles::INVALID_RESOURCE };
-    rhi::ResourceHandle cluster_map_buffer{ rhi::handles::INVALID_RESOURCE };
     rhi::ResourceHandle instance_data_buffer{ rhi::handles::INVALID_RESOURCE };
     u32 num_instances{ 0 };
 };
@@ -79,7 +78,7 @@ struct SDFVoxelizationResources {
 struct SDFVoxelizationInput {
     std::span<const InstanceData> instances;
     std::span<const rhi::RHIMeshlet> meshlets;
-    std::span<const u32> cluster_meshlets;
+    std::span<const u32> instance_meshlet_bases;
     const RenderSceneSnapshot* snapshot{};
     u64 meshlet_revision{};
     bool track_motion{};

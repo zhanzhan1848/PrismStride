@@ -11,7 +11,7 @@
 // Bindings (WebGPU single namespace):
 //   0: array<InstanceData, read>        — instances
 //   1: array<MeshletData, read>         — meshlets
-//   2: array<ClusterMap, read>          — cluster_map
+
 //   3: uniform ShadowCullUniforms       — frustum planes + VP + counts
 //   4: atomic<u32> read_write           — visible_counter
 //   5: array<u32, read_write>           — visible_clusters
@@ -48,9 +48,6 @@ struct MeshletData {
     cone2: vec4<f32>,    // center.yz, radius, _pad
 };
 
-struct ClusterMap {
-    data: vec4<u32>,   // globalMeshletIndex, instanceIndex, materialID, _pad
-};
 
 // Matches C++ ShadowCullUniforms (sizeof == 176). vec4-aligned to match std140
 // layout (num_instances + cascade_index + 2 pad u32s collapse into one vec4).
@@ -62,7 +59,6 @@ struct ShadowCullUniforms {
 
 @group(0) @binding(0) var<storage, read> instances: array<InstanceData>;
 @group(0) @binding(1) var<storage, read> meshlets: array<MeshletData>;
-@group(0) @binding(2) var<storage, read> cluster_map: array<ClusterMap>;
 @group(0) @binding(3) var<uniform> uniforms: ShadowCullUniforms;
 @group(0) @binding(4) var<storage, read_write> visible_counter: atomic<u32>;
 @group(0) @binding(5) var<storage, read_write> visible_clusters: array<u32>;
@@ -92,13 +88,11 @@ fn shadow_cluster_culling(@builtin(global_invocation_id) gid: vec3<u32>) {
     }
 
     // Stage 2: per-cluster (meshlet) bounding sphere cull
-    let cluster_start = inst.meta0.z;
     let cluster_count = inst.meta0.w;
+    let meshlet_base = inst.meta1.y;
 
     for (var c: u32 = 0u; c < cluster_count; c = c + 1u) {
-        let global_cluster_idx = cluster_start + c;
-        let cmap = cluster_map[global_cluster_idx];
-        let meshlet_idx = cmap.data.x;
+        let meshlet_idx = meshlet_base + c;
         let meshlet = meshlets[meshlet_idx];
 
         // Meshlet center = (cone1.w, cone2.x, cone2.y); radius = cone2.z
@@ -109,15 +103,16 @@ fn shadow_cluster_culling(@builtin(global_invocation_id) gid: vec3<u32>) {
             continue;
         }
 
-        // Stage 3: append to visible list
+        // Stage 3: append (instance_id, meshlet_idx) pair to visible list
         let list_idx = atomicAdd(&visible_counter, 1u);
-        visible_clusters[list_idx] = global_cluster_idx;
+        visible_clusters[list_idx * 2u + 0u] = instance_id;
+        visible_clusters[list_idx * 2u + 1u] = meshlet_idx;
     }
 
     // First thread seeds the indirect args (instance_count is finalized by
     // shadow_finalize_indirect).
     if (instance_id == 0u) {
-        indirect_args[0] = 126u * 3u;  // vertex_count
+        indirect_args[0] = 128u * 3u;  // vertex_count
         indirect_args[1] = 0u;          // instance_count
         indirect_args[2] = 0u;          // first_vertex
         indirect_args[3] = 0u;          // first_instance
@@ -130,15 +125,24 @@ fn shadow_finalize_indirect(@builtin(global_invocation_id) gid: vec3<u32>) {
 
     let count = atomicLoad(&visible_counter);
 
-    // Insertion sort visible_clusters[0..count-1] for deterministic ordering.
+    // Insertion sort visible_clusters (instance_id, meshlet_idx) pairs for deterministic ordering.
     for (var i: u32 = 1u; i < count; i = i + 1u) {
-        let key = visible_clusters[i];
+        let key_i = visible_clusters[i * 2u + 0u];
+        let key_m = visible_clusters[i * 2u + 1u];
         var j: i32 = i32(i) - 1;
-        while j >= 0 && visible_clusters[u32(j)] > key {
-            visible_clusters[u32(j) + 1u] = visible_clusters[u32(j)];
-            j = j - 1;
+        while j >= 0 {
+            let ji = visible_clusters[u32(j) * 2u + 0u];
+            let jm = visible_clusters[u32(j) * 2u + 1u];
+            if (ji > key_i || (ji == key_i && jm > key_m)) {
+                visible_clusters[(u32(j) + 1u) * 2u + 0u] = ji;
+                visible_clusters[(u32(j) + 1u) * 2u + 1u] = jm;
+                j = j - 1;
+            } else {
+                break;
+            }
         }
-        visible_clusters[u32(j) + 1u] = key;
+        visible_clusters[u32(j + 1) * 2u + 0u] = key_i;
+        visible_clusters[u32(j + 1) * 2u + 1u] = key_m;
     }
 
     indirect_args[1] = count;

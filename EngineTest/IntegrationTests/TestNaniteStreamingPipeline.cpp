@@ -579,7 +579,6 @@ bool TestNaniteStreamingPipeline::InitializeStreamingComponents() {
             voxResources.meshlet_buffer = gpuDrawPipeline_->GetGlobalMeshletBuffer();
             voxResources.meshlet_vertices_buffer = gpuDrawPipeline_->GetGlobalMeshletVerticesBuffer();
             voxResources.meshlet_triangles_buffer = gpuDrawPipeline_->GetGlobalMeshletTrianglesBuffer();
-            voxResources.cluster_map_buffer = gpuDrawPipeline_->GetClusterMapBuffer();
             voxResources.instance_data_buffer = gpuDrawPipeline_->GetGlobalInstanceDataBuffer();
             voxResources.num_instances = sceneSnapshot_.GetInstanceCount();
 
@@ -587,7 +586,6 @@ bool TestNaniteStreamingPipeline::InitializeStreamingComponents() {
                       << " mb=" << voxResources.meshlet_buffer
                       << " inst=" << voxResources.instance_data_buffer
                       << " numInst=" << voxResources.num_instances
-                      << " clusterMap=" << voxResources.cluster_map_buffer
                       << std::endl;
 
             if (globalSDF.InitVoxelization(voxResources)) {
@@ -3920,7 +3918,6 @@ void TestNaniteStreamingPipeline::BuildRenderGraph(
                     fresh.meshlet_buffer = gpuDrawPipeline_->GetGlobalMeshletBuffer();
                     fresh.meshlet_vertices_buffer = gpuDrawPipeline_->GetGlobalMeshletVerticesBuffer();
                     fresh.meshlet_triangles_buffer = gpuDrawPipeline_->GetGlobalMeshletTrianglesBuffer();
-                    fresh.cluster_map_buffer = gpuDrawPipeline_->GetClusterMapBuffer();
                     fresh.instance_data_buffer = gpuDrawPipeline_->GetGlobalInstanceDataBuffer();
                     fresh.num_instances = sceneSnapshot_.GetInstanceCount();
 

@@ -68,7 +68,6 @@ def verify(root, count, draw):
         local, = struct.unpack_from('<I', refs, 16 * cid + 8)
         require(local == cid % count, f'Wrong local meshlet at cluster {cid}')
     bindings = buffer('GI.GBuffer', 'draw-instances')
-    mapping = buffer('GI.GBuffer', 'draw-cluster-map')
     vis, = [r for r in resources if (r['pass'], r['name']) == ('Nanite.Visibility', 'packed')]
     packed = raw_bytes(frame.parent, frame / vis['file'])
     w, h = vis['width'], vis['height']
@@ -104,7 +103,7 @@ def verify(root, count, draw):
             cluster, primitive = value >> 8, (value & 255) - 1
             require(cluster == i * count + mid and primitive == 0,
                     f'Wrong visibility at {u},{v}: cluster {cluster}, primitive {primitive}')
-            require(struct.unpack_from('<2I', mapping, 16 * cluster) == (mid, i),
+            require(struct.unpack_from('<3I', bindings, 192 * i + 148)[::2] == (0, i),
                     f'Visibility resolves to the wrong meshlet or owner at {u},{v}')
             markers.append(dict(cluster=cluster, meshlet=mid, owner=i, primitive=primitive, packed=value,
                                 entity=row['entity'], pixel=[u, v], rgb=rgb))

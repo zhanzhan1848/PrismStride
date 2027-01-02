@@ -57,7 +57,11 @@ def check(player, root):
         expected = [(63, segments) if name == 'ordered' else (384, ids), (384, [100000])]
         for index, (width, values) in enumerate(expected):
             args = unpack_from('<4I', raw[f'draw-{index}'])
-            words = unpack_from(f'<{len(values)}I', raw[f'ids-{index}'])
+            lookup = {(271, 736): 99997, (272, 737): 99998, (273, 738): 99999, (274, 737): 100000}
+            words = []
+            for i in range(len(values)):
+                owner, encoded = unpack_from('<II', raw[f'ids-{index}'], i * 8)
+                words.append(lookup[owner, encoded & 0xffffff] | (encoded & 0xff000000))
             if args != (width, len(values), 0, 0) or list(words) != values:
                 raise ValueError(f'{name} batch {index}: {args} {words}, see {log}')
         if 'Validation Error' in log.read_text(errors='replace') or report['visible'] != 4:

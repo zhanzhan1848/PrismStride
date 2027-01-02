@@ -9,7 +9,7 @@ struct WorldCascadeSource {
     uint64_t sceneEpoch{}, geometryDigest{};
     uint32_t sunId{UINT32_MAX};
     // Actual cluster, instance, meshlet, index and position buffers read by raster.
-    std::array<uint64_t, 6> casterBuffers{};
+    std::array<uint64_t, 5> casterBuffers{};
     uint64_t pipeline{}, depthTarget{}, sampledDepth{};
     std::array<uint32_t, 16> projection{};
     bool disableFrustumCull{};

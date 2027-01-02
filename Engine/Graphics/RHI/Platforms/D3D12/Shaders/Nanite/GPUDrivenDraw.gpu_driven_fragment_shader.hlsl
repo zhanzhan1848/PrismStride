@@ -1,248 +1,254 @@
-// Vulkan reference: Nanite/GPUDrivenDraw.spv (gpu_driven_fragment_shader).
-#include "../Common/TextureDimensions.hlsli"
-
-struct DrawConstants
+struct _8
 {
-    row_major float4x4 view_matrix;
-    row_major float4x4 proj_matrix;
-    row_major float4x4 world_matrix;
-    uint view_width;
-    uint view_height;
-    uint meshlet_count;
-    uint padding;
-    row_major float4x4 prev_view_matrix;
-    row_major float4x4 prev_proj_matrix;
-    uint has_prev_frame;
-    uint debug_mode;
-    uint pad2_1;
-    uint pad2_2;
-    float2 jitter;
-    float2 prev_jitter;
+    row_major float4x4 _m0;
+    row_major float4x4 _m1;
+    row_major float4x4 _m2;
+    uint _m3;
+    uint _m4;
+    uint _m5;
+    uint _m6;
+    row_major float4x4 _m7;
+    row_major float4x4 _m8;
+    uint _m9;
+    uint _m10;
+    uint _m11;
+    uint _m12;
+    float2 _m13;
+    float2 _m14;
 };
 
-struct Meshlet
+struct _10
 {
-    uint4 header;
-    float4 cone0;
-    float4 cone1;
-    float4 cone2;
+    uint4 _m0;
+    float4 _m1;
+    float4 _m2;
+    float4 _m3;
 };
 
-struct ClusterMap
+struct _11
 {
-    uint4 data;
+    row_major float4x4 _m0;
+    row_major float4x4 _m1;
+    uint4 _m2;
+    uint4 _m3;
+    float _m4;
+    float _m5;
+    float _m6;
+    uint _m7;
+    float _m8;
+    uint _m9;
+    uint _m10;
+    uint _m11;
 };
 
-struct InstanceData
+struct _18
 {
-    row_major float4x4 world_matrix;
-    row_major float4x4 inverse_world_matrix;
-    uint4 meta0;
-    uint4 meta1;
-    float bounds_center_x;
-    float bounds_center_y;
-    float bounds_center_z;
-    uint _pad_after_center;
-    float bounds_radius;
-    uint _pad_br0;
-    uint _pad_br1;
-    uint _pad_br2;
+    uint _m0;
+    uint _m1;
+    uint _m2;
+    float2 _m3;
 };
 
-struct VertexElement
+struct _20
 {
-    uint color_t_sign;
-    uint normal;
-    uint tangent;
-    float2 uv;
+    uint _m0;
+    uint _m1;
+    uint _m2;
+    float3 _m3;
+    float _m4;
+    float _m5;
+    float _m6;
+    float2 _m7;
+    uint _m8;
 };
 
-struct MaterialInfo
+struct _21
 {
-    uint albedo_texture_idx;
-    uint normal_texture_idx;
-    uint orm_texture_idx;
-    float3 albedo_tint;
-    float metallic_factor;
-    float roughness_factor;
-    float normal_scale;
-    float2 uv_scale;
-    uint flags;
+    float4 _m0;
+    float2 _m1;
+    float3 _m2;
+    float3 _m3;
+    float3 _m4;
+    uint _m5;
+    uint _m6;
+    uint _m7;
+    uint _m8;
+    float4 _m9;
+    float4 _m10;
+    float3 _m11;
+    float3 _m12;
 };
 
-struct VSOutput
+struct _23
 {
-    float4 position;
-    float2 uv;
-    float3 normal;
-    float3 tangent;
-    float3 bitangent;
-    uint material_id;
-    uint meshlet_id;
-    uint triangle_id;
-    uint mesh_id;
-    float4 current_clip;
-    float4 previous_clip;
-    float3 object_normal;
-    float3 world_pos;
+    float4 _m0;
+    float4 _m1;
+    float4 _m2;
+    float2 _m3;
 };
 
-struct FSOutput
+static const _18 _72 = { 0u, 0u, 0u, 0.0f.xx };
+static const _20 _115 = { 0u, 0u, 0u, 0.0f.xxx, 0.0f, 0.0f, 0.0f, 0.0f.xx, 0u };
+static const _21 _328 = { 0.0f.xxxx, 0.0f.xx, 0.0f.xxx, 0.0f.xxx, 0.0f.xxx, 0u, 0u, 0u, 0u, 0.0f.xxxx, 0.0f.xxxx, 0.0f.xxx, 0.0f.xxx };
+static const _23 _639 = { 0.0f.xxxx, 0.0f.xxxx, 0.0f.xxxx, 0.0f.xx };
+
+cbuffer _26_25 : register(b0, space0)
 {
-    float4 albedo;
-    float4 normal;
-    float4 orm;
-    float2 velocity;
+    _8 _25_m0 : packoffset(c0);
 };
 
-static const VertexElement _78 = { 0u, 0u, 0u, 0.0f.xx };
-static const MaterialInfo _121 = { 0u, 0u, 0u, 0.0f.xxx, 0.0f, 0.0f, 0.0f, 0.0f.xx, 0u };
-static const VSOutput _335 = { 0.0f.xxxx, 0.0f.xx, 0.0f.xxx, 0.0f.xxx, 0.0f.xxx, 0u, 0u, 0u, 0u, 0.0f.xxxx, 0.0f.xxxx, 0.0f.xxx, 0.0f.xxx };
-static const FSOutput _644 = { 0.0f.xxxx, 0.0f.xxxx, 0.0f.xxxx, 0.0f.xx };
+ByteAddressBuffer _28 : register(t1, space0);
+ByteAddressBuffer _31 : register(t2, space0);
+ByteAddressBuffer _34 : register(t3, space0);
+ByteAddressBuffer _37 : register(t4, space0);
+ByteAddressBuffer _40 : register(t5, space0);
+ByteAddressBuffer _43 : register(t7, space0);
+ByteAddressBuffer _46 : register(t8, space0);
+ByteAddressBuffer _49 : register(t9, space0);
+Texture2DArray<float4> _52 : register(t10, space0);
+Texture2DArray<float4> _54 : register(t11, space0);
+Texture2DArray<float4> _55 : register(t12, space0);
+SamplerState _56 : register(s13, space0);
 
-cbuffer uniforms : register(b0, space0)
+static float4 gl_FragCoord;
+static bool gl_FrontFacing;
+static float2 _582;
+static float3 _585;
+static float3 _588;
+static float3 _590;
+static uint _592;
+static uint _594;
+static uint _596;
+static uint _598;
+static float4 _600;
+static float4 _602;
+static float3 _604;
+static float3 _606;
+static float4 _611;
+static float4 _612;
+static float4 _613;
+static float2 _614;
+
+struct SPIRV_Cross_Input
 {
-    DrawConstants uniforms_1_m0 : packoffset(c0);
+    float2 _582 : TEXCOORD0;
+    float3 _585 : TEXCOORD1;
+    float3 _588 : TEXCOORD2;
+    float3 _590 : TEXCOORD3;
+    nointerpolation uint _592 : TEXCOORD4;
+    nointerpolation uint _594 : TEXCOORD5;
+    nointerpolation uint _596 : TEXCOORD6;
+    nointerpolation uint _598 : TEXCOORD7;
+    float4 _600 : TEXCOORD8;
+    float4 _602 : TEXCOORD9;
+    float3 _604 : TEXCOORD10;
+    float3 _606 : TEXCOORD11;
+    float4 gl_FragCoord : SV_Position;
+    bool gl_FrontFacing : SV_IsFrontFace;
 };
 
-ByteAddressBuffer meshlets : register(t1, space0);
-ByteAddressBuffer meshlet_vertices : register(t2, space0);
-ByteAddressBuffer meshlet_triangles : register(t3, space0);
-ByteAddressBuffer positions : register(t4, space0);
-ByteAddressBuffer compact_cluster_ids : register(t5, space0);
-ByteAddressBuffer cluster_map : register(t6, space0);
-ByteAddressBuffer instance_data : register(t7, space0);
-ByteAddressBuffer elements : register(t8, space0);
-ByteAddressBuffer material_data : register(t9, space0);
-Texture2DArray<float4> albedo_textures : register(t10, space0);
-Texture2DArray<float4> normal_textures : register(t11, space0);
-Texture2DArray<float4> orm_textures : register(t12, space0);
-SamplerState texture_sampler : register(s13, space0);
-
-static float4 fragCoord;
-static float2 uv;
-static float3 normal;
-static float3 tangent;
-static float3 bitangent;
-static uint material_id;
-static uint meshlet_id;
-static uint triangle_id;
-static uint mesh_id;
-static float4 current_clip;
-static float4 previous_clip;
-static float3 object_normal;
-static float3 world_pos;
-static float4 albedo;
-static float4 orm;
-static float2 velocity;
-
-struct StageInput
+struct SPIRV_Cross_Output
 {
-    float2 uv : TEXCOORD0;
-    float3 normal : TEXCOORD1;
-    float3 tangent : TEXCOORD2;
-    float3 bitangent : TEXCOORD3;
-    nointerpolation uint material_id : TEXCOORD4;
-    nointerpolation uint meshlet_id : TEXCOORD5;
-    nointerpolation uint triangle_id : TEXCOORD6;
-    nointerpolation uint mesh_id : TEXCOORD7;
-    float4 current_clip : TEXCOORD8;
-    float4 previous_clip : TEXCOORD9;
-    float3 object_normal : TEXCOORD10;
-    float3 world_pos : TEXCOORD11;
-    float4 fragCoord : SV_Position;
-    bool frontFacing : SV_IsFrontFace;
+    float4 _611 : SV_Target0;
+    float4 _612 : SV_Target1;
+    float4 _613 : SV_Target2;
+    float2 _614 : SV_Target3;
 };
 
-struct StageOutput
+uint3 spvTextureSize(Texture2DArray<float4> Tex, uint Level, out uint Param)
 {
-    float4 albedo : SV_Target0;
-    float4 normal_1 : SV_Target1;
-    float4 orm : SV_Target2;
-    float2 velocity : SV_Target3;
-};
-
-MaterialInfo load_material(uint idx)
-{
-    MaterialInfo m = _121;
-    uint _123 = idx * 12u;
-    m.albedo_texture_idx = material_data.Load((_123 + 0u) * 4);
-    m.normal_texture_idx = material_data.Load((_123 + 1u) * 4);
-    m.orm_texture_idx = material_data.Load((_123 + 2u) * 4);
-    m.albedo_tint = float3(asfloat(material_data.Load((_123 + 3u) * 4)), asfloat(material_data.Load((_123 + 4u) * 4)), asfloat(material_data.Load((_123 + 5u) * 4)));
-    m.metallic_factor = asfloat(material_data.Load((_123 + 6u) * 4));
-    m.roughness_factor = asfloat(material_data.Load((_123 + 7u) * 4));
-    m.normal_scale = asfloat(material_data.Load((_123 + 8u) * 4));
-    m.uv_scale = float2(asfloat(material_data.Load((_123 + 9u) * 4)), asfloat(material_data.Load((_123 + 10u) * 4)));
-    m.flags = material_data.Load((_123 + 11u) * 4);
-    return m;
+    uint3 ret;
+    Tex.GetDimensions(Level, ret.x, ret.y, ret.z, Param);
+    return ret;
 }
 
-float3 hash_id_to_color(uint id)
+_20 _104(uint _103)
 {
-    uint h = 0u;
-    h = id * 2654435761u;
-    h ^= (h >> 16u);
-    h *= 2246822507u;
-    h ^= (h >> 13u);
-    h *= 3266489909u;
-    h ^= (h >> 16u);
-    return float3(float(h & 255u) / 255.0f, float((h >> 8u) & 255u) / 255.0f, float((h >> 16u) & 255u) / 255.0f);
+    _20 _113 = _115;
+    uint _117 = _103 * 12u;
+    _113._m0 = _49.Load((_117 + 0u) * 4 + 0);
+    _113._m1 = _49.Load((_117 + 1u) * 4 + 0);
+    _113._m2 = _49.Load((_117 + 2u) * 4 + 0);
+    _113._m3 = float3(asfloat(_49.Load((_117 + 3u) * 4 + 0)), asfloat(_49.Load((_117 + 4u) * 4 + 0)), asfloat(_49.Load((_117 + 5u) * 4 + 0)));
+    _113._m4 = asfloat(_49.Load((_117 + 6u) * 4 + 0));
+    _113._m5 = asfloat(_49.Load((_117 + 7u) * 4 + 0));
+    _113._m6 = asfloat(_49.Load((_117 + 8u) * 4 + 0));
+    _113._m7 = float2(asfloat(_49.Load((_117 + 9u) * 4 + 0)), asfloat(_49.Load((_117 + 10u) * 4 + 0)));
+    _113._m8 = _49.Load((_117 + 11u) * 4 + 0);
+    return _113;
 }
 
-StageOutput main(StageInput input)
+float3 _224(uint _223)
 {
-    StageOutput output = (StageOutput)0;
-    fragCoord = input.fragCoord;
-    fragCoord.w = 1.0 / fragCoord.w;
-    uv = input.uv;
-    normal = input.normal;
-    tangent = input.tangent;
-    bitangent = input.bitangent;
-    material_id = input.material_id;
-    meshlet_id = input.meshlet_id;
-    triangle_id = input.triangle_id;
-    mesh_id = input.mesh_id;
-    current_clip = input.current_clip;
-    previous_clip = input.previous_clip;
-    object_normal = input.object_normal;
-    world_pos = input.world_pos;
-    float metallic = 0.0f;
-    float3x3 tbn = float3x3(0.0f.xxx, 0.0f.xxx, 0.0f.xxx);
+    uint _231 = 0u;
+    _231 = _223 * 2654435761u;
+    _231 ^= (_231 >> 16u);
+    _231 *= 2246822507u;
+    _231 ^= (_231 >> 13u);
+    _231 *= 3266489909u;
+    _231 ^= (_231 >> 16u);
+    return float3(float(_231 & 255u) / 255.0f, float((_231 >> 8u) & 255u) / 255.0f, float((_231 >> 16u) & 255u) / 255.0f);
+}
+
+void frag_main()
+{
+    float _655 = 0.0f;
+    float3x3 _650 = float3x3(0.0f.xxx, 0.0f.xxx, 0.0f.xxx);
+    bool _643 = false;
+    _23 _637 = _639;
+    float _657 = 0.0f;
+    bool _652 = false;
+    float3 _646 = 0.0f.xxx;
+    float3 _640 = 0.0f.xxx;
+    bool _659 = false;
+    float _654 = 1.0f;
     bool _648 = false;
-    FSOutput _out = _644;
-    bool _662 = false;
-    float occlusion = 1.0f;
-    float3 world_normal = 0.0f.xxx;
-    float3 N = 0.0f.xxx;
-    float roughness = 0.0f;
-    bool _653 = false;
-    float4 albedo_sample = 1.0f.xxxx;
-    VSOutput _582 = { fragCoord, uv, normal, tangent, bitangent, material_id, meshlet_id, triangle_id, mesh_id, current_clip, previous_clip, object_normal, world_pos };
-    if (_582.material_id == 4294967295u)
+    float4 _642 = 1.0f.xxxx;
+    _21 _578 = { gl_FragCoord, _582, _585, _588, _590, _592, _594, _596, _598, _600, _602, _604, _606 };
+    if (_578._m5 == 4294967295u)
     {
-        _out.albedo = float4(1.0f, 0.0f, 1.0f, 1.0f);
-        _out.normal = float4((_582.normal * 0.5f) + 0.5f.xxx, 1.0f);
-        _out.orm = float4(1.0f, 0.5f, 0.0f, 1.0f);
-        _out.velocity = 0.0f.xx;
-        albedo = _out.albedo;
-        output.normal_1 = _out.normal;
-        orm = _out.orm;
-        velocity = _out.velocity;
-        { output.albedo = albedo; output.orm = orm; output.velocity = velocity; return output; }
+        _637._m0 = float4(1.0f, 0.0f, 1.0f, 1.0f);
+        _637._m1 = float4((_578._m2 * 0.5f) + 0.5f.xxx, 1.0f);
+        _637._m2 = float4(1.0f, 0.5f, 0.0f, 1.0f);
+        _637._m3 = 0.0f.xx;
+        _611 = _637._m0;
+        _612 = _637._m1;
+        _613 = _637._m2;
+        _614 = _637._m3;
+        return;
     }
-    N = normalize(_582.normal);
-    if (dot(N, normalize(cross(ddy(_582.world_pos), ddx(_582.world_pos)))) < 0.0f)
+    _640 = normalize(_578._m2);
+    if (dot(_640, normalize(cross(ddy(_578._m12), ddx(_578._m12)))) < 0.0f)
     {
-        N = -N;
+        _640 = -_640;
     }
-    float3 _698 = normalize(_582.tangent);
-    MaterialInfo _703 = load_material(_582.material_id);
-    float2 _707 = frac(_582.uv * _703.uv_scale);
-
-    if (_703.albedo_texture_idx != 4294967295u)
+    float3 _695 = normalize(_578._m3);
+    _20 _700 = _104(_578._m5);
+    float2 _704 = frac(_578._m1 * _700._m7);
+    uint _706_dummy_parameter;
+    uint _708_dummy_parameter;
+    uint _710_dummy_parameter;
+    if (_700._m0 != 4294967295u)
     {
-        _648 = _703.albedo_texture_idx < textureDimensions(albedo_textures, 0u).z;
+        _643 = _700._m0 < spvTextureSize(_52, 0u, _706_dummy_parameter).z;
+    }
+    else
+    {
+        _643 = false;
+    }
+    if (_643)
+    {
+        _642 = _52.SampleLevel(_56, float3(_704, float(_700._m0)), 0.0f);
+    }
+    else
+    {
+        _642 = float4(1.0f, 0.0f, 0.0f, 1.0f);
+    }
+    _637._m0 = float4(_642.xyz * _700._m3, 1.0f);
+    _646 = _640;
+    if (_700._m1 != 4294967295u)
+    {
+        _648 = _700._m1 < spvTextureSize(_54, 0u, _708_dummy_parameter).z;
     }
     else
     {
@@ -250,91 +256,106 @@ StageOutput main(StageInput input)
     }
     if (_648)
     {
-        albedo_sample = albedo_textures.SampleLevel(texture_sampler, float3(_707, float(_703.albedo_texture_idx)), 0.0f);
-    }
-    else
-    {
-        albedo_sample = float4(1.0f, 0.0f, 0.0f, 1.0f);
-    }
-    _out.albedo = float4(albedo_sample.xyz * _703.albedo_tint, 1.0f);
-    world_normal = N;
-    if (_703.normal_texture_idx != 4294967295u)
-    {
-        _653 = _703.normal_texture_idx < textureDimensions(normal_textures, 0u).z;
-    }
-    else
-    {
-        _653 = false;
-    }
-    if (_653)
-    {
-        float3 _754 = normal_textures.SampleLevel(texture_sampler, float3(_707, float(_703.normal_texture_idx)), 0.0f).xyz;
-        if (length(_754) > 0.1f)
+        float3 _751 = _54.SampleLevel(_56, float3(_704, float(_700._m1)), 0.0f).xyz;
+        if (length(_751) > 0.100000001490116119384765625f)
         {
-            tbn[0u] = _698;
-            tbn[1u] = normalize(cross(N, _698));
-            tbn[2u] = N;
-            world_normal = normalize(mul((_754 * 2.0f) - 1.0f.xxx, tbn));
+            _650[0u] = _695;
+            _650[1u] = normalize(cross(_640, _695));
+            _650[2u] = _640;
+            _646 = normalize(mul((_751 * 2.0f) - 1.0f.xxx, _650));
         }
     }
-    if ((_703.flags & 4u) && albedo_sample.a < 0.5f) discard;
-    _out.normal = float4((world_normal * 0.5f) + 0.5f.xxx, (_703.flags & 2u) ? albedo_sample.a : 1.0f);
-    roughness = max(_703.roughness_factor, 0.04f);
-    metallic = _703.metallic_factor;
-    if (_703.orm_texture_idx != 4294967295u)
+    if ((_700._m8 & 4u) != 0u)
     {
-        _662 = _703.orm_texture_idx < textureDimensions(orm_textures, 0u).z;
+        _652 = _642.w < 0.5f;
     }
     else
     {
-        _662 = false;
+        _652 = false;
     }
-    if (_662)
+    if (_652)
     {
-        float4 _790 = orm_textures.SampleLevel(texture_sampler, float3(_707, float(_703.orm_texture_idx)), 0.0f);
-        occlusion = _790.x;
-        roughness = _790.y;
-        metallic = _790.z;
+        discard;
     }
-    _out.orm = float4(occlusion, roughness, metallic, float((_703.flags >> 8u) & 255u) / 255.0f);
-    if (uniforms_1_m0.has_prev_frame != 0u)
+    _637._m1 = float4((_646 * 0.5f) + 0.5f.xxx, ((_700._m8 & 2u) != 0u) ? _642.w : 1.0f);
+    _655 = max(_700._m5, 0.039999999105930328369140625f);
+    _657 = _700._m4;
+    if (_700._m2 != 4294967295u)
     {
-        _out.velocity = (_582.current_clip.xy / _582.current_clip.w.xx) - (_582.previous_clip.xy / _582.previous_clip.w.xx);
+        _659 = _700._m2 < spvTextureSize(_55, 0u, _710_dummy_parameter).z;
     }
     else
     {
-        _out.velocity = 0.0f.xx;
+        _659 = false;
     }
-    if (uniforms_1_m0.debug_mode != 0u)
+    if (_659)
     {
-        if (uniforms_1_m0.debug_mode == 4u)
+        float4 _805 = _55.SampleLevel(_56, float3(_704, float(_700._m2)), 0.0f);
+        _654 = _805.x;
+        _655 = _805.y;
+        _657 = _805.z;
+    }
+    _637._m2 = float4(_654, _655, _657, float((_700._m8 >> 8u) & 255u) / 255.0f);
+    if (_25_m0._m9 != 0u)
+    {
+        _637._m3 = (_578._m9.xy / _578._m9.w.xx) - (_578._m10.xy / _578._m10.w.xx);
+    }
+    else
+    {
+        _637._m3 = 0.0f.xx;
+    }
+    if (_25_m0._m10 != 0u)
+    {
+        if (_25_m0._m10 == 4u)
         {
-            _out.albedo = float4((N * 0.5f) + 0.5f.xxx, 1.0f);
-            _out.normal = float4(0.5f, 0.5f, 1.0f, 1.0f);
-            _out.orm = float4(1.0f, 1.0f, 0.0f, 1.0f);
+            _637._m0 = float4((_640 * 0.5f) + 0.5f.xxx, 1.0f);
+            _637._m1 = float4(0.5f, 0.5f, 1.0f, 1.0f);
+            _637._m2 = float4(1.0f, 1.0f, 0.0f, 1.0f);
         }
         else
         {
-            if (uniforms_1_m0.debug_mode == 5u)
+            if (_25_m0._m10 == 5u)
             {
-                _out.albedo = float4((normalize(_582.object_normal) * 0.5f) + 0.5f.xxx, 1.0f);
-                _out.normal = float4(0.5f, 0.5f, 1.0f, 1.0f);
-                _out.orm = float4(1.0f, 1.0f, 0.0f, 1.0f);
+                _637._m0 = float4((normalize(_578._m11) * 0.5f) + 0.5f.xxx, 1.0f);
+                _637._m1 = float4(0.5f, 0.5f, 1.0f, 1.0f);
+                _637._m2 = float4(1.0f, 1.0f, 0.0f, 1.0f);
             }
             else
             {
-                _out.albedo = float4(hash_id_to_color((uniforms_1_m0.debug_mode != 1u) ? ((uniforms_1_m0.debug_mode == 3u) ? _582.mesh_id : _582.triangle_id) : _582.meshlet_id), 1.0f);
-                _out.normal = float4(0.5f, 0.5f, 1.0f, 1.0f);
-                _out.orm = float4(1.0f, 0.9f, 0.0f, 1.0f);
+                _637._m0 = float4(_224((_25_m0._m10 != 1u) ? ((_25_m0._m10 == 3u) ? _578._m8 : _578._m7) : _578._m6), 1.0f);
+                _637._m1 = float4(0.5f, 0.5f, 1.0f, 1.0f);
+                _637._m2 = float4(1.0f, 0.89999997615814208984375f, 0.0f, 1.0f);
             }
         }
     }
-    albedo = _out.albedo;
-    output.normal_1 = _out.normal;
-    orm = _out.orm;
-    velocity = _out.velocity;
-    output.albedo = albedo;
-    output.orm = orm;
-    output.velocity = velocity;
-    return output;
+    _611 = _637._m0;
+    _612 = _637._m1;
+    _613 = _637._m2;
+    _614 = _637._m3;
+}
+
+SPIRV_Cross_Output main(SPIRV_Cross_Input stage_input)
+{
+    gl_FragCoord = stage_input.gl_FragCoord;
+    gl_FragCoord.w = 1.0 / gl_FragCoord.w;
+    gl_FrontFacing = stage_input.gl_FrontFacing;
+    _582 = stage_input._582;
+    _585 = stage_input._585;
+    _588 = stage_input._588;
+    _590 = stage_input._590;
+    _592 = stage_input._592;
+    _594 = stage_input._594;
+    _596 = stage_input._596;
+    _598 = stage_input._598;
+    _600 = stage_input._600;
+    _602 = stage_input._602;
+    _604 = stage_input._604;
+    _606 = stage_input._606;
+    frag_main();
+    SPIRV_Cross_Output stage_output;
+    stage_output._611 = _611;
+    stage_output._612 = _612;
+    stage_output._613 = _613;
+    stage_output._614 = _614;
+    return stage_output;
 }

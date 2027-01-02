@@ -11,8 +11,7 @@
  *   （constexpr sampler，binding1 Sampler 为 Vulkan 组合采样保留，Metal 不用）
  *   buffer(2)  PassDebugParams     binding2 UniformBuffer
  *   texture(3) float 深度          binding3 SampledImage
- *   buffer(4)  cluster map         binding4 StorageBuffer（条目 4×u32：
- *                                  {globalMeshletIndex, instanceIndex, materialID, pad}）
+ *   buffer(4)  InstanceData[]      binding4 StorageBuffer
  *   texture(5) uint 源（可见性缓冲）binding5 SampledImage(R32_UINT)
  *
  * ID 哈希与 Dawn GPUDrivenDraw.wgsl hash_id_to_color 逐位一致（三端同色）。
@@ -70,12 +69,15 @@ static inline float ndc_depth_to_linear(float ndcDepth, float nearPlane, float f
     return (2.0 * nearPlane * farPlane) / (farPlane + nearPlane - ndcDepth * (farPlane - nearPlane));
 }
 
+// 从 InstanceData (stride 48 u32 = 192 B) 反查 meshlet 所在条目；返回 {entryIndex, instanceIndex}，
+// 未命中 entryIndex = 0xFFFFFFFF。
+
 fragment float4 pass_debug_fs(PassDebugVSOut in [[stage_in]],
                               texture2d<float> src_tex [[texture(0)]],
                               texture2d<float> depth_tex [[texture(3)]],
                               texture2d<uint> id_tex [[texture(5)]],
                               constant PassDebugParams& params [[buffer(2)]],
-                              device const uint* cluster_map [[buffer(4)]],
+                              device const uint* instances [[buffer(4)]],
                               device const float* shadow_vis [[buffer(6)]]) {
     constexpr sampler s(mag_filter::nearest, min_filter::nearest, mip_filter::none,
                         address::clamp_to_edge);
@@ -117,11 +119,16 @@ fragment float4 pass_debug_fs(PassDebugVSOut in [[stage_in]],
         if (mode < 6.5) return float4(hash_id_to_color((packed & 255u) - 1u), 1.0);
 
         uint cluster = packed >> 8u;
-        if (cluster >= uint(params.misc.w))
-            return float4(hash_id_to_color(cluster) * 0.5 + float3(0.25, 0.0, 0.0), 1.0);
         uint id = cluster;
-        if (mode < 7.5) id = cluster_map[cluster * 4u];
-        else if (mode >= 8.5) id = cluster_map[cluster * 4u + 1u];
+        for (uint i = 0u; i < uint(params.misc.w); ++i) {
+            uint base = i * 48u;
+            uint start = instances[base + 34u];
+            if (cluster >= start && cluster - start < instances[base + 35u]) {
+                if (mode < 7.5) id = instances[base + 37u] + cluster - start;
+                else if (mode >= 8.5) id = i;
+                break;
+            }
+        }
         return float4(hash_id_to_color(id), 1.0);
     } else if (mode < 10.5) {
         // SSAO：R 通道灰度。

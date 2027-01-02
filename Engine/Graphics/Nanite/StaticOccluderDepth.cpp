@@ -26,8 +26,8 @@ struct alignas(16) Camera {
 };
 static_assert(sizeof(Camera) == 144 && offsetof(Camera, jitter) == 128);
 
-std::array<ResourceHandle, 6> Geometry(const GPUDrivenDrawPipeline& draw) {
-    return {draw.GetClusterMapBuffer(), draw.GetGlobalInstanceDataBuffer(), draw.GetGlobalMeshletBuffer(),
+std::array<ResourceHandle, 5> Geometry(const GPUDrivenDrawPipeline& draw) {
+    return {draw.GetGlobalInstanceDataBuffer(), draw.GetGlobalMeshletBuffer(),
             draw.GetGlobalMeshletVerticesBuffer(), draw.GetGlobalMeshletTrianglesBuffer(), draw.GetGlobalVertexBuffer()};
 }
 
@@ -54,14 +54,14 @@ bool StaticOccluderDepth::InitPipeline() {
     input.seekg(0);
     if (!input.read(reinterpret_cast<char*>(code.data()), size)) return false;
 
-    DescriptorSetLayoutBinding bindings[8]{};
-    for (u32 i = 0; i < 8; ++i) {
-        bindings[i].binding = i;
+    DescriptorSetLayoutBinding bindings[7]{};
+    for (u32 i = 0; i < 7; ++i) {
+        bindings[i].binding = i < 2 ? i : i + 1;
         bindings[i].descriptorType = i == 0 ? DescriptorType::UniformBuffer : DescriptorType::StorageBuffer;
         bindings[i].descriptorCount = 1;
         bindings[i].stageFlags = ShaderStage::Vertex;
     }
-    bindings_ = device_->CreateDescriptorSetLayout({8, bindings});
+    bindings_ = device_->CreateDescriptorSetLayout({7, bindings});
     if (bindings_ == handles::INVALID_DESCRIPTOR_SET_LAYOUT) return false;
     layout_ = device_->CreatePipelineLayout({1, &bindings_, 0, nullptr});
     if (layout_ == handles::INVALID_PIPELINE_LAYOUT) return false;
@@ -164,20 +164,20 @@ bool StaticOccluderDepth::Prepare(RHIDeviceBase* device, u32 width, u32 height, 
     frame.reuseResources = reuseResources;
     if (!reuseResources || frame.boundIds != frame.ids || frame.geometry != buffers) {
         const u64 range = reuseResources ? frame.capacity * sizeof(u32) : segments.size_bytes();
-        DescriptorBufferInfo infos[8]{{frame.camera, 0, sizeof(camera)}, {frame.ids, 0, range}};
+        DescriptorBufferInfo infos[7]{{frame.camera, 0, sizeof(camera)}, {frame.ids, 0, range}};
         for (u32 i = 0; i < buffers.size(); ++i) infos[i + 2] = {buffers[i], 0, ~0ULL};
-        WriteDescriptorSet writes[8]{};
-        for (u32 i = 0; i < 8; ++i) {
+        WriteDescriptorSet writes[7]{};
+        for (u32 i = 0; i < 7; ++i) {
             writes[i].dstSet = frame.set;
-            writes[i].dstBinding = i;
+            writes[i].dstBinding = i < 2 ? i : i + 1;
             writes[i].descriptorCount = 1;
             writes[i].descriptorType = i == 0 ? DescriptorType::UniformBuffer : DescriptorType::StorageBuffer;
             writes[i].bufferInfo = &infos[i];
         }
-        device_->UpdateDescriptorSets(8, writes);
+        device_->UpdateDescriptorSets(7, writes);
         frame.boundIds = reuseResources ? frame.ids : handles::INVALID_RESOURCE;
     }
-    frame.count = static_cast<u32>(segments.size());
+    frame.count = static_cast<u32>(segments.size() / 2);
     frame.geometry = buffers;
     mip_count_ = frame.pyramid.GetMipLevels();
     return true;

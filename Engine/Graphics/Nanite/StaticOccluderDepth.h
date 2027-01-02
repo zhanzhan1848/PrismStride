@@ -32,7 +32,7 @@ private:
         rhi::ResourceHandle camera{rhi::handles::INVALID_RESOURCE};
         rhi::ResourceHandle ids{rhi::handles::INVALID_RESOURCE};
         rhi::DescriptorSetHandle set{rhi::handles::INVALID_DESCRIPTOR_SET};
-        std::array<rhi::ResourceHandle, 6> geometry{};
+        std::array<rhi::ResourceHandle, 5> geometry{};
         std::vector<u32> uploaded;
         rhi::ResourceHandle boundIds{rhi::handles::INVALID_RESOURCE};
         bool reuseResources{};

@@ -3,7 +3,7 @@
 // PipelineDraw.vert — GPU-driven meshlet vertex shader for pipeline model data.
 // Diagnostic version: outputs the global vertex index as a color so we can
 // verify the meshlet triangle assembly chain:
-//   compact_cluster_ids → cluster_map → meshlet → meshlet_triangles → meshlet_vertices → position
+
 
 layout(set = 0, binding = 0) uniform ConstantsBlock {
     mat4  view_matrix;
@@ -48,7 +48,6 @@ layout(set = 0, binding = 2) readonly buffer MeshletVertsBuffer { uint         m
 layout(set = 0, binding = 3) readonly buffer MeshletTrisBuffer  { uint         mts[]; } mtb;
 layout(set = 0, binding = 4) readonly buffer PositionBuffer     { float        pos[]; } pb;
 layout(set = 0, binding = 5) readonly buffer ClusterIdsBuffer   { uint         cids[]; } cib;
-layout(set = 0, binding = 6) readonly buffer ClusterMapBuffer   { uvec4        cmap[]; } cmb;
 layout(set = 0, binding = 7) readonly buffer InstanceDataBuffer { InstanceData insts[]; } idb;
 layout(set = 0, binding = 8) readonly buffer ElementBuffer      { uint         elems[]; } eb;
 
@@ -83,13 +82,10 @@ void main() {
     uint vid = gl_VertexIndex;
     uint instance_id = gl_InstanceIndex;
 
-    uint global_cluster_id = cib.cids[instance_id];
-    uvec4 cmap = cmb.cmap[global_cluster_id];
-    uint global_meshlet_index = cmap.x;
-    uint instance_index = cmap.y;
-    uint material_id = cmap.z;
-
+    uint instance_index = cib.cids[2u * instance_id];
+    uint global_meshlet_index = cib.cids[2u * instance_id + 1u];
     InstanceData inst = idb.insts[instance_index];
+    uint material_id = inst.meta0.y == 0xffffffffu ? 0u : inst.meta0.y;
     Meshlet meshlet = mb.mls[global_meshlet_index];
 
     uint triangle_count = meshlet.header.w;

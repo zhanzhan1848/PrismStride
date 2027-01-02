@@ -89,9 +89,9 @@ bool ShadowMapModule::PrepareSun(const RenderSceneSnapshot& snapshot, u32 slot) 
             inst.cluster_count > snapshot.ActiveClusterCount() - inst.cluster_start) return false;
         s.clusters += inst.cluster_count;
         for (u32 j = 0; j < inst.cluster_count; ++j) {
-            const u32 id = inst.cluster_start + j;
-            if (!s.ordered) stream.push_back(id);
-            else if (!draw.AppendShadowSegments(id, stream)) return false;
+            const u32 id = draw.GetInstanceMeshletBases()[i] + j;
+            if (!s.ordered) { stream.push_back(i); stream.push_back(id); }
+            else if (!draw.AppendShadowSegments(i, id, stream)) return false;
         }
     }
     // This slot's dynamic D32 is scratch. Each cascade is merged into its
@@ -115,9 +115,9 @@ bool ShadowMapModule::PrepareSun(const RenderSceneSnapshot& snapshot, u32 slot) 
         return device_->CreateBuffer(b);
     };
     if (stream.size() > (128u << 20) / sizeof(u32)) return false;
-    s.count = static_cast<u32>(stream.size());
+    s.count = static_cast<u32>(stream.size() / 2);
     if (s.count > s.capacity) {
-        const auto handle = uploadBuffer(s.count * sizeof(u32), BufferType::Structured, "SunMovingCasters");
+        const auto handle = uploadBuffer(s.count * 2 * sizeof(u32), BufferType::Structured, "SunMovingCasters");
         if (handle == handles::INVALID_RESOURCE) return false;
         if (s.casters != handles::INVALID_RESOURCE) device_->DestroyBuffer(s.casters);
         s.casters = handle;
@@ -157,15 +157,15 @@ bool ShadowMapModule::DrawMoving(RHICommandBuffer& cmd, u32 slot, u32 cascade, c
         device_->UnmapBuffer(c.uniform);
         DescriptorBufferInfo info[] = {
             {c.uniform, 0, sizeof(u)}, {s.casters, 0, ~0ull},
-            {draw.GetClusterMapBuffer(), 0, ~0ull}, {draw.GetGlobalInstanceDataBuffer(), 0, ~0ull},
+            {draw.GetGlobalInstanceDataBuffer(), 0, ~0ull},
             {draw.GetGlobalMeshletBuffer(), 0, ~0ull}, {draw.GetGlobalMeshletVerticesBuffer(), 0, ~0ull},
             {draw.GetGlobalMeshletTrianglesBuffer(), 0, ~0ull}, {draw.GetGlobalVertexBuffer(), 0, ~0ull},
             {draw.GetGlobalElementBuffer(), 0, ~0ull}, {draw.GetMaterialDataBuffer(), 0, ~0ull}};
-        const u32 count = draw.HasWorldMaskedMaterials() ? 10u : 8u;
+        const u32 count = draw.HasWorldMaskedMaterials() ? 9u : 7u;
         WriteDescriptorSet writes[10]{};
         for (u32 k = 0; k < count; ++k) {
             if (info[k].buffer == handles::INVALID_RESOURCE) return false;
-            writes[k] = {c.draw, k, 0, 1, k ? DescriptorType::StorageBuffer : DescriptorType::UniformBuffer,
+            writes[k] = {c.draw, k < 2 ? k : k + 1, 0, 1, k ? DescriptorType::StorageBuffer : DescriptorType::UniformBuffer,
                          nullptr, &info[k]};
         }
         device_->UpdateDescriptorSets(count, writes);

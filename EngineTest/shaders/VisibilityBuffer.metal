@@ -6,9 +6,9 @@ using namespace metal;
 // This is the FIRST PASS of GPU-driven rendering
 //
 // [PassDebugView 排查 2026-09-24] 旧版 VS 是假实现：无视 compact_cluster_ids/
-// cluster_map/instance_data（instance_id 直接当 meshlet_id、顶点裸拉 positions),
+
 // 产物是乱三角形 + 错 ID。现镜像 GPUDrivenDraw.metal 的 gpu_driven_vertex_shader
-// 正确管线（compact list → cluster_map → meshlet 顶点拉取 + 实例变换），
+
 // 使 visibility/meshlet/cluster/mesh 四个 pass 视图拿到真实 ID。
 // 注意 buffer(4) 必须是 packed_float3（全局 position 流是 12B 紧凑布局）。
 
@@ -27,12 +27,6 @@ struct MeshletData {
     uint padding;
 };
 
-struct ClusterMap {
-    uint globalMeshletIndex;
-    uint instanceIndex;
-    uint materialID;
-    uint padding;
-};
 
 struct InstanceData {
     float4x4 world_matrix;              // 64 bytes - offsets 0-63
@@ -42,7 +36,7 @@ struct InstanceData {
     uint cluster_start;                 // offset 136
     uint cluster_count;                 // offset 140
     uint cluster_map_base;              // offset 144
-    uint padding;
+    uint meshlet_base;
     uint padding1;
     uint padding2;
     float3 bounds_center;               // offsets 160-175 (CPU simd::float3)
@@ -77,21 +71,16 @@ vertex VertexOut visibility_vertex_shader(
     device const uchar* meshlet_triangles [[buffer(3)]],    // Local vertex indices (uchar)
     constant DrawConstants& constants [[buffer(0)]],        // Camera constants
     constant MeshletData* meshlets [[buffer(1)]],           // Meshlet data
-    const device uint* compact_cluster_ids [[buffer(5)]],   // Visible cluster IDs
-    constant ClusterMap* cluster_map [[buffer(6)]],         // Cluster mapping
+    const device uint* compact_cluster_ids [[buffer(5)]],   // Visible (instance_id, meshlet_id) pairs
     constant InstanceData* instance_data [[buffer(7)]],     // Per-instance transform data
     uint vid [[vertex_id]],
     uint instance_id [[instance_id]])
 {
     VertexOut out;
 
-    // 1. Global cluster id from the compacted visible list
-    uint globalClusterID = compact_cluster_ids[instance_id];
-
-    // 2. Map to global meshlet + instance
-    ClusterMap map = cluster_map[globalClusterID];
-    uint globalMeshletIndex = map.globalMeshletIndex;
-    uint instanceIndex = map.instanceIndex;
+    // 1. (instanceIndex, globalMeshletIndex) directly from compacted visible list
+    uint instanceIndex = compact_cluster_ids[instance_id * 2u + 0u];
+    uint globalMeshletIndex = compact_cluster_ids[instance_id * 2u + 1u];
 
     MeshletData meshlet = meshlets[globalMeshletIndex];
     InstanceData instance = instance_data[instanceIndex];
@@ -103,7 +92,7 @@ vertex VertexOut visibility_vertex_shader(
     if (vid >= actualVertexCount) {
         // Padding vertices → degenerate（clip 外）
         out.position = float4(2.0, 2.0, 2.0, 1.0);
-        out.cluster_id = globalClusterID;
+        out.cluster_id = instance.cluster_start + globalMeshletIndex - instance.meshlet_base;
         out.primitive_id = 0;
         return out;
     }
@@ -117,7 +106,7 @@ vertex VertexOut visibility_vertex_shader(
     float4 clip_pos = constants.proj_matrix * view_pos;
 
     out.position = clip_pos;
-    out.cluster_id = globalClusterID;
+    out.cluster_id = instance.cluster_start + globalMeshletIndex - instance.meshlet_base;
     out.primitive_id = vid / 3;                      // meshlet 内本地三角形序号
     return out;
 }

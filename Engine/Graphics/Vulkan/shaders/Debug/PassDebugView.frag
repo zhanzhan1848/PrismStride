@@ -30,9 +30,9 @@ layout(std140, set = 0, binding = 2) uniform PassDebugParams {
                  // w=SC atlas 边长（sc_shadow buffer 索引）
 } params;
 
-layout(std430, set = 0, binding = 4) readonly buffer ClusterMapBuf {
-    uint entries[];  // 条目 stride 4：{globalMeshletIndex, instanceIndex, materialID, pad}
-} cluster_map;
+layout(std430, set = 0, binding = 4) readonly buffer InstanceDataBuf {
+    uint words[];    // InstanceData stride 48 u32 (192 B): [34]=cluster_start, [35]=cluster_count, [37]=meshlet_base
+} instance_buf;
 
 // [F3 扩展 2026-09-20] binding 6 = SC 逐 texel 阴影可见性（sc_shadow 视图；
 // LightEval 同索引 x + y×atlas_size；非该视图时绑定 64B 哑缓冲兜底）。
@@ -63,6 +63,8 @@ vec3 aces_tonemap(vec3 x) {
 float ndc_depth_to_linear(float ndcDepth, float nearPlane, float farPlane) {
     return (2.0 * nearPlane * farPlane) / (farPlane + nearPlane - ndcDepth * (farPlane - nearPlane));
 }
+
+// 从 InstanceData 反查 meshlet 所在实例与集群序号；未命中返回 0xFFFFFFFF。
 
 void main() {
     const float mode = params.misc.z;
@@ -101,13 +103,16 @@ void main() {
         if (mode < 6.5) { outColor = vec4(hash_id_to_color((packed & 255u) - 1u), 1.0); return; }
 
         uint cluster = packed >> 8u;
-        if (cluster >= uint(params.misc.w)) {
-            outColor = vec4(hash_id_to_color(cluster) * 0.5 + vec3(0.25, 0.0, 0.0), 1.0);
-            return;
-        }
         uint id = cluster;
-        if (mode < 7.5) id = cluster_map.entries[cluster * 4u];
-        else if (mode >= 8.5) id = cluster_map.entries[cluster * 4u + 1u];
+        for (uint i = 0u; i < uint(params.misc.w); ++i) {
+            uint base = i * 48u;
+            uint start = instance_buf.words[base + 34u];
+            if (cluster >= start && cluster - start < instance_buf.words[base + 35u]) {
+                if (mode < 7.5) id = instance_buf.words[base + 37u] + cluster - start;
+                else if (mode >= 8.5) id = i;
+                break;
+            }
+        }
         outColor = vec4(hash_id_to_color(id), 1.0);
     } else if (mode < 10.5) {
         // SSAO：R 通道灰度。

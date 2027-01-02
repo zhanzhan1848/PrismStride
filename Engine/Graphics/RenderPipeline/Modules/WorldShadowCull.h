@@ -82,7 +82,8 @@ bool VisitCasters(std::span<const InstanceData> instances, std::span<const u32> 
                   std::span<const rhi::RHIMeshlet> meshlets, u32 clusters,
                   const PointVolume* volume, bool ownsMesh, u32 entity, Emit emit) {
     u32 next = 0;
-    for (const auto& inst : instances) {
+    for (u32 owner = 0; owner < instances.size(); ++owner) {
+        const auto& inst = instances[owner];
         if (inst.cluster_start != next || inst.cluster_count > clusters - next) return false;
         next += inst.cluster_count;
         if (ownsMesh && inst.entity_id == entity) continue;
@@ -90,10 +91,12 @@ bool VisitCasters(std::span<const InstanceData> instances, std::span<const u32> 
         if (!faces) continue;
         const float scale = volume ? RadiusScale(inst.world_matrix) : 0.f;
         for (u32 c = inst.cluster_start; c < next; ++c) {
+            if (owner >= indices.size()) return false;
+            const auto meshlet = indices[owner] + (c - inst.cluster_start);
             u32 mask = faces;
             if (volume) {
-                if (c >= indices.size() || indices[c] >= meshlets.size()) return false;
-                const auto& m = meshlets[indices[c]];
+                if (meshlet >= meshlets.size()) return false;
+                const auto& m = meshlets[meshlet];
                 // The merged meshlet's padding carries a verified, outward-
                 // rounded radius for rigid geometry. Deforming or unchecked
                 // clusters conservatively inherit their instance's face set.
@@ -103,7 +106,7 @@ bool VisitCasters(std::span<const InstanceData> instances, std::span<const u32> 
                     mask &= volume->Faces(center, std::bit_cast<float>(m.padding) * scale);
                 }
             }
-            if (mask && !emit(c, mask)) return false;
+            if (mask && !emit(owner, meshlet, mask)) return false;
         }
     }
     return next == clusters;

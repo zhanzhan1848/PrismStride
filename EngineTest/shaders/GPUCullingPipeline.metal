@@ -14,9 +14,9 @@ struct InstanceData {
     uint cluster_start;                      // 4 bytes at offset 136
     uint cluster_count;                      // 4 bytes at offset 140
     uint cluster_map_base;                   // 4 bytes at offset 144
-    uint padding;                           // 4 bytes at offset 148
+    uint meshlet_base;                      // 4 bytes at offset 148
     uint padding1;                           // 4 bytes at offset 152 (extra padding for 16-byte alignment)
-    uint padding2;                           // 4 bytes at offset 156 (extra padding for alignment)
+    uint source_instance_index;               // 4 bytes at offset 156 (extra padding for alignment)
     packed_float3 bounds_center;             // 12 bytes at offset 160
     uint bounds_center_padding;              // 4 bytes at offset 172 (padding to match C++ 16-byte simd_float3)
     float bounds_radius;                     // 4 bytes at offset 176
@@ -276,7 +276,7 @@ kernel void stage0_reset_all_buffers(
     // CRITICAL FIX: Ensure visible_cluster_list is properly cleared
     // This prevents stale data from being used in rendering
     if (idx < uniforms.cluster_count && idx < MAX_CLUSTERS) {
-        visible_cluster_list[idx] = 0; // Clear to 0, not 0xFFFFFFFF
+        visible_cluster_list[2*idx] = visible_cluster_list[2*idx+1] = 0; // Clear to 0, not 0xFFFFFFFF
     }
 }
 
@@ -507,7 +507,6 @@ inline float4 magnitude_bound(float4x4 m, float4 p) {
 
 kernel void stage4_cluster_expansion(
     device const InstanceVisibility* instance_visibility [[buffer(1)]],
-    device const uint4* cluster_map [[buffer(12)]], // global meshlet, instance, material, reserved
     device const InstanceData* instances [[buffer(0)]],
     device const MeshletData* meshlets [[buffer(11)]], // NEW: Global meshlet buffer for backface culling
     device ClusterVisibility* cluster_visibility [[buffer(4)]],
@@ -524,7 +523,12 @@ kernel void stage4_cluster_expansion(
     uint write_pos = 0;
     if (batch) {
         if (global_id.x >= uniforms.cluster_count) return;
-        first_instance = cluster_map[global_id.x].y;
+        uint high = end_instance;
+        while (first_instance + 1u < high) {
+            uint mid = (first_instance + high) / 2u;
+            if (instances[mid].cluster_start <= global_id.x) first_instance = mid;
+            else high = mid;
+        }
         end_instance = first_instance + 1u;
         write_pos = global_id.x;
     } else if (global_id.x != 0) {
@@ -549,7 +553,7 @@ kernel void stage4_cluster_expansion(
 
         const uint first = batch ? global_id.x : global_cluster_base;
         const uint end = batch ? global_id.x + 1u : global_cluster_base + cluster_count;
-        for (uint cluster_map_idx = first; cluster_map_idx < end; cluster_map_idx++) {
+        for (uint flat_id = first; flat_id < end; flat_id++) {
             float3 cluster_world_center = float3(instance.bounds_center);
             float cluster_bounds_radius = instance.bounds_radius;
             bool cluster_visible = true;
@@ -558,13 +562,11 @@ kernel void stage4_cluster_expansion(
             float backface_cos_angle_val = 0.0;
             float backface_cutoff_val = 0.0;
 
-            // Binding 12 is the draw's global map, with zero a valid meshlet.
-            // An unavailable map may be bound to a one-row placeholder.
+            const uint meshlet_id = instance.meshlet_base + (flat_id - global_cluster_base);
             if (uniforms.total_meshlet_count != 0u) {
-                const uint4 entry = cluster_map[cluster_map_idx];
-                if (entry.y == instance_id && entry.x < uniforms.total_meshlet_count) {
-                    actual_meshlet_id = entry.x;
-                    const device MeshletData& meshlet = meshlets[entry.x];
+                if (meshlet_id < uniforms.total_meshlet_count) {
+                    actual_meshlet_id = meshlet_id;
+                    const device MeshletData& meshlet = meshlets[meshlet_id];
                     const float3 center(meshlet.center[0], meshlet.center[1], meshlet.center[2]);
                     const float4 world_center = instance.world_matrix * float4(center, 1.0);
                     // Bound clip X, Y and W directly from the verified local
@@ -623,7 +625,7 @@ kernel void stage4_cluster_expansion(
                     debug_buffer[debug_idx].distance_to_camera = abs(view_center.z);
                     debug_buffer[debug_idx].is_visible = cluster_visible ? 1 : 0; // 🔥 FIX: Use actual visibility
                     debug_buffer[debug_idx].instance_id = instance_id;
-                    debug_buffer[debug_idx].cluster_id = cluster_map_idx;
+                    debug_buffer[debug_idx].cluster_id = flat_id;
                     debug_buffer[debug_idx].culling_reason = culling_reason;
 
                     // 🔥 FIX: Include frustum plane info for cluster-level frustum culling
@@ -652,10 +654,10 @@ kernel void stage4_cluster_expansion(
                 }
 
                 // Mark as visible for now - occlusion culling can disable later if needed
-                // Use cluster_map index for rendering pipeline compatibility
+
                 cluster_visibility[write_pos].is_visible = 1;
-                cluster_visibility[write_pos].cluster_index = cluster_map_idx; // Use cluster_map index
-                cluster_visibility[write_pos].instance_index = instance_id;
+                cluster_visibility[write_pos].cluster_index = meshlet_id;
+                cluster_visibility[write_pos].instance_index = batch ? instance.source_instance_index : instance_id;
                 cluster_visibility[write_pos].lod_level = lod_level;
                 cluster_visibility[write_pos].frame_index = uniforms.frame_index;
                 cluster_visibility[write_pos].cluster_center = packed_float3(cluster_world_center);  // 🔥 NEW: Store cluster center
@@ -758,7 +760,7 @@ kernel void stage6_compact_visible_list(
     bool has_valid_index = cluster_visibility[idx].cluster_index != 0xFFFFFFFF;
 
     // Additional validation: ensure cluster_index is within reasonable bounds
-    bool has_safe_index = cluster_visibility[idx].cluster_index < uniforms.cluster_count;
+    bool has_safe_index = uniforms.total_meshlet_count == 0 || cluster_visibility[idx].cluster_index < uniforms.total_meshlet_count;
 
     if (is_visible && has_valid_index && has_safe_index) {
         // Reserve space in the output list
@@ -766,7 +768,8 @@ kernel void stage6_compact_visible_list(
 
         // Safety check to prevent buffer overflow
         if (write_pos < uniforms.cluster_count && write_pos < MAX_CLUSTERS) {
-            visible_cluster_list[write_pos] = uniforms.global_cluster_base + cluster_visibility[idx].cluster_index;
+            visible_cluster_list[2*write_pos] = cluster_visibility[idx].instance_index;
+            visible_cluster_list[2*write_pos+1] = cluster_visibility[idx].cluster_index;
         }
     }
 }
@@ -789,7 +792,7 @@ kernel void stage6_compact_stable(
     uint limit = min(first + width, total);
     uint count = 0;
     for (uint i = first; i < limit; ++i) {
-        if (rows[i].is_visible && rows[i].cluster_index < uniforms.cluster_count) ++count;
+        if (rows[i].is_visible && rows[i].cluster_index < (uniforms.total_meshlet_count ? uniforms.total_meshlet_count : 0xffffffffu)) ++count;
     }
     offsets[lane] = count;
     threadgroup_barrier(mem_flags::mem_threadgroup);
@@ -806,8 +809,11 @@ kernel void stage6_compact_stable(
     uint dst = offsets[lane];
     for (uint i = first; i < limit; ++i) {
         uint id = rows[i].cluster_index;
-        if (rows[i].is_visible && id < uniforms.cluster_count)
-            visible_cluster_list[dst++] = uniforms.global_cluster_base + id;
+        if (rows[i].is_visible && id < (uniforms.total_meshlet_count ? uniforms.total_meshlet_count : 0xffffffffu)) {
+            visible_cluster_list[2*dst] = rows[i].instance_index;
+            visible_cluster_list[2*dst+1] = id;
+            ++dst;
+        }
     }
 }
 

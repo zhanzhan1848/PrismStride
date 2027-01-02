@@ -5743,9 +5743,6 @@ void TestVulkanSponzaRenderGraph::Run() {
                         draw.GetGlobalMeshletVerticesBuffer(), 0, 4, 0, handles::INVALID_RESOURCE},
                     {"meshlet_triangles", "ddgi_sc_writer_meshlet_triangles.raw",
                         draw.GetGlobalMeshletTrianglesBuffer(), 0, 1, 0, handles::INVALID_RESOURCE},
-                    {"cluster_map", "ddgi_sc_writer_cluster_map.raw",
-                        draw.GetClusterMapBuffer(), 0, 16, draw.GetClusterMapEntryCount(),
-                        handles::INVALID_RESOURCE},
                     {"instances", "ddgi_sc_writer_instances.raw",
                         draw.GetGlobalInstanceDataBuffer(), 0, 192, 0, handles::INVALID_RESOURCE},
                     {"materials", "ddgi_sc_writer_materials.raw",
@@ -6066,8 +6063,7 @@ void TestVulkanSponzaRenderGraph::Run() {
                          << source.rawFile << "\",\"bytes\":" << source.bytes
                          << ",\"resource_handle\":" << source.handle
                          << ",\"stride\":" << source.stride;
-                    if (std::strcmp(source.key, "meshlets") == 0 ||
-                        std::strcmp(source.key, "cluster_map") == 0) {
+                    if (std::strcmp(source.key, "meshlets") == 0) {
                         meta << ",\"valid_count\":" << source.validCount;
                     }
                     meta << '}';

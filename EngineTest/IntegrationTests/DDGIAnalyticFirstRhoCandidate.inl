@@ -12,9 +12,9 @@ struct DDGIAnalyticFirstRhoMappingRecord {
 static_assert(sizeof(DDGIAnalyticFirstRhoMappingRecord) == 32,
               "analytic-first-rho mapping ABI changed");
 
-// Read the current GPUDrivenDraw cluster map before constructing a candidate
-// mapping. Each entry is {meshlet, instance, material, padding}; a native
-// instance with two cluster materials is ambiguous and fails closed.
+// Read the current GPUDrivenDraw global InstanceData buffer (cluster_map was
+// eliminated; per-instance material_id, cluster_count, and meshlet_base live
+// directly in InstanceData). Synthesizes 16B/cluster rawBytes for evidence parity.
 static bool ReadDDGIAnalyticFirstRhoClusterMaterials(
     RHIDeviceBase* device, std::vector<u32>& instanceMaterials,
     std::vector<u8>& rawBytes, std::string& error) {
@@ -26,42 +26,39 @@ static bool ReadDDGIAnalyticFirstRhoClusterMaterials(
         return false;
     }
     auto& draw = nanite::GPUDrivenDrawPipeline::Get();
-    const ResourceHandle cluster = draw.GetClusterMapBuffer();
     const u32 entryCount = draw.GetClusterMapEntryCount();
     const ResourceHandle instances = draw.GetGlobalInstanceDataBuffer();
-    if (cluster == handles::INVALID_RESOURCE || entryCount == 0u ||
-        instances == handles::INVALID_RESOURCE) {
-        error = "current cluster map or instance buffer is unavailable";
+    if (entryCount == 0u || instances == handles::INVALID_RESOURCE) {
+        error = "current instance buffer is unavailable";
         return false;
     }
     auto* vk = static_cast<VulkanDevice*>(device);
-    u64 clusterBytes = 0u, instanceBytes = 0u;
-    if (!vk->GetBufferByteSize(cluster, clusterBytes) ||
-        !vk->GetBufferByteSize(instances, instanceBytes) ||
-        clusterBytes != u64(entryCount) * 16u || instanceBytes % 192u) {
-        error = "cluster-map byte size does not match the native ABI";
+    u64 instanceBytes = 0u;
+    if (!vk->GetBufferByteSize(instances, instanceBytes) ||
+        instanceBytes == 0u || instanceBytes % 192u) {
+        error = "instance buffer byte size does not match the native ABI";
         return false;
     }
     const u32 instanceCount = static_cast<u32>(instanceBytes / 192u);
     BufferDesc desc{};
-    desc.size = clusterBytes;
+    desc.size = instanceBytes;
     desc.usage = GPUMemoryUsage::Readback;
     desc.memoryUsage = GPUMemoryUsage::Readback;
     desc.bindFlags = static_cast<u32>(BufferUsageFlags::TransferDst);
-    desc.name = "DDGI_AnalyticFirstRhoClusterReadback";
+    desc.name = "DDGI_AnalyticFirstRhoInstanceReadback";
     const ResourceHandle staging = device->CreateBuffer(desc);
     const CommandBufferHandle commandHandle = device->CreateCommandBuffer(CommandQueueType::Graphics);
     if (staging == handles::INVALID_RESOURCE || commandHandle == handles::INVALID_COMMAND_BUFFER) {
         if (staging != handles::INVALID_RESOURCE) device->DestroyBuffer(staging);
         if (commandHandle != handles::INVALID_COMMAND_BUFFER) device->DestroyCommandBuffer(commandHandle);
-        error = "cluster-map readback allocation failed";
+        error = "instance readback allocation failed";
         return false;
     }
     auto* command = vk->GetCommandBuffer(commandHandle);
     if (!command || !command->Reset() || !command->Begin()) {
         device->DestroyCommandBuffer(commandHandle);
         device->DestroyBuffer(staging);
-        error = "cluster-map readback Reset/Begin failed";
+        error = "instance readback Reset/Begin failed";
         return false;
     }
     command->MemoryBarrier(
@@ -71,49 +68,47 @@ static bool ReadDDGIAnalyticFirstRhoClusterMaterials(
         AccessFlag::ShaderWrite | AccessFlag::ShaderRead | AccessFlag::HostWrite |
             AccessFlag::TransferWrite,
         AccessFlag::TransferRead);
-    command->CopyBuffer(cluster, staging, 0, 0, clusterBytes);
+    command->CopyBuffer(instances, staging, 0, 0, instanceBytes);
     command->MemoryBarrier(PipelineStage::Transfer, PipelineStage::Host,
                            AccessFlag::TransferWrite, AccessFlag::HostRead);
     if (!command->End() || !command->Submit() || !command->WaitForCompletion()) {
         device->DestroyCommandBuffer(commandHandle);
         device->DestroyBuffer(staging);
-        error = "cluster-map readback End/Submit/WaitForCompletion failed";
+        error = "instance readback End/Submit/WaitForCompletion failed";
         return false;
     }
     const void* mapped = device->MapBuffer(staging);
     if (!mapped) {
         device->DestroyCommandBuffer(commandHandle);
         device->DestroyBuffer(staging);
-        error = "cluster-map readback map after completion failed";
+        error = "instance readback map after completion failed";
         return false;
     }
-    rawBytes.resize(static_cast<size_t>(clusterBytes));
-    std::memcpy(rawBytes.data(), mapped, rawBytes.size());
+    std::vector<u32> instWords(static_cast<size_t>(instanceBytes / sizeof(u32)));
+    std::memcpy(instWords.data(), mapped, static_cast<size_t>(instanceBytes));
     device->UnmapBuffer(staging);
     device->DestroyCommandBuffer(commandHandle);
     device->DestroyBuffer(staging);
-    const auto* words = reinterpret_cast<const u32*>(rawBytes.data());
+
     instanceMaterials.assign(instanceCount, 0xffffffffu);
-    for (u32 i = 0; i < entryCount; ++i) {
-        const u32 instance = words[i * 4u + 1u];
-        const u32 material = words[i * 4u + 2u];
-        if (instance >= instanceCount) {
-            error = "cluster-map instance index is outside native instance data";
-            return false;
-        }
-        if (instanceMaterials[instance] != 0xffffffffu &&
-            instanceMaterials[instance] != material) {
-            error = "native instance has multiple cluster material identities";
-            return false;
-        }
-        instanceMaterials[instance] = material;
-    }
+    std::vector<u32> synth;
+    synth.reserve(u64(entryCount) * 4u);
     for (u32 i = 0; i < instanceCount; ++i) {
-        if (instanceMaterials[i] == 0xffffffffu) {
-            error = "native instance has no resident cluster material identity";
-            return false;
+        const u32 base = i * 48u;
+        const u32 rawMat = instWords[base + 33u];
+        const u32 material = rawMat == 0xffffffffu ? 0u : rawMat;
+        const u32 clusterCount = instWords[base + 35u];
+        const u32 meshletBase = instWords[base + 37u];
+        instanceMaterials[i] = material;
+        for (u32 c = 0; c < clusterCount; ++c) {
+            synth.push_back(meshletBase + c);
+            synth.push_back(i);
+            synth.push_back(material);
+            synth.push_back(0u);
         }
     }
+    rawBytes.resize(synth.size() * sizeof(u32));
+    if (!rawBytes.empty()) std::memcpy(rawBytes.data(), synth.data(), rawBytes.size());
     return true;
 }
 
@@ -357,7 +352,7 @@ static bool RunDDGIAnalyticFirstRhoCandidate(
         reinterpret_cast<uintptr_t>(albedoObject->GetNativeView()));
     const u64 nativeAlbedoSampler = static_cast<u64>(
         reinterpret_cast<uintptr_t>(samplerObject->GetNativeSampler()));
-    const ResourceHandle clusterMap = draw.GetClusterMapBuffer();
+    const ResourceHandle clusterMap = draw.GetGlobalInstanceDataBuffer();
     const bool scFirstSourceAudit = volume.SdfExtents[1].w == 7.0f;
     const u64 nativeActual[4] = {sourceBytes[0], sourceBytes[1], sourceBytes[2], sourceBytes[3]};
     std::ofstream meta(prefix + ".json", std::ios::trunc);

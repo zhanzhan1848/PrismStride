@@ -1360,9 +1360,9 @@ static nanite::SDFVoxelizationInput VoxelizationInput(const nanite::GPUDrivenDra
     const char* tiles = std::getenv("PRIMAL_SDF_VOXEL_TILES");
     if (tiles && std::strcmp(tiles, "0") == 0) return {};
     const auto& instances = snapshot->ActiveInstances();
-    auto indices = draw.GetClusterMeshletIndices();
-    if (indices.size() < snapshot->ActiveClusterCount()) return {};
-    return {instances, draw.GetVoxelizationMeshlets(*snapshot), indices.first(snapshot->ActiveClusterCount()),
+    auto indices = draw.GetInstanceMeshletBases();
+    if (indices.size() < instances.size()) return {};
+    return {instances, draw.GetVoxelizationMeshlets(*snapshot), indices.first(instances.size()),
             snapshot, draw.GetMeshletRevision(), PatchSceneTransforms()};
 }
 
@@ -1573,8 +1573,6 @@ static void CaptureDrawGBuffer(rhi::RHIDeviceBase* device, rhi::RHICommandBuffer
     // allocations may have spare capacity. Copy only the uploaded valid prefix.
     lumencompare::BufferSlice(device, cmd, "GI.GBuffer", "draw-instances",
         draw.GetGlobalInstanceDataBuffer(), 0, u64(snapshot->GetInstanceCount()) * sizeof(InstanceData));
-    lumencompare::BufferSlice(device, cmd, "GI.GBuffer", "draw-cluster-map",
-        draw.GetClusterMapBuffer(), 0, u64(draw.GetClusterMapEntryCount()) * sizeof(nanite::ClusterMapEntry));
     const auto table = draw.GetMaterialDataBuffer();
     const u64 rowBytes = u64(draw.GetBoundMaterialCount()) * 12 * sizeof(u32);
     if (rowBytes && table != rhi::handles::INVALID_RESOURCE)
@@ -3803,12 +3801,10 @@ void StandardRenderPipeline::InitializeSubsystems() {
         voxResources.meshlet_buffer = gpuDraw.GetGlobalMeshletBuffer();
         voxResources.meshlet_vertices_buffer = gpuDraw.GetGlobalMeshletVerticesBuffer();
         voxResources.meshlet_triangles_buffer = gpuDraw.GetGlobalMeshletTrianglesBuffer();
-        voxResources.cluster_map_buffer = gpuDraw.GetClusterMapBuffer();
         voxResources.instance_data_buffer = gpuDraw.GetGlobalInstanceDataBuffer();
         voxResources.num_instances = 0;
         PRIMAL_LOG_STREAM(Error, "Render") << "[SDF_INIT] vb=" << voxResources.vertex_buffer
                   << " mb=" << voxResources.meshlet_buffer
-                  << " cmb=" << voxResources.cluster_map_buffer
                   << " ready_before=" << globalSDF.IsVoxelizationReady() << std::endl;
         globalSDF.InitVoxelization(voxResources);
         PRIMAL_LOG_STREAM(Error, "Render") << "[SDF_INIT] ready_after=" << globalSDF.IsVoxelizationReady() << std::endl;
@@ -6248,7 +6244,7 @@ id::id_type StandardRenderPipeline::RegisterMeshPart(id::id_type geometry_conten
         geometry_content_id, albedo_id, normal_id, orm_id, eid);
 
     // [PassDebugView 排查] 编辑器材质接线：有 albedo 纹理的实体注册进
-    // Nanite 材质数组（记录+层），cluster map materialID 随之生效 ——
+    // Nanite 材质数组（记录+层），实例表 materialID 随之生效 ——
     // 否则 pass 视图 albedo 只能显示白模。失败安全：返回 0 = 白模。
     // 纹理句柄取 forward 路径已解析的同一句柄，保证 off/albedo 两路一致。
     u32 gpu_material_id = 0;
@@ -6586,11 +6582,11 @@ bool StandardRenderPipeline::ResolvePassDebugViewSource(
     rendergraph::RGResourceHandle& out_source,
     rendergraph::RGResourceHandle& out_id,
     rendergraph::RGResourceHandle& out_depth,
-    rhi::ResourceHandle& out_cluster_map,
+    rhi::ResourceHandle& out_instances,
     rhi::ResourceHandle& out_aux_buffer,
     u32& out_aux_count) {
     auto& gpuDraw = nanite::GPUDrivenDrawPipeline::Get();
-    // 副输入（所有视图静态引用）：GBuffer 深度 + 可见性缓冲 + cluster map
+    // 副输入（所有视图静态引用）：GBuffer 深度 + 可见性缓冲 + 实例表
     // storage buffer。缺失视为不可用。
     if (!gpuDraw.IsInitialized()) {
         PRIMAL_LOG_STREAM(Info, "Render") << "[PassDebugView] unavailable: gpuDraw not initialized" << std::endl;
@@ -6598,8 +6594,8 @@ bool StandardRenderPipeline::ResolvePassDebugViewSource(
     }
     const ResourceHandle depth = gpuDraw.GetGBufferDepthSampleable();
     const ResourceHandle visBuf = gpuDraw.GetVisibilityBuffer();
-    const ResourceHandle clusterMap = gpuDraw.GetClusterMapBuffer();
-    // depth/vis 是着色器静态引用的硬要求；cluster map 允许缺席（流式场景
+    const ResourceHandle instanceBuffer = gpuDraw.GetGlobalInstanceDataBuffer();
+    // depth/vis 是着色器静态引用的硬要求；实例表 允许缺席（流式场景
     // 可能暂缺）——模块用哑缓冲兜底，ClusterID/MeshID 视图退化为偏红提示。
     if (depth == handles::INVALID_RESOURCE || visBuf == handles::INVALID_RESOURCE) {
         PRIMAL_LOG_STREAM(Info, "Render")
@@ -6610,7 +6606,7 @@ bool StandardRenderPipeline::ResolvePassDebugViewSource(
     }
     out_depth = graph.ImportResource("PassDebug_GBufferDepth", depth);
     out_id = graph.ImportResource("PassDebug_VisibilityBuffer", visBuf);
-    out_cluster_map = clusterMap;
+    out_instances = instanceBuffer;
 
     const auto view = static_cast<PassDebugView>(debug_view_);
     if (strict_debug_capture_) {
@@ -6627,7 +6623,7 @@ bool StandardRenderPipeline::ResolvePassDebugViewSource(
         // Strict editor captures use RWCB, where the draw has already recorded.
         if (view >= PassDebugView::Visibility && view <= PassDebugView::MeshID) {
             if (!recorded_nanite_draw_ || gpuDraw.GetResults().visibility_buffer != visBuf) return false;
-            if (view != PassDebugView::Visibility && clusterMap == handles::INVALID_RESOURCE) return false;
+            if (view != PassDebugView::Visibility && instanceBuffer == handles::INVALID_RESOURCE) return false;
         }
     }
     switch (view) {
@@ -7012,7 +7008,6 @@ bool StandardRenderPipeline::BuildRenderGraph(ResourceHandle backBuffer, u32 cbI
                     voxResources.meshlet_buffer = gpuDraw.GetGlobalMeshletBuffer();
                     voxResources.meshlet_vertices_buffer = gpuDraw.GetGlobalMeshletVerticesBuffer();
                     voxResources.meshlet_triangles_buffer = gpuDraw.GetGlobalMeshletTrianglesBuffer();
-                    voxResources.cluster_map_buffer = gpuDraw.GetClusterMapBuffer();
                     voxResources.instance_data_buffer = gpuDraw.GetGlobalInstanceDataBuffer();
                     voxResources.num_instances = static_cast<u32>(data.scene_snapshot->ActiveInstances().size());
                     globalSDF.SetVoxelizationResources(voxResources);
@@ -8460,13 +8455,13 @@ bool StandardRenderPipeline::BuildRenderGraph(ResourceHandle backBuffer, u32 cbI
     // 解析失败（pass 未启用/内容未就绪）回退正常链并只提示一次。
     bool passDebugActive = false;
     RGResourceHandle pdSource{}, pdId{}, pdDepth{};
-    ResourceHandle pdClusterMap{handles::INVALID_RESOURCE};
+    ResourceHandle pdInstances{handles::INVALID_RESOURCE};
     ResourceHandle pdAuxBuffer{handles::INVALID_RESOURCE};
     u32 pdAuxCount = 0;
     if (debug_view_ != static_cast<u32>(PassDebugView::Off) &&
         pass_debug_view_module_ && pass_debug_view_module_->IsInitialized()) {
         passDebugActive = ResolvePassDebugViewSource(graph, cbIdx, deferredOut, fusionOut, fuseGI,
-                                                     pdSource, pdId, pdDepth, pdClusterMap,
+                                                     pdSource, pdId, pdDepth, pdInstances,
                                                      pdAuxBuffer, pdAuxCount);
         if (!passDebugActive && !debug_view_fallback_warned_) {
             debug_view_fallback_warned_ = true;
@@ -8481,7 +8476,7 @@ bool StandardRenderPipeline::BuildRenderGraph(ResourceHandle backBuffer, u32 cbI
         dvIn.source_rg = pdSource;
         dvIn.id_rg = pdId;
         dvIn.depth_rg = pdDepth;
-        dvIn.cluster_map_buffer = pdClusterMap;
+        dvIn.instance_buffer = pdInstances;
         dvIn.aux_buffer = pdAuxBuffer;
         dvIn.aux_count = pdAuxCount;
         dvIn.backbuffer_rg = graph.ImportResource("BackBuffer", backBuffer);
@@ -8495,7 +8490,7 @@ bool StandardRenderPipeline::BuildRenderGraph(ResourceHandle backBuffer, u32 cbI
         // 近远平面：引擎约定 0.1/1000（SSAOFilter.metal 同值）； Depth 视图线性化用。
         dvIn.near_plane = 0.1f;
         dvIn.far_plane = 1000.0f;
-                dvIn.cluster_count = nanite::GPUDrivenDrawPipeline::Get().GetClusterMapEntryCount();
+                dvIn.instance_count = nanite::GPUDrivenDrawPipeline::Get().GetMergedInstanceCount();
                 dvIn.output_format = current_output_format_;
                 pass_debug_view_module_->AddPass(graph, dvIn);
         finalOutputNode = dvIn.backbuffer_rg;
@@ -10255,7 +10250,6 @@ void StandardRenderPipeline::RenderWithCommandBuffer(
             voxResources.meshlet_buffer = gpuDraw.GetGlobalMeshletBuffer();
             voxResources.meshlet_vertices_buffer = gpuDraw.GetGlobalMeshletVerticesBuffer();
             voxResources.meshlet_triangles_buffer = gpuDraw.GetGlobalMeshletTrianglesBuffer();
-            voxResources.cluster_map_buffer = gpuDraw.GetClusterMapBuffer();
             voxResources.instance_data_buffer = gpuDraw.GetGlobalInstanceDataBuffer();
             voxResources.num_instances = scene_snapshot_ ? static_cast<u32>(scene_snapshot_->ActiveInstances().size()) : 0;
             globalSDF.SetVoxelizationResources(voxResources);
@@ -11821,7 +11815,7 @@ void StandardRenderPipeline::RenderWithCommandBuffer(
         if (debug_view_ != static_cast<u32>(PassDebugView::Off) &&
             pass_debug_view_module_ && pass_debug_view_module_->IsInitialized()) {
             RGResourceHandle pdSource{}, pdId{}, pdDepth{};
-            ResourceHandle pdClusterMap{handles::INVALID_RESOURCE};
+            ResourceHandle pdInstances{handles::INVALID_RESOURCE};
             ResourceHandle pdAuxBuffer{handles::INVALID_RESOURCE};
             u32 pdAuxCount = 0;
             const auto passView = static_cast<PassDebugView>(debug_view_);
@@ -11830,13 +11824,13 @@ void StandardRenderPipeline::RenderWithCommandBuffer(
                  ((passView == PassDebugView::SPGI || passView == PassDebugView::SPGIRaw) &&
                   !spgiOut.gi_output.IsValid()));
             if (!sourceMissing && ResolvePassDebugViewSource(graph, cbIdx, deferredOut, fusionOut, fuseGI,
-                                           pdSource, pdId, pdDepth, pdClusterMap,
+                                           pdSource, pdId, pdDepth, pdInstances,
                                            pdAuxBuffer, pdAuxCount)) {
                 PassDebugViewInputs dvIn;
                 dvIn.source_rg = pdSource;
                 dvIn.id_rg = pdId;
                 dvIn.depth_rg = pdDepth;
-                dvIn.cluster_map_buffer = pdClusterMap;
+                dvIn.instance_buffer = pdInstances;
                 dvIn.aux_buffer = pdAuxBuffer;
                 dvIn.aux_count = pdAuxCount;
                 dvIn.backbuffer_rg = graph.ImportResource("BackBuffer", target);
@@ -11849,7 +11843,7 @@ void StandardRenderPipeline::RenderWithCommandBuffer(
                 dvIn.proj = proj_matrix_;
                 dvIn.near_plane = 0.1f;
                 dvIn.far_plane = 1000.0f;
-                dvIn.cluster_count = gpuDraw.GetClusterMapEntryCount();
+                dvIn.instance_count = gpuDraw.GetMergedInstanceCount();
                 // BackBuffer 实际格式（RGBA16F 离屏 RT 需要对应管线变体）。
                 dvIn.output_format = targetDesc.format;
                 pass_debug_view_module_->AddPass(graph, dvIn);

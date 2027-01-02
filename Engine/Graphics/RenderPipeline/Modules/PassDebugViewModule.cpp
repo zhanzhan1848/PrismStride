@@ -14,7 +14,7 @@ using namespace rhi;
 namespace {
 // UBO 布局（std140 / Metal constant 逐字段对齐）：
 //   mat4 inv_view_proj;  mat4 proj;  vec4 misc;  vec4 misc2;
-// misc  = { near_plane, far_plane, view(mode), cluster_count }
+// misc  = { near_plane, far_plane, view(mode), instance_count }
 // misc2 = { render_width, render_height, 0, 0 }
 constexpr u32 kParamBufferSize = sizeof(math::m4x4) * 2 + sizeof(math::v4) * 2;
 
@@ -110,7 +110,7 @@ void UpdateDesc(RHIDeviceBase* device, DescriptorSetHandle set, const DescData* 
 struct alignas(16) PassDebugParamsGpu {
     math::m4x4 inv_view_proj;
     math::m4x4 proj;
-    math::v4 misc;   // x=near, y=far, z=view, w=cluster_count
+    math::v4 misc;   // x=near, y=far, z=view, w=instance_count
     math::v4 misc2;  // x=width, y=height
 };
 static_assert(sizeof(PassDebugParamsGpu) == 160, "PassDebugParamsGpu must mirror the shader UBO layout");
@@ -129,7 +129,7 @@ bool PassDebugViewModule::Initialize(RHIDeviceBase* device) {
     //   1 Sampler           — Vulkan 组合采样（Metal 忽略，用 constexpr sampler）
     //   2 UniformBuffer     — PassDebugParams
     //   3 SampledImage      — 深度纹理（线性化 + 背景判定）
-    //   4 StorageBuffer     — cluster map（按可见簇读取 meshlet 和 instance）
+    //   4 StorageBuffer     — 实例表（按可见簇读取 meshlet 和 instance）
     //   5 CombinedImageSampler — uint 源（可见性缓冲；GLSL usampler2D 的
     //     SPIR-V 契约是组合图像采样器，对齐 VisibilityBufferResolve 先例）
     DescriptorSetLayoutBinding bindings[] = {
@@ -160,7 +160,7 @@ bool PassDebugViewModule::Initialize(RHIDeviceBase* device) {
     ubDesc.bindFlags = (u32)BufferUsageFlags::Uniform;
     for (int i = 0; i < 3; ++i) param_buffer_[i] = device->CreateBuffer(ubDesc);
 
-    // 哑 cluster map 兜底（64B 零填 storage）：流式场景 cluster map 可能
+    // 哑 实例表 兜底（64B 零填 storage）：流式场景 实例表 可能
     // 暂缺，binding 4 仍需合法绑定；FS 反查不到退化为 meshlet 哈希色。
     // Dynamic（Metal shared storage，创建必成功）——Immutable 在部分驱动
     // 组合下创建失败会让绑定变 INVALID，Metal 丢弃整个 draw 输出黑屏。
@@ -344,7 +344,7 @@ void PassDebugViewModule::AddPass(rendergraph::RenderGraph& graph, const PassDeb
         p.proj = inputs.proj;
         p.misc = math::v4{inputs.near_plane, inputs.far_plane,
                           static_cast<f32>(static_cast<u32>(inputs.view)),
-                          inputs.cluster_map_buffer == handles::INVALID_RESOURCE ? 0.f : static_cast<f32>(inputs.cluster_count)};
+                          inputs.instance_buffer == handles::INVALID_RESOURCE ? 0.f : static_cast<f32>(inputs.instance_count)};
         p.misc2 = math::v4{static_cast<f32>(inputs.render_width),
                            static_cast<f32>(inputs.render_height),
                            // [F3-V2 2026-09-20] z = GI HDR 视图（spgi/spgi_raw/
@@ -425,8 +425,8 @@ void PassDebugViewModule::AddPass(rendergraph::RenderGraph& graph, const PassDeb
                 {1, DescriptorType::Sampler,        handles::INVALID_RESOURCE,     default_sampler_},
                 {2, DescriptorType::UniformBuffer,  param_buffer_[cbIdx],          handles::INVALID_SAMPLER},
                 {3, DescriptorType::SampledImage,   depthHandle,                   handles::INVALID_SAMPLER},
-                {4, DescriptorType::StorageBuffer,  inputs.cluster_map_buffer != handles::INVALID_RESOURCE
-                                                        ? inputs.cluster_map_buffer : fallback_buffer_,
+                {4, DescriptorType::StorageBuffer,  inputs.instance_buffer != handles::INVALID_RESOURCE
+                                                        ? inputs.instance_buffer : fallback_buffer_,
                                                                                     handles::INVALID_SAMPLER},
                 {5, DescriptorType::CombinedImageSampler, idTexHandle,             default_sampler_},
                 {6, DescriptorType::StorageBuffer,  inputs.aux_buffer != handles::INVALID_RESOURCE
@@ -479,11 +479,11 @@ void PassDebugViewModule::DrawInline(rhi::RHICommandBuffer* cmd,
                                      rhi::ResourceHandle src,
                                      rhi::ResourceHandle depth,
                                      rhi::ResourceHandle idTex,
-                                     rhi::ResourceHandle clusterMap,
+                                     rhi::ResourceHandle instanceBuffer,
                                      PassDebugView view,
                                      u32 width, u32 height,
                                      f32 near_p, f32 far_p,
-                                     u32 cluster_count, u32 cbIdx) {
+                                     u32 instance_count, u32 cbIdx) {
     if (pipeline_ == handles::INVALID_PIPELINE || cmd == nullptr) return;
     const u32 slot = cbIdx % 3;
 
@@ -491,12 +491,12 @@ void PassDebugViewModule::DrawInline(rhi::RHICommandBuffer* cmd,
     if (auto* m = device_->MapBuffer(param_buffer_[slot])) {
         PassDebugParamsGpu* p = static_cast<PassDebugParamsGpu*>(m);
         p->misc = math::v4{near_p, far_p, static_cast<f32>(static_cast<u32>(view)),
-                           clusterMap == handles::INVALID_RESOURCE ? 0.f : static_cast<f32>(cluster_count)};
+                           instanceBuffer == handles::INVALID_RESOURCE ? 0.f : static_cast<f32>(instance_count)};
         p->misc2 = math::v4{static_cast<f32>(width), static_cast<f32>(height), 0.f, 0.f};
         device_->UnmapBuffer(param_buffer_[slot]);
     }
 
-    ResourceHandle cmap = clusterMap != handles::INVALID_RESOURCE ? clusterMap
+    ResourceHandle cmap = instanceBuffer != handles::INVALID_RESOURCE ? instanceBuffer
                                                                   : fallback_buffer_;
     DescData params[] = {
         {0, DescriptorType::SampledImage,   src,              handles::INVALID_SAMPLER},

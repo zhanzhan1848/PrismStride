@@ -652,7 +652,7 @@ bool GlobalSDF::InitVoxelization(const SDFVoxelizationResources& resources) {
     // Create descriptor set layout
     // Metal: texture(0) = SDF output, buffer(0..8) = cascade, geometry, tiles and nearest pairs
     //        (Metal has separate texture/buffer namespaces — indices can overlap)
-    // WebGPU/Vulkan: single namespace. D3D12 retains its original 8 bindings.
+    // WebGPU/Vulkan/D3D12 share binding numbers.
     bool isDawn = (device_->GetPlatform() == rhi::RHIPlatform::Dawn ||
                    device_->GetPlatform() == rhi::RHIPlatform::Vulkan ||
                    device_->GetPlatform() == rhi::RHIPlatform::D3D12);
@@ -667,7 +667,6 @@ bool GlobalSDF::InitVoxelization(const SDFVoxelizationResources& resources) {
             {3, rhi::DescriptorType::StorageBuffer, 1, rhi::ShaderStage::Compute, nullptr},  // meshlets
             {4, rhi::DescriptorType::StorageBuffer, 1, rhi::ShaderStage::Compute, nullptr},  // meshlet_vertex_indices
             {5, rhi::DescriptorType::StorageBuffer, 1, rhi::ShaderStage::Compute, nullptr},  // meshlet_triangle_indices
-            {6, rhi::DescriptorType::StorageBuffer, 1, rhi::ShaderStage::Compute, nullptr},  // cluster_map
             {7, rhi::DescriptorType::StorageBuffer, 1, rhi::ShaderStage::Compute, nullptr},  // instance_data
             {8, rhi::DescriptorType::StorageBuffer, 1, rhi::ShaderStage::Compute, nullptr},  // voxel_tiles
             {9, rhi::DescriptorType::StorageBuffer, 1, rhi::ShaderStage::Compute, nullptr},  // nearest_pairs
@@ -680,8 +679,7 @@ bool GlobalSDF::InitVoxelization(const SDFVoxelizationResources& resources) {
         bindings[5].readonly = true;
         bindings[6].readonly = true;
         bindings[7].readonly = true;
-        bindings[8].readonly = true;
-        rhi::DescriptorSetLayoutDesc layoutDesc{device_->GetPlatform() == rhi::RHIPlatform::D3D12 ? 8u : 10u, bindings};
+        rhi::DescriptorSetLayoutDesc layoutDesc{9u, bindings};
         vox_set_layout_ = device_->CreateDescriptorSetLayout(layoutDesc);
     } else {
         rhi::DescriptorSetLayoutBinding bindings[] = {
@@ -693,12 +691,11 @@ bool GlobalSDF::InitVoxelization(const SDFVoxelizationResources& resources) {
             {2, rhi::DescriptorType::StorageBuffer, 1, rhi::ShaderStage::Compute, nullptr},  // meshlets
             {3, rhi::DescriptorType::StorageBuffer, 1, rhi::ShaderStage::Compute, nullptr},  // meshlet vertex indices
             {4, rhi::DescriptorType::StorageBuffer, 1, rhi::ShaderStage::Compute, nullptr},  // meshlet triangle indices
-            {5, rhi::DescriptorType::StorageBuffer, 1, rhi::ShaderStage::Compute, nullptr},  // cluster map
             {6, rhi::DescriptorType::StorageBuffer, 1, rhi::ShaderStage::Compute, nullptr},  // instance data
             {7, rhi::DescriptorType::StorageBuffer, 1, rhi::ShaderStage::Compute, nullptr},  // voxel tiles
             {8, rhi::DescriptorType::StorageBuffer, 1, rhi::ShaderStage::Compute, nullptr},  // nearest pairs
         };
-        rhi::DescriptorSetLayoutDesc layoutDesc{10, bindings};
+        rhi::DescriptorSetLayoutDesc layoutDesc{9, bindings};
         vox_set_layout_ = device_->CreateDescriptorSetLayout(layoutDesc);
     }
 
@@ -727,7 +724,7 @@ bool GlobalSDF::InitVoxelization(const SDFVoxelizationResources& resources) {
     }
 
     // The shader still needs a non-aliased writable binding when reuse is off.
-    if (device_->GetPlatform() != rhi::RHIPlatform::D3D12) {
+    {
         unused_pairs_ = CreateNearestPairs(1);
         if (unused_pairs_ == rhi::handles::INVALID_RESOURCE) {
             Shutdown();
@@ -934,7 +931,7 @@ static std::vector<u32> BuildVoxelTiles(const SDFCascade& cascade, const SDFVoxe
                                         std::span<const sdf_motion::MotionSphere> changedSpheres, u32 pairDomain,
                                         sdf_motion::StaticRuns& cache, StaticSource& staticSource) {
     constexpr u32 maxWords = 4u * 1024 * 1024; // Fall back to the full walk, never truncate.
-    if (input.meshlets.empty() || input.cluster_meshlets.empty() || cascade.resolution > 128) return {};
+    if (input.meshlets.empty() || input.instance_meshlet_bases.empty() || cascade.resolution > 128) return {};
     const u32 axis = (cascade.resolution + 3) / 4;
     const float side = cascade.voxel_size * 4;
     const float origin[] = {cascade.origin.x, cascade.origin.y, cascade.origin.z};
@@ -947,8 +944,8 @@ static std::vector<u32> BuildVoxelTiles(const SDFCascade& cascade, const SDFVoxe
     };
     std::vector<Tile> tiles(axis * axis * axis);
     u32 size = static_cast<u32>(tiles.size()) + 1;
-    const auto visit = [&](const InstanceData& inst, auto&& emit) {
-        if (u64(inst.cluster_start) + inst.cluster_count > input.cluster_meshlets.size()) return false;
+    const auto visit = [&](u32 owner, const InstanceData& inst, auto&& emit) {
+        if (owner >= input.instance_meshlet_bases.size()) return false;
         const auto& world = inst.world_matrix;
         float maxScaleSq = 0.f;
         for (u32 col = 0; col < 3; ++col) {
@@ -961,7 +958,7 @@ static std::vector<u32> BuildVoxelTiles(const SDFCascade& cascade, const SDFVoxe
         }
         const float scale = std::sqrt(maxScaleSq);
         for (u32 c = 0; c < inst.cluster_count; ++c) {
-            const u32 id = input.cluster_meshlets[inst.cluster_start + c];
+            const u32 id = input.instance_meshlet_bases[owner] + c;
             if (id >= input.meshlets.size()) return false;
             const auto& meshlet = input.meshlets[id];
             const float radius = meshlet.radius * scale + 2.f * cascade.voxel_size;
@@ -1013,10 +1010,12 @@ static std::vector<u32> BuildVoxelTiles(const SDFCascade& cascade, const SDFVoxe
     // that lost their last contributor must run to restore the empty value.
     if (!previous.empty()) {
         auto mark = [](Tile& tile, u32) { tile.dirty = true; return true; };
-        for (const auto& old : previous) if (!visit(old, mark)) return {};
+        size_t changed = 0;
         for (const auto& range : input.snapshot->ChangedInstances())
             for (u32 i = range.first; i < range.first + range.count; ++i)
-                if (!visit(input.instances[i], mark)) return {};
+                if (changed >= previous.size() || !visit(i, previous[changed++], mark) ||
+                    !visit(i, input.instances[i], mark)) return {};
+        if (changed != previous.size()) return {};
     }
     if (!previous.empty() || !changedSpheres.empty()) {
         tileCount = static_cast<u32>(std::count_if(tiles.begin(), tiles.end(), [](const Tile& t) { return t.dirty; }));
@@ -1058,7 +1057,7 @@ static std::vector<u32> BuildVoxelTiles(const SDFCascade& cascade, const SDFVoxe
             ++tile.words[tile.count_index];
             return true;
         };
-        return visit(input.instances[i], append);
+        return visit(i, input.instances[i], append);
     };
     if (multi) {
         // Put all movers first. Only voxels that lost both nearest
@@ -1125,7 +1124,7 @@ static bool BuildMovingTiles(const SDFCascade& cascade, const SDFVoxelizationInp
                              sdf_motion::MotionStats& stats) {
     const bool rebind = !changedSpheres.empty();
     if (!capacity || (previous.empty() && !rebind) || !input.snapshot || !input.track_motion ||
-        cascade.resolution > 128 || input.cluster_meshlets.empty()) return false;
+        cascade.resolution > 128 || input.instance_meshlet_bases.empty()) return false;
     if (rebind && (!previous.empty() || mask.empty())) return false;
     if (mask.empty()) {
         if (moving == ~0u || previous.size() != 1) return false;
@@ -1146,7 +1145,7 @@ static bool BuildMovingTiles(const SDFCascade& cascade, const SDFVoxelizationInp
         const auto& row = input.instances[i];
         const auto& old = prior ? *prior : row;
         if (row.cluster_start != old.cluster_start || row.cluster_count != old.cluster_count ||
-            u64(row.cluster_start) + row.cluster_count > input.cluster_meshlets.size() ||
+            i >= input.instance_meshlet_bases.size() ||
             u64(count) + row.cluster_count > std::min(capacity, sdf_motion::DynamicTiles::maxBounds))
             return false;
         // A landed emitter may stay in the moving prefix. Limit the extra
@@ -1181,9 +1180,8 @@ static bool BuildMovingTiles(const SDFCascade& cascade, const SDFVoxelizationInp
     if (!count || changed != previous.size()) return false;
     bool valid = true;
     bounds.Update(owners, count, [&](u32 owner, u32 index, sdf_motion::MotionSphere& local) {
-        const auto at = input.instances[owner].cluster_start + index;
-        const auto id = input.cluster_meshlets[at];
-        if (id >= input.meshlets.size() || (index && input.cluster_meshlets[at - 1] == id)) {
+        const auto id = input.instance_meshlet_bases[owner] + index;
+        if (id >= input.meshlets.size()) {
             valid = false;
             local = {};
             return id;
@@ -1279,7 +1277,8 @@ GlobalSDF::VoxelDispatch GlobalSDF::UploadVoxelTiles(VoxelizationSlot& slot, con
     const bool parallel = option && std::strcmp(option, "1") == 0 && cascade.resolution % 4 == 0;
     // Only the moving prefix uses the bound scratch. A small insertion
     // need not disable it for the entire lifetime of the new layout.
-    size_t required = input.cluster_meshlets.size();
+    const auto total = input.snapshot ? input.snapshot->ActiveClusterCount() : 0u;
+    size_t required = total;
     if (parallel && required > bindings.bound_capacity && !mask.empty() && TrackVoxelLayout() &&
         (!previous.empty() || !changedSpheres.empty())) {
         required = 0;
@@ -1332,7 +1331,7 @@ GlobalSDF::VoxelDispatch GlobalSDF::UploadVoxelTiles(VoxelizationSlot& slot, con
     dispatch.bound_count = (table.front() - dispatch.axis * dispatch.axis * dispatch.axis - 1) / 2;
     if (!dispatch.tile_count && input.track_motion) {
         if (bindings.nearest_pairs == rhi::handles::INVALID_RESOURCE) {
-            bindings.bound_capacity = parallel ? static_cast<u32>(input.cluster_meshlets.size()) : 0;
+            bindings.bound_capacity = parallel ? total : 0;
             bindings.nearest_pairs = CreateNearestPairs(cascade.resolution, bindings.bound_capacity);
         }
         if (bindings.nearest_pairs != rhi::handles::INVALID_RESOURCE) dispatch.pairs = PairMode::Build;
@@ -1432,7 +1431,7 @@ void GlobalSDF::DispatchVoxelization(rhi::RHICommandBuffer* cmd, u32 cascade_ind
     auto& bindings = cascade_bindings_[cascade_index];
     auto& slot = bindings.frame[frame_slot % kFrameSlots];
     const auto dispatch = UploadVoxelTiles(slot, cascade, input);
-    const auto tileBuffer = dispatch.axis ? slot.tiles : vox_resources_.cluster_map_buffer;
+    const auto tileBuffer = dispatch.axis ? slot.tiles : vox_resources_.meshlet_buffer;
     const auto pairBuffer = dispatch.pairs == PairMode::Off ? unused_pairs_ : bindings.nearest_pairs;
     bindings.meshlet_revision = 0;
 
@@ -1490,12 +1489,11 @@ void GlobalSDF::DispatchVoxelization(rhi::RHICommandBuffer* cmd, u32 cascade_ind
                 {3, rhi::DescriptorType::StorageBuffer,  vox_resources_.meshlet_buffer},
                 {4, rhi::DescriptorType::StorageBuffer,  vox_resources_.meshlet_vertices_buffer},
                 {5, rhi::DescriptorType::StorageBuffer,  vox_resources_.meshlet_triangles_buffer},
-                {6, rhi::DescriptorType::StorageBuffer,  vox_resources_.cluster_map_buffer},
                 {7, rhi::DescriptorType::StorageBuffer,  vox_resources_.instance_data_buffer},
                 {8, rhi::DescriptorType::StorageBuffer,  tileBuffer},
                 {9, rhi::DescriptorType::StorageBuffer,  pairBuffer},
             };
-            UpdateDescriptorSet(device_, slot.set, params, device_->GetPlatform() == rhi::RHIPlatform::D3D12 ? 8 : 10);
+            UpdateDescriptorSet(device_, slot.set, params, 9);
         } else {
             DescriptorData params[] = {
                 // Texture (SDF output)
@@ -1506,12 +1504,11 @@ void GlobalSDF::DispatchVoxelization(rhi::RHICommandBuffer* cmd, u32 cascade_ind
                 {2, rhi::DescriptorType::StorageBuffer, vox_resources_.meshlet_buffer},
                 {3, rhi::DescriptorType::StorageBuffer, vox_resources_.meshlet_vertices_buffer},
                 {4, rhi::DescriptorType::StorageBuffer, vox_resources_.meshlet_triangles_buffer},
-                {5, rhi::DescriptorType::StorageBuffer, vox_resources_.cluster_map_buffer},
                 {6, rhi::DescriptorType::StorageBuffer, vox_resources_.instance_data_buffer},
                 {7, rhi::DescriptorType::StorageBuffer, tileBuffer},
                 {8, rhi::DescriptorType::StorageBuffer, pairBuffer},
             };
-            UpdateDescriptorSet(device_, slot.set, params, 10);
+            UpdateDescriptorSet(device_, slot.set, params, 9);
         }
     }
 

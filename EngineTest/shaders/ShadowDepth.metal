@@ -50,12 +50,6 @@ struct MeshletData {
     uint _pad;
 };
 
-struct ClusterMap {
-    uint globalMeshletIndex;
-    uint instanceIndex;
-    uint materialID;
-    uint _pad;
-};
 
 // ============================================================================
 // Uniforms
@@ -81,7 +75,6 @@ vertex ShadowDepthVertexOut shadow_depth_vs(
 
     constant ShadowDepthUniforms& uniforms [[buffer(0)]],
     device const uint* visible_clusters [[buffer(1)]],
-    device const ClusterMap* cluster_map [[buffer(2)]],
     device const InstanceData* instances [[buffer(3)]],
     device const MeshletData* meshlets [[buffer(4)]],
     device const uint* meshlet_vertex_indices [[buffer(5)]],
@@ -94,15 +87,9 @@ vertex ShadowDepthVertexOut shadow_depth_vs(
     uint triangle_index = vertexID / 3;
     uint vertex_in_triangle = vertexID % 3;
 
-    // instanceID is the index into visible_clusters[].
-    // DrawIndirect already limits instance_count to the actual visible count,
-    // so instanceID is always in bounds — no bounds check needed.
-    uint global_cluster_idx = visible_clusters[instanceID];
-
-    // Thread-local copy (NOT 'constant' reference to 'device' data)
-    ClusterMap cmap = cluster_map[global_cluster_idx];
-    uint meshlet_idx = cmap.globalMeshletIndex;
-    uint inst_idx = cmap.instanceIndex;
+    // instanceID indexes into visible_clusters[] pairs (inst_idx, meshlet_idx).
+    uint inst_idx = visible_clusters[instanceID * 2u + 0u];
+    uint meshlet_idx = visible_clusters[instanceID * 2u + 1u];
 
     // Thread-local copy of instance data
     InstanceData inst = instances[inst_idx];
@@ -159,7 +146,6 @@ vertex ShadowMaskVertexOut shadow_mask_vs(
     uint instanceID [[instance_id]],
     constant ShadowDepthUniforms& uniforms [[buffer(0)]],
     device const uint* visible_clusters [[buffer(1)]],
-    device const ClusterMap* cluster_map [[buffer(2)]],
     device const InstanceData* instances [[buffer(3)]],
     device const MeshletData* meshlets [[buffer(4)]],
     device const uint* meshlet_vertex_indices [[buffer(5)]],
@@ -174,10 +160,8 @@ vertex ShadowMaskVertexOut shadow_mask_vs(
     uint triangle_index = vertexID / 3u;
     uint vertex_in_triangle = vertexID % 3u;
 
-    uint global_cluster_idx = visible_clusters[instanceID];
-    ClusterMap cmap = cluster_map[global_cluster_idx];
-    uint meshlet_idx = cmap.globalMeshletIndex;
-    uint inst_idx = cmap.instanceIndex;
+    uint inst_idx = visible_clusters[instanceID * 2u + 0u];
+    uint meshlet_idx = visible_clusters[instanceID * 2u + 1u];
     InstanceData inst = instances[inst_idx];
     MeshletData meshlet = meshlets[meshlet_idx];
 
@@ -204,7 +188,7 @@ vertex ShadowMaskVertexOut shadow_mask_vs(
 
     uint offset = global_vertex_idx * 6u + 4u;
     out.uv = float2(as_type<float>(elements[offset]), 1.0f - as_type<float>(elements[offset + 1u]));
-    out.material_id = cmap.materialID;
+    out.material_id = (inst.material_id == 0xFFFFFFFFu) ? 0u : inst.material_id;
     return out;
 }
 

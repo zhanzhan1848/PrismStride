@@ -360,7 +360,6 @@ static TestResult CheckTriangleSDF(RHIDeviceBase& device) {
     mesh.radius = 4;
     const u32 vertices[] = {0, 1, 2};
     const u8 indices[] = {0, 1, 2, 0};
-    const u32 cluster[4]{};
     InstanceData instance{};
     instance.world_matrix = make_identity_m4x4();
     instance.cluster_count = 1;
@@ -382,7 +381,7 @@ static TestResult CheckTriangleSDF(RHIDeviceBase& device) {
         return buffer;
     };
     SDFVoxelizationResources geometry{upload(xyz), upload(mesh), upload(vertices),
-                                      upload(indices), upload(cluster), upload(instance), 1};
+                                      upload(indices), upload(instance), 1};
     TEST_ASSERT(uploaded && sdf.InitVoxelization(geometry), "triangle upload and voxelization pipeline");
     BufferDesc desc{};
     desc.size = cfg.base_resolution * cfg.base_resolution * sizeof(float);
@@ -433,9 +432,8 @@ static bool InspectEmptyD3D12Visibility(RHIDeviceBase& device, const GPUDrivenDr
     struct Input { const char* label; ResourceHandle buffer; u32 words; bool floats{}; };
     const Input inputs[]{
         {"indirect", results.indirect_args_buffer, 4},
-        {"compact", results.visible_cluster_list_buffer, 3},
+        {"compact", results.visible_cluster_list_buffer, 6},
         {"headers", draw.GetGlobalMeshletBuffer(), 3 * sizeof(RHIMeshlet) / 4},
-        {"cluster_map", draw.GetClusterMapBuffer(), 3 * 4},
         {"world", draw.GetGlobalInstanceDataBuffer(), 16, true},
         {"vertex_ids", draw.GetGlobalMeshletVerticesBuffer(), 8},
         {"triangle_words", draw.GetGlobalMeshletTrianglesBuffer(), 4},

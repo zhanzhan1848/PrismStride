@@ -226,7 +226,7 @@ void checkCommand(const std::array<u32, 6>& command, u32 expected) {
 void runCase(RHIDeviceBase* device, const void* shader, size_t shaderSize, u32 capacity) {
     Fixture f(device);
     CullingUniforms uniforms{};
-    uniforms.clusterCount = capacity;
+    uniforms.totalMeshletCount = uniforms.clusterCount = capacity;
     std::vector<u32> rowStorage(std::max<u32>(capacity, 1) * 12u, kInputCanary);
     std::vector<u32> expected;
     for (u32 i = 0; i < capacity; ++i) {
@@ -235,12 +235,13 @@ void runCase(RHIDeviceBase* device, const void* shader, size_t shaderSize, u32 c
         const bool outOfRange = (i % 7u) == 3u;
         rowStorage[i * 12u] = hidden ? 0u : 1u;
         rowStorage[i * 12u + 1u] = outOfRange ? capacity + 11u + i : id;
-        if (!hidden && !outOfRange) expected.push_back(id);
+        rowStorage[i * 12u + 2u] = i + 19;
+        if (!hidden && !outOfRange) expected.insert(expected.end(), {i + 19, id});
     }
     // An oversized counter must be clamped before inspecting any row past capacity.
     const u32 submittedRows = capacity == 0 ? 0u : capacity + 1u;
     const u64 inputBytes = u64(std::max<u32>(capacity, 1) * 12u) * sizeof(u32);
-    std::vector<u32> list(capacity + 1u, kListCanary);
+    std::vector<u32> list(2 * capacity + 1u, kListCanary);
     std::array<u32, 6> command;
     command.fill(kCommandCanary);
     u32 visibleCount = kCanary;
@@ -249,7 +250,7 @@ void runCase(RHIDeviceBase* device, const void* shader, size_t shaderSize, u32 c
     const auto buffers = f.bind({
         {2, &uniforms, sizeof(uniforms)}, {4, rowStorage.data(), inputBytes},
         {5, &visibleCount, sizeof(visibleCount)},
-        {6, list.data(), list.size() * sizeof(u32), std::max<u64>(1, capacity) * sizeof(u32)},
+        {6, list.data(), list.size() * sizeof(u32), std::max<u64>(1, 2 * capacity) * sizeof(u32)},
         {7, command.data(), sizeof(command)}, {9, &inputCount, sizeof(inputCount)},
     });
     f.dispatchAndRead(shader, shaderSize, {"stage6_compact_stable", "stage7_build_indirect_commands"}, {
@@ -258,11 +259,11 @@ void runCase(RHIDeviceBase* device, const void* shader, size_t shaderSize, u32 c
         {buffers[7], command.data(), sizeof(command)},
     });
 
-    check(visibleCount == expected.size(), "visible count differs from CPU reference");
+    check(visibleCount == expected.size() / 2, "visible count differs from CPU reference");
     check(std::equal(expected.begin(), expected.end(), list.begin()), "stable output order differs from input order");
     for (size_t i = expected.size(); i < list.size(); ++i)
         check(list[i] == kListCanary, "compaction wrote past visible count");
-    checkCommand(command, static_cast<u32>(expected.size()));
+    checkCommand(command, static_cast<u32>(expected.size() / 2));
     std::cout << "[STABLE_CLUSTER_COMPACTION] platform=" << (device->GetPlatform() == RHIPlatform::Vulkan ? "Vulkan" : "Metal")
               << " capacity=" << capacity << " rows=" << submittedRows << " visible=" << visibleCount
               << " group_size=" << scanWidth << " order=stable guards=ok indirect=ok\n";
@@ -283,15 +284,16 @@ void runOrdered(RHIDeviceBase* device, const void* shader, size_t size, u32 piec
     const bool split = pieces == 2 || (expanded && pieces == 4);
     for (u32 i = 0; i < capacity; i += 3) {
         rows[i].visible = 1;
-        rows[i].clusterId = i;
+        rows[i].instanceId = 42;
+        rows[i].clusterId = u.globalClusterBase + i;
         rows[i].scratch[2] = pieces;
-        expected.push_back(u.globalClusterBase + i);
+        expected.insert(expected.end(), {42, u.globalClusterBase + i});
         if (split) {
             for (u32 part = 1; part < pieces; ++part)
-                expected.push_back((u.globalClusterBase + i) | (part << 24));
+                expected.insert(expected.end(), {42, (u.globalClusterBase + i) | (part << 24)});
         }
     }
-    std::vector<u32> list(listCapacity + 1, kListCanary);
+    std::vector<u32> list(2 * listCapacity + 1, kListCanary);
     u32 visible = kCanary;
     std::array<u32, 6> command;
     command.fill(kCommandCanary);
@@ -306,7 +308,7 @@ void runOrdered(RHIDeviceBase* device, const void* shader, size_t size, u32 piec
         {buffers[7], command.data(), sizeof(command)},
     });
     check(visible == (capacity + 2) / 3 && command[0] == (split ? 63u : 384u) &&
-          command[1] == expected.size() && command[2] == 0 && command[3] == 0 &&
+          command[1] == expected.size() / 2 && command[2] == 0 && command[3] == 0 &&
           command[4] == kCommandCanary && command[5] == kCommandCanary, "ordered command mismatch");
     check(std::equal(expected.begin(), expected.end(), list.begin()) &&
           list[expected.size()] == kListCanary && list.back() == kListCanary, "ordered output mismatch");
@@ -349,7 +351,7 @@ Expansion dispatchExpansion(RHIDeviceBase* device, const void* shader, size_t si
     for (u32 i = 0; i < total; ++i) rows[i].visible = 0;
     const Row guard = rows.back();
     std::array<u32, 2> expanded{kCanary, kInputCanary}, visible{kCanary, kInputCanary};
-    std::vector<u32> list(total + 1, kListCanary);
+    std::vector<u32> list(2 * total + 1, kListCanary);
     std::array<u32, 6> command;
     command.fill(kCommandCanary);
 
@@ -361,7 +363,6 @@ Expansion dispatchExpansion(RHIDeviceBase* device, const void* shader, size_t si
         {7, command.data(), sizeof(command)}, {9, expanded.data(), sizeof(expanded)},
         {10, nullptr, 256}, // Metal debug binding, debug output disabled
         {11, meshlets.data(), mapped ? meshlets.size_bytes() : sizeof(RHIMeshlet)},
-        {12, map.data(), mapped ? map.size_bytes() : sizeof(nanite::ClusterMapEntry)},
     });
     f.dispatchAndRead(shader, size, {"stage4_cluster_expansion", "stage6_compact_stable",
                                    "stage7_build_indirect_commands"}, {
@@ -381,16 +382,18 @@ Expansion dispatchExpansion(RHIDeviceBase* device, const void* shader, size_t si
             check(!row.visible, "rejected cluster wrote a visible row");
             continue;
         }
-        check(row.visible == 1 && row.clusterId == i && row.instanceId == map[i].instanceIndex &&
-              row.lod == (uniforms.forcePassAll ? 0u : visibility[row.instanceId][2]) && row.frame == uniforms.frameIndex, "Stage 4 row metadata");
+        check(row.visible == 1 && row.clusterId == map[i].globalMeshletIndex && row.instanceId ==
+              (uniforms.packedBatch ? instances[map[i].instanceIndex].source_instance_index : map[i].instanceIndex) &&
+              row.lod == (uniforms.forcePassAll ? 0u : visibility[map[i].instanceIndex][2]) && row.frame == uniforms.frameIndex, "Stage 4 row metadata");
         const auto& m = meshlets[map[i].globalMeshletIndex];
-        const auto center = instances[row.instanceId].world_matrix *
+        const auto center = instances[map[i].instanceIndex].world_matrix *
                             primal::math::v4{m.center[0], m.center[1], m.center[2], 1.f};
         check(row.x == (mapped ? center.x : 4.f) && row.y == (mapped ? center.y : 0.f) && row.z == (mapped ? center.z : -20.f) &&
               row.radius == (mapped ? m.radius : 4.5f), "Stage 4 mapped or fallback sphere");
-        check(list[count++] == uniforms.globalClusterBase + i, "Stage 6 global cluster ID mismatch");
+        check(list[2 * count] == row.instanceId && list[2 * count + 1] == row.clusterId, "Stage 6 global cluster ID mismatch");
+        ++count;
     }
-    check(visible[0] == count && list[count] == kListCanary && list.back() == kListCanary,
+    check(visible[0] == count && list[2 * count] == kListCanary && list.back() == kListCanary,
           "Stage 6 count or output guard mismatch");
     checkCommand(command, count);
     return {std::move(rows), std::move(list)};
@@ -403,7 +406,16 @@ Expansion dispatchBatch(RHIDeviceBase* device, const void* shader, size_t size, 
     std::vector<graphics::InstanceData> local(batch.segments.size());
     std::vector<Visibility> localVisibility(batch.segments.size());
     std::vector<nanite::ClusterMapEntry> localMap(batch.cluster_count);
-    check(batch.Pack(instances, {indices.data(), indices.size()}, local, localMap), "pack expansion batch");
+    std::vector<u32> bases(instances.size());
+    for (const auto& part : batch.segments) {
+        bases[part.source_instance] = indices[instances[part.source_instance].cluster_start];
+        for (u32 j = 0; j < part.count; ++j) {
+            const auto k = part.local_base + j;
+            localMap[k] = map[batch.global_base + k];
+            localMap[k].instanceIndex = static_cast<u32>(&part - batch.segments.data());
+        }
+    }
+    check(batch.Pack(instances, bases, uniforms.totalMeshletCount, local), "pack expansion batch");
     uniforms.globalClusterBase = static_cast<u32>(batch.global_base);
     uniforms.packedBatch = 1;
     for (u32 i = 0; i < batch.segments.size(); ++i) {
@@ -469,7 +481,7 @@ void runExpansionBoundaries(RHIDeviceBase* device, const void* shader, size_t si
                                             expected, indices, batch);
             next += batch.cluster_count;
             if (tailOnly)
-                check(part.list[0] == (next == total ? total - 1 : kListCanary), "only the final owner should draw");
+                check(part.list[0] == (next == total ? expected.back().instanceIndex : kListCanary), "only the final owner should draw");
             ++batches;
             return true;
         }) && next == total, "missing expansion interval");
@@ -514,8 +526,8 @@ void runLargeExpansion(RHIDeviceBase* device, const void* shader, size_t size) {
             const auto& row = part.rows[i];
             const u32 owner = consumed < 99999 ? consumed / 369 : 271 + (consumed - 99999);
             const u32 meshlet = consumed < 99999 ? consumed % 369 : 369;
-            check(batch.global_base + row.clusterId == consumed && part.list[i] == consumed &&
-                  batch.segments[row.instanceId].source_instance == owner && row.lod == owner % 4 &&
+            check(row.clusterId == meshlet && part.list[2*i] == owner && part.list[2*i+1] == meshlet &&
+                  row.instanceId == owner && row.lod == owner % 4 &&
                   row.x == meshlets[meshlet].center[0], "large expansion global ID, owner or shared meshlet mismatch");
         }
         return true;
@@ -539,8 +551,8 @@ void runLargeExpansion(RHIDeviceBase* device, const void* shader, size_t size) {
     // The global map has room for 370 rows, but owner zero only owns 369.
     const nanite::ClusterBatch overrun{0, 370, {{0, 0, 0, 370}}};
     std::array<graphics::InstanceData, 1> local{};
-    std::array<nanite::ClusterMapEntry, 370> localMap{};
-    check(!overrun.Pack(instances, {indices.data(), indices.size()}, local, localMap),
+    std::vector<u32> bases(instances.size());
+    check(!overrun.Pack(instances, bases, 370, local),
           "single batch crossed the source asset boundary");
     --instances.back().cluster_map_base;
     check(!nanite::ForEachClusterBatch(instances, merged.size(), 10000, 100000, emit) && !emitted,
@@ -596,6 +608,8 @@ void runExpansion(RHIDeviceBase* device, const void* shader, size_t size, bool f
         m.cone_axis[2] = 1.f; // front-facing, including off-axis meshlet zero
     }
 
+    instances[1].meshlet_base = split + 1;
+    instances[1].source_instance_index = 1;
     const auto reference = dispatchExpansion(device, shader, size, uniforms, instances, visibility, meshlets, map);
     std::cout << "[CLUSTER_EXPANSION] platform=" << (device->GetPlatform() == RHIPlatform::Vulkan ? "Vulkan" : "Metal")
               << " force_pass=" << force << " mapped=" << mapped << " instances=256+257 rows=" << total
@@ -611,16 +625,16 @@ void runExpansion(RHIDeviceBase* device, const void* shader, size_t size, bool f
             auto sparse = visibility;
             sparse[0][0] = 0;
             const auto tail = dispatchBatch(device, shader, size, uniforms, instances, sparse, meshlets, map, indices, batch);
-            check(tail.rows[split].visible && tail.list[0] == split, "lost the only visible cluster after a hidden prefix");
+            check(tail.rows[split].visible && tail.list[0] == 1 && tail.list[1] == split + 1, "lost the only visible cluster after a hidden prefix");
         }
         for (u32 i = 0; i < batch.cluster_count; ++i) {
             const auto& row = part.rows[i];
             const auto& expected = reference.rows[consumed];
-            check(batch.global_base + row.clusterId == expected.clusterId &&
-                  batch.segments[row.instanceId].source_instance == expected.instanceId &&
+            check(row.clusterId == expected.clusterId &&
+                  row.instanceId == expected.instanceId &&
                   row.lod == expected.lod &&
                   row.x == expected.x && row.y == expected.y && row.z == expected.z && row.radius == expected.radius &&
-                  part.list[i] == reference.list[consumed], "batched expansion differs from single pass");
+                  part.list[2*i] == reference.list[2*consumed] && part.list[2*i+1] == reference.list[2*consumed+1], "batched expansion differs from single pass");
             ++consumed;
         }
         return true;

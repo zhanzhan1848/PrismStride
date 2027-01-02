@@ -13,7 +13,6 @@
 //   3: storage<read> array<MeshletData>     — meshlet descriptors
 //   4: storage<read> array<u32>             — meshlet_vertex_indices (u32 per global index)
 //   5: storage<read> array<u32>             — meshlet_triangle_indices (u32 per byte; C++ repacks u8→u32)
-//   6: storage<read> array<ClusterMap>      — cluster index map
 //   7: storage<read> array<InstanceData>    — instance descriptors
 
 struct CascadeUniforms {
@@ -52,9 +51,6 @@ struct MeshletData {
     cone2: vec4<f32>,    // offset 48 — center.yz, radius, padding
 };
 
-struct ClusterMap {
-    data: vec4<u32>,   // globalMeshletIndex, instanceIndex, materialID, _pad
-};
 
 // Adapted from GlobalSDFVoxelization.metal:69-113.
 fn point_to_triangle_distance(p: vec3<f32>, a: vec3<f32>, b: vec3<f32>, c: vec3<f32>) -> f32 {
@@ -106,7 +102,6 @@ fn point_to_triangle_distance(p: vec3<f32>, a: vec3<f32>, b: vec3<f32>, c: vec3<
 @group(0) @binding(3) var<storage, read> meshlets: array<MeshletData>;
 @group(0) @binding(4) var<storage, read> meshlet_vertex_indices: array<u32>;
 @group(0) @binding(5) var<storage, read> meshlet_triangle_indices: array<u32>;
-@group(0) @binding(6) var<storage, read> cluster_map: array<ClusterMap>;
 @group(0) @binding(7) var<storage, read> instance_data: array<InstanceData>;
 
 @compute @workgroup_size(4, 4, 4)
@@ -139,17 +134,15 @@ fn voxelize_sdf(@builtin(global_invocation_id) tid: vec3<u32>) {
         let dist_to_bounds = length(to_center) - inst.bounds_radius;
         if (dist_to_bounds > cascade_extent * 0.5) { continue; }
 
-        let cluster_start = inst.meta0.z;
         let cluster_count = inst.meta0.w;
+        let meshlet_base = inst.meta1.y;
 
         // B12: meshlet radius is local-space; scale by the instance's max axis
         // scale so uniformly-scaled instances are not over-culled.
         let inst_max_scale = max(max(length(inst.world_matrix[0].xyz), length(inst.world_matrix[1].xyz)), length(inst.world_matrix[2].xyz));
 
         for (var c: u32 = 0u; c < cluster_count; c++) {
-            let global_cluster_idx = cluster_start + c;
-            let cmap = cluster_map[global_cluster_idx];
-            let meshlet_idx = cmap.data.x;
+            let meshlet_idx = meshlet_base + c;
 
             let meshlet = meshlets[meshlet_idx];
 

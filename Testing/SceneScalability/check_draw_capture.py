@@ -161,17 +161,22 @@ def decode(directory, report, require_emission=False, *, ssr_backend=None, galle
     report.update(expanded=expanded, visible=visible, indirect_args=args)
     require(visible <= expanded <= refs and args == [384, visible, 0, 0], 'Invalid counters or DrawIndirect')
     require(expanded == words('cluster-counter', 1, 'Culling.AfterExpansion')[0], 'Expansion count changed')
-    ids = list(words('visible-cluster-list', visible, capacity=refs))
-    report['visible_cluster_ids'] = ids
-    require(len(set(ids)) == visible and all(i < refs for i in ids), 'Duplicate or out-of-range draw ID')
-
+    pairs = words('visible-cluster-list', visible * 2, capacity=refs * 2)
     source = words('input-instances', count * 48)
     instances = words('draw-instances', count * 48, 'GI.GBuffer')
-    mapping = words('draw-cluster-map', refs * 4, 'GI.GBuffer')
     ref_table = words('input-cluster-refs', refs * 4)
     if meshlets:
-        require(meshlets == native['meshlets_before_draw'] and
-                words('input-cluster-map', refs * 4) == mapping, 'Culling and draw meshlet maps differ')
+        require(meshlets == native['meshlets_before_draw'], 'Culling and draw meshlet counts differ')
+
+    def flatten(owner, meshlet):
+        require(owner < count, f'Invalid owner {owner}')
+        start, size, _, base = instances[48*owner+34:48*owner+38]
+        require(base <= meshlet < base + size, f'Invalid meshlet {meshlet} for owner {owner}')
+        return start + meshlet - base
+
+    ids = [flatten(*pairs[i:i+2]) for i in range(0, len(pairs), 2)]
+    report['visible_cluster_ids'] = ids
+    require(len(set(ids)) == visible and all(i < refs for i in ids), 'Duplicate or out-of-range draw ID')
     iv = words('instance-visibility', count * 4)
     rows = report['instances'] = []
     start = eligible = 0
@@ -185,17 +190,16 @@ def decode(directory, report, require_emission=False, *, ssr_backend=None, galle
                 f'Invalid cluster range at instance {i}')
         passed, index = iv[4*i:4*i+2]
         require(passed in (0, 1) and index == i, f'Invalid visibility at instance {i}')
-        first = mapping[4*base] if size else None
-        bound_material = mapping[4*base+2] if size else None
+        first = instances[j+37] if size else None
+        require(instances[j+39] == i, f'Bad global owner at {i}')
+        bound_material = (0 if material == 0xffffffff else material) if size else None
         rows.append(dict(instance=i, entity=instances[j+38], geometry=geometry, material=material,
                          draw_material=bound_material, cluster_start=start, cluster_count=size,
                          meshlet_start=first, passed_frustum=bool(passed), expanded=0, visible=0))
         for cid in range(start, start + size):
             k = 4 * cid
-            meshlet, owner, actual = mapping[k:k+3]
-            require((ref_table[k], ref_table[k+1], owner) == (geometry, cid, i)
-                    and meshlet == first + cid - start and meshlet < (meshlets or refs)
-                    and actual == (0 if material == 0xffffffff else material), f'Bad cluster mapping at {cid}')
+            require((ref_table[k], ref_table[k+1]) == (geometry, cid)
+                    and first + cid - start < (meshlets or refs), f'Bad cluster mapping at {cid}')
         eligible += passed * size
         start += size
     require(start == refs, 'Instance ranges do not cover all cluster references')
@@ -216,10 +220,11 @@ def decode(directory, report, require_emission=False, *, ssr_backend=None, galle
                             ('Culling.AfterExpansion', 'Culling.AfterOcclusion', 'Culling.Result')]
     seen, kept = set(), set()
     for j in range(0, expanded * 12, 12):
-        passed, cid, owner = after[j:j+3]
+        passed, meshlet, owner = after[j:j+3]
+        cid = flatten(owner, meshlet)
         require(before[j] == 1 and before[j+1:j+5] == after[j+1:j+5] and after[j:j+5] == final[j:j+5]
                 and after[j+4] == slot and passed in (0, 1) and (passed or hzb), f'Invalid stage row {j//12}')
-        require(cid < refs and cid not in seen and mapping[4*cid+1] == owner and rows[owner]['passed_frustum'],
+        require(cid < refs and cid not in seen and rows[owner]['passed_frustum'],
                 f'Invalid expanded cluster {cid}')
         seen.add(cid)
         rows[owner]['expanded'] += 1

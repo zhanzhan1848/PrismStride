@@ -60,7 +60,7 @@ void testStaticOccluders() {
     update();
     selection.seeds = {{0, 7, 22, {0, 0, .5f}, 2.5f}, {0, 8, 21, {20, 0, .5f}, 2.5f}};
     check(selection.Project(snap.rows, identity, identity, 1, 100, {}) && selection.clusterCount == 1 &&
-          selection.segments == std::vector<u32>{7, 7 | (1u << 24)}, "prepass segment or projection");
+          selection.segments == std::vector<u32>{0, 7, 0, 7 | (1u << 24)}, "prepass segment or projection");
     snap.rows[0].bounds_center.z = -5;
     check(!selection.Project(snap.rows, identity, identity, 1, 100, {}) && selection.segments.empty(),
           "out-of-view owner or stale prepass");
@@ -193,6 +193,21 @@ void exercise(u32 maxX, u32 invocations, bool attempted, u32 activated,
 } // namespace
 
 int main() {
+    static_assert(sizeof(InstanceData) == 192 && offsetof(InstanceData, meshlet_base) == 148 &&
+                  offsetof(InstanceData, source_instance_index) == 156 &&
+                  offsetof(InstanceData, bounds_radius) == 176 && offsetof(InstanceData, culling_flags) == 180);
+    std::array<InstanceData, 2> source{};
+    source[1].cluster_count = 150000;
+    const std::array<u32, 2> bases{0, 17};
+    u32 seen = 0;
+    check(nanite::ForEachClusterBatch(source, 150000, 10000, 100000, [&](const auto& batch) {
+        std::array<InstanceData, 1> local{};
+        if (!batch.Pack(source, bases, 150017, local) || local[0].meshlet_base != 17 + seen ||
+            local[0].source_instance_index != 1 || local[0].cluster_start != 0 ||
+            local[0].cluster_count != (seen ? 50000 : 100000)) return false;
+        seen += local[0].cluster_count;
+        return true;
+    }) && seen == 150000, "split meshlet addressing");
     testStaticOccluders();
     check(!primaltest::SetEnv("PRIMAL_NANITE_STATIC_HZB", "1"), "test optional HZB shader fallback");
     const auto root = fs::temp_directory_path() / ("nanite-policy-" +

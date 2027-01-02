@@ -989,7 +989,7 @@ bool RenderSceneSnapshot::ExtractSceneData(std::span<const RenderProxy> proxies,
             instance.cluster_map_base = instance.cluster_start;
 
             UpdateInstanceTransformAndBounds(instance, proxy, resource);
-            instance.padding = 0;
+            instance.meshlet_base = 0;
 
             // std::cout << "[RenderSceneSnapshot]   geometry_id " << instance.geometry_id
             //           << " -> " << instance.cluster_count << " clusters" << std::endl;
@@ -999,7 +999,7 @@ bool RenderSceneSnapshot::ExtractSceneData(std::span<const RenderProxy> proxies,
             if (requireComplete) ++out_pending_geometry_count;
             instance.cluster_count = 0;
             UpdateInstanceTransformAndBounds(instance, proxy, resource);
-            instance.padding = 0;
+            instance.meshlet_base = 0;
         }
 
         out_instances.push_back(instance);

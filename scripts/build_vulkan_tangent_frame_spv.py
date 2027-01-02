@@ -14,10 +14,10 @@ DEST = ROOT / 'Engine/Graphics/Vulkan/shaders/Nanite'
 CASES = (
     (DEST / 'GPUDrivenDraw.wgsl', 'GPUDrivenDraw.spv',
      'GPUDrivenDrawTangentFrame.wgsl', 'GPUDrivenDrawTangentFrame.spv',
-     '8e4c1f2bc6939d7cd62c6aad7c5a44cf65a06f60657946e5ab1de647454a826d'),
+     '6d092e1f36d7818c91ef57065015cb624e014e8eb4618e398a4c2d60fd8fe569'),
     (DEST / 'GPUDrivenDrawAlbedoMips.wgsl', 'GPUDrivenDrawAlbedoMips.frag.spv',
      'GPUDrivenDrawTangentFrameAlbedoMips.wgsl', 'GPUDrivenDrawTangentFrameAlbedoMips.frag.spv',
-     '5c65100d6819f63c297710e62d28f39151547e9f8ca8cc7b96ecb2d60588d1af'),
+     '0f4d0e9f0d9c5fd95960d721a784a5528f1d3cfe6c63a3d51a8eafc38582979d'),
 )
 HELPER = '''// Qualified generated unit tangents can quantize just outside the XY disk.
 // Preserve their in-plane direction instead of inventing an unrelated +Z axis.

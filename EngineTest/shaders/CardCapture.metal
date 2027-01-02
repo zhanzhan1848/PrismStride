@@ -5,7 +5,7 @@
 // the card's atlas pages (MRT: albedo / oct-normal / axis-depth).
 //
 // Geometry decode is semantically identical to the Vulkan GBuffer path:
-// visible-cluster list (binding 5, CPU-built per face) → cluster map →
+// visible-cluster list (binding 5, CPU-built per face) → instance/meshlet pair →
 // meshlet / instance / material. Deltas vs the main-camera shaders:
 //   - binding 0 is a card Params UBO (ortho view/proj + card frame);
 //   - VS outputs world_pos so the PS can emit the card-axis depth
@@ -91,19 +91,16 @@ vertex CardCaptureVSOut card_capture_vertex(
     device const uchar*          mts  [[buffer(3)]], // byte-packed local indices
     device const float*          pos  [[buffer(4)]],
     device const uint*           cids [[buffer(5)]],
-    device const uint4*          cmap [[buffer(6)]],
     device const CardInstanceData* insts [[buffer(7)]],
     device const uint*           elems [[buffer(8)]])
 {
     CardCaptureVSOut OUT;
 
-    uint global_cluster_id = cids[instance_id];
-    uint4 cm = cmap[global_cluster_id];
-    uint global_meshlet_index = cm.x;
-    uint instance_index = cm.y;
-    uint material_id = cm.z;
+    uint instance_index = cids[instance_id * 2u + 0u];
+    uint global_meshlet_index = cids[instance_id * 2u + 1u];
 
     CardInstanceData inst = insts[instance_index];
+    uint material_id = (inst.meta0.y == 0xFFFFFFFFu) ? 0u : inst.meta0.y;
     CardMeshlet meshlet = mls[global_meshlet_index];
 
     uint triangle_count = meshlet.header.w;

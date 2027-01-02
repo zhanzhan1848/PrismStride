@@ -1,334 +1,319 @@
-// Vulkan reference: Nanite/GPUDrivenDraw.spv (gpu_driven_vertex_shader).
-struct DrawConstants
+struct _8
 {
-    row_major float4x4 view_matrix;
-    row_major float4x4 proj_matrix;
-    row_major float4x4 world_matrix;
-    uint view_width;
-    uint view_height;
-    uint meshlet_count;
-    uint world_materials;
-    row_major float4x4 prev_view_matrix;
-    row_major float4x4 prev_proj_matrix;
-    uint has_prev_frame;
-    uint debug_mode;
-    uint pad2_1;
-    uint pad2_2;
-    float2 jitter;
-    float2 prev_jitter;
+    row_major float4x4 _m0;
+    row_major float4x4 _m1;
+    row_major float4x4 _m2;
+    uint _m3;
+    uint _m4;
+    uint _m5;
+    uint _m6;
+    row_major float4x4 _m7;
+    row_major float4x4 _m8;
+    uint _m9;
+    uint _m10;
+    uint _m11;
+    uint _m12;
+    float2 _m13;
+    float2 _m14;
 };
 
-struct Meshlet
+struct _10
 {
-    uint4 header;
-    float4 cone0;
-    float4 cone1;
-    float4 cone2;
+    uint4 _m0;
+    float4 _m1;
+    float4 _m2;
+    float4 _m3;
 };
 
-struct ClusterMap
+struct _11
 {
-    uint4 data;
+    row_major float4x4 _m0;
+    row_major float4x4 _m1;
+    uint4 _m2;
+    uint4 _m3;
+    float _m4;
+    float _m5;
+    float _m6;
+    uint _m7;
+    float _m8;
+    uint _m9;
+    uint _m10;
+    uint _m11;
 };
 
-struct InstanceData
+struct _18
 {
-    row_major float4x4 world_matrix;
-    row_major float4x4 inverse_world_matrix;
-    uint4 meta0;
-    uint4 meta1;
-    float bounds_center_x;
-    float bounds_center_y;
-    float bounds_center_z;
-    uint _pad_after_center;
-    float bounds_radius;
-    uint _pad_br0;
-    uint _pad_br1;
-    uint _pad_br2;
+    uint _m0;
+    uint _m1;
+    uint _m2;
+    float2 _m3;
 };
 
-struct VertexElement
+struct _20
 {
-    uint color_t_sign;
-    uint normal;
-    uint tangent;
-    float2 uv;
+    uint _m0;
+    uint _m1;
+    uint _m2;
+    float3 _m3;
+    float _m4;
+    float _m5;
+    float _m6;
+    float2 _m7;
+    uint _m8;
 };
 
-struct MaterialInfo
+struct _21
 {
-    uint albedo_texture_idx;
-    uint normal_texture_idx;
-    uint orm_texture_idx;
-    float3 albedo_tint;
-    float metallic_factor;
-    float roughness_factor;
-    float normal_scale;
-    float2 uv_scale;
-    uint flags;
+    float4 _m0;
+    float2 _m1;
+    float3 _m2;
+    float3 _m3;
+    float3 _m4;
+    uint _m5;
+    uint _m6;
+    uint _m7;
+    uint _m8;
+    float4 _m9;
+    float4 _m10;
+    float3 _m11;
+    float3 _m12;
 };
 
-struct VSOutput
+struct _23
 {
-    float4 position;
-    float2 uv;
-    float3 normal;
-    float3 tangent;
-    float3 bitangent;
-    uint material_id;
-    uint meshlet_id;
-    uint triangle_id;
-    uint mesh_id;
-    float4 current_clip;
-    float4 previous_clip;
-    float3 object_normal;
-    float3 world_pos;
+    float4 _m0;
+    float4 _m1;
+    float4 _m2;
+    float2 _m3;
 };
 
-struct FSOutput
+static const _18 _72 = { 0u, 0u, 0u, 0.0f.xx };
+static const _20 _115 = { 0u, 0u, 0u, 0.0f.xxx, 0.0f, 0.0f, 0.0f, 0.0f.xx, 0u };
+static const _21 _328 = { 0.0f.xxxx, 0.0f.xx, 0.0f.xxx, 0.0f.xxx, 0.0f.xxx, 0u, 0u, 0u, 0u, 0.0f.xxxx, 0.0f.xxxx, 0.0f.xxx, 0.0f.xxx };
+static const _23 _639 = { 0.0f.xxxx, 0.0f.xxxx, 0.0f.xxxx, 0.0f.xx };
+
+cbuffer _26_25 : register(b0, space0)
 {
-    float4 albedo;
-    float4 normal;
-    float4 orm;
-    float2 velocity;
+    _8 _25_m0 : packoffset(c0);
 };
 
-static const VertexElement _78 = { 0u, 0u, 0u, 0.0f.xx };
-static const MaterialInfo _121 = { 0u, 0u, 0u, 0.0f.xxx, 0.0f, 0.0f, 0.0f, 0.0f.xx, 0u };
-static const VSOutput _335 = { 0.0f.xxxx, 0.0f.xx, 0.0f.xxx, 0.0f.xxx, 0.0f.xxx, 0u, 0u, 0u, 0u, 0.0f.xxxx, 0.0f.xxxx, 0.0f.xxx, 0.0f.xxx };
-static const FSOutput _644 = { 0.0f.xxxx, 0.0f.xxxx, 0.0f.xxxx, 0.0f.xx };
+ByteAddressBuffer _28 : register(t1, space0);
+ByteAddressBuffer _31 : register(t2, space0);
+ByteAddressBuffer _34 : register(t3, space0);
+ByteAddressBuffer _37 : register(t4, space0);
+ByteAddressBuffer _40 : register(t5, space0);
+ByteAddressBuffer _43 : register(t7, space0);
+ByteAddressBuffer _46 : register(t8, space0);
+ByteAddressBuffer _49 : register(t9, space0);
+Texture2DArray<float4> _52 : register(t10, space0);
+Texture2DArray<float4> _54 : register(t11, space0);
+Texture2DArray<float4> _55 : register(t12, space0);
+SamplerState _56 : register(s13, space0);
 
-cbuffer uniforms : register(b0, space0)
+static float4 gl_Position;
+static int gl_VertexIndex;
+static int gl_InstanceIndex;
+static float2 _289;
+static float3 _291;
+static float3 _293;
+static float3 _294;
+static uint _295;
+static uint _297;
+static uint _298;
+static uint _299;
+static float4 _300;
+static float4 _301;
+static float3 _302;
+static float3 _303;
+
+struct SPIRV_Cross_Input
 {
-    DrawConstants uniforms_1_m0 : packoffset(c0);
+    uint gl_VertexIndex : SV_VertexID;
+    uint gl_InstanceIndex : SV_InstanceID;
 };
 
-ByteAddressBuffer meshlets : register(t1, space0);
-ByteAddressBuffer meshlet_vertices : register(t2, space0);
-ByteAddressBuffer meshlet_triangles : register(t3, space0);
-ByteAddressBuffer positions : register(t4, space0);
-ByteAddressBuffer compact_cluster_ids : register(t5, space0);
-ByteAddressBuffer cluster_map : register(t6, space0);
-ByteAddressBuffer instance_data : register(t7, space0);
-ByteAddressBuffer elements : register(t8, space0);
-ByteAddressBuffer material_data : register(t9, space0);
-Texture2DArray<float4> albedo_textures : register(t10, space0);
-Texture2DArray<float4> normal_textures : register(t11, space0);
-Texture2DArray<float4> orm_textures : register(t12, space0);
-SamplerState texture_sampler : register(s13, space0);
-
-static float2 uv;
-static float3 normal;
-static float3 tangent;
-static float3 bitangent;
-static uint material_id;
-static uint meshlet_id;
-static uint triangle_id;
-static uint mesh_id;
-static float4 current_clip;
-static float4 previous_clip;
-static float3 object_normal;
-static float3 world_pos;
-
-struct StageInput
+struct SPIRV_Cross_Output
 {
-    uint vertexID : SV_VertexID;
-    uint instanceID : SV_InstanceID;
+    float2 _289 : TEXCOORD0;
+    float3 _291 : TEXCOORD1;
+    float3 _293 : TEXCOORD2;
+    float3 _294 : TEXCOORD3;
+    nointerpolation uint _295 : TEXCOORD4;
+    nointerpolation uint _297 : TEXCOORD5;
+    nointerpolation uint _298 : TEXCOORD6;
+    nointerpolation uint _299 : TEXCOORD7;
+    float4 _300 : TEXCOORD8;
+    float4 _301 : TEXCOORD9;
+    float3 _302 : TEXCOORD10;
+    float3 _303 : TEXCOORD11;
+    float4 gl_Position : SV_Position;
 };
 
-struct StageOutput
+uint _266(uint _268, uint _269)
 {
-    float2 uv : TEXCOORD0;
-    float3 normal : TEXCOORD1;
-    float3 tangent : TEXCOORD2;
-    float3 bitangent : TEXCOORD3;
-    nointerpolation uint material_id : TEXCOORD4;
-    nointerpolation uint meshlet_id : TEXCOORD5;
-    nointerpolation uint triangle_id : TEXCOORD6;
-    nointerpolation uint mesh_id : TEXCOORD7;
-    float4 current_clip : TEXCOORD8;
-    float4 previous_clip : TEXCOORD9;
-    float3 object_normal : TEXCOORD10;
-    float3 world_pos : TEXCOORD11;
-    float4 positionCS : SV_Position;
-};
-
-uint naga_div(uint lhs, uint rhs)
-{
-    return lhs / ((rhs == 0u) ? 1u : rhs);
+    return _268 / ((_269 == 0u) ? 1u : _269);
 }
 
-uint naga_mod(uint lhs, uint rhs)
+uint _274(uint _275, uint _276)
 {
-    return lhs % ((rhs == 0u) ? 1u : rhs);
+    return _275 % ((_276 == 0u) ? 1u : _276);
 }
 
-VertexElement load_vertex_element(uint idx)
+_18 _60(uint _59)
 {
-    VertexElement e = _78;
-    uint _80 = idx * 6u;
-    e.color_t_sign = elements.Load((_80 + 0u) * 4);
-    e.normal = elements.Load((_80 + 1u) * 4);
-    e.tangent = elements.Load((_80 + 2u) * 4);
-    e.uv = float2(asfloat(elements.Load((_80 + 4u) * 4)), asfloat(elements.Load((_80 + 5u) * 4)));
-    return e;
+    _18 _70 = _72;
+    uint _74 = _59 * 6u;
+    _70._m0 = _46.Load((_74 + 0u) * 4 + 0);
+    _70._m1 = _46.Load((_74 + 1u) * 4 + 0);
+    _70._m2 = _46.Load((_74 + 2u) * 4 + 0);
+    _70._m3 = float2(asfloat(_46.Load((_74 + 4u) * 4 + 0)), asfloat(_46.Load((_74 + 5u) * 4 + 0)));
+    return _70;
 }
 
-float3 unpack_normal(uint _packed, uint color_t_sign, bool world_normal = false)
+float3 _179(uint _177, uint _178)
 {
-    float2 f = 0.0f.xx;
-    f = float2((float((_packed >> 16u) & 65535u) * 3.0518044e-05f) - 1.0f, (float(_packed & 65535u) * 3.0518044e-05f) - 1.0f);
-    float _210 = dot(f, f);
-    if (_210 > 1.0f)
+    float2 _189 = 0.0f.xx;
+    _189 = float2((float((_177 >> 16u) & 65535u) * 3.05180437862873077392578125e-05f) - 1.0f, (float(_177 & 65535u) * 3.05180437862873077392578125e-05f) - 1.0f);
+    float _204 = dot(_189, _189);
+    if (_204 > 1.0f)
     {
-        // UNORM16 rounding can raise length squared to (1 + sqrt(2)/65535)^2.
-        if (world_normal && _210 <= 1.000044f) return normalize(float3(f, 0.0f));
         return float3(0.0f, 0.0f, 1.0f);
     }
-    return float3(f.x, f.y, sqrt(max(0.0f, 1.0f - _210)) * (float(((color_t_sign >> 24u) & 255u) & 2u) - 1.0f));
+    return float3(_189.x, _189.y, sqrt(max(0.0f, 1.0f - _204)) * (float(((_178 >> 24u) & 255u) & 2u) - 1.0f));
 }
 
-float3 unpack_tangent(uint packed, uint color_t_sign)
+void vert_main()
 {
-    float2 xy = float2(packed >> 16u, packed & 65535u) * (2.0f / 65535.0f) - 1.0f;
-    if (dot(xy, xy) > 1.0f) return normalize(float3(xy, 0.0f));
-    // Shift T.z (bit 2 of the sign byte) into the normal decoder's bit 1.
-    return unpack_normal(packed, color_t_sign >> 1u);
-}
-
-StageOutput main(StageInput input)
-{
-    StageOutput output = (StageOutput)0;
-    float3x3 normal_matrix = float3x3(0.0f.xxx, 0.0f.xxx, 0.0f.xxx);
-    float3 world_tangent = 0.0f.xxx;
-    VSOutput _out = _335;
-    float3 world_normal = 0.0f.xxx;
-    ClusterMap _348;
-    _348.data = cluster_map.Load4(compact_cluster_ids.Load(uint(int(input.instanceID)) * 4) * 16);
-    InstanceData _357;
-    _357.world_matrix = asfloat(uint4x4(instance_data.Load4(_348.data.y * 192), instance_data.Load4(_348.data.y * 192 + 16), instance_data.Load4(_348.data.y * 192 + 32), instance_data.Load4(_348.data.y * 192 + 48)));
-    _357.inverse_world_matrix = asfloat(uint4x4(instance_data.Load4(_348.data.y * 192 + 64), instance_data.Load4(_348.data.y * 192 + 80), instance_data.Load4(_348.data.y * 192 + 96), instance_data.Load4(_348.data.y * 192 + 112)));
-    _357.meta0 = instance_data.Load4(_348.data.y * 192 + 128);
-    _357.meta1 = instance_data.Load4(_348.data.y * 192 + 144);
-    _357.bounds_center_x = asfloat(instance_data.Load(_348.data.y * 192 + 160));
-    _357.bounds_center_y = asfloat(instance_data.Load(_348.data.y * 192 + 164));
-    _357.bounds_center_z = asfloat(instance_data.Load(_348.data.y * 192 + 168));
-    _357._pad_after_center = instance_data.Load(_348.data.y * 192 + 172);
-    _357.bounds_radius = asfloat(instance_data.Load(_348.data.y * 192 + 176));
-    _357._pad_br0 = instance_data.Load(_348.data.y * 192 + 180);
-    _357._pad_br1 = instance_data.Load(_348.data.y * 192 + 184);
-    _357._pad_br2 = instance_data.Load(_348.data.y * 192 + 188);
-    Meshlet _360;
-    _360.header = meshlets.Load4(_348.data.x * 64);
-    _360.cone0 = asfloat(meshlets.Load4(_348.data.x * 64 + 16));
-    _360.cone1 = asfloat(meshlets.Load4(_348.data.x * 64 + 32));
-    _360.cone2 = asfloat(meshlets.Load4(_348.data.x * 64 + 48));
-    if (uint(int(input.vertexID)) >= (_360.header.w * 3u))
+    float3x3 _329 = float3x3(0.0f.xxx, 0.0f.xxx, 0.0f.xxx);
+    float3 _334 = 0.0f.xxx;
+    _21 _326 = _328;
+    float3 _332 = 0.0f.xxx;
+    uint _338 = (uint(gl_InstanceIndex) * 2u) + 0u;
+    uint _342 = (uint(gl_InstanceIndex) * 2u) + 1u;
+    _11 _347;
+    _347._m0 = asfloat(uint4x4(_43.Load4(_40.Load(_338 * 4 + 0) * 192 + 0), _43.Load4(_40.Load(_338 * 4 + 0) * 192 + 16), _43.Load4(_40.Load(_338 * 4 + 0) * 192 + 32), _43.Load4(_40.Load(_338 * 4 + 0) * 192 + 48)));
+    _347._m1 = asfloat(uint4x4(_43.Load4(_40.Load(_338 * 4 + 0) * 192 + 64), _43.Load4(_40.Load(_338 * 4 + 0) * 192 + 80), _43.Load4(_40.Load(_338 * 4 + 0) * 192 + 96), _43.Load4(_40.Load(_338 * 4 + 0) * 192 + 112)));
+    _347._m2 = _43.Load4(_40.Load(_338 * 4 + 0) * 192 + 128);
+    _347._m3 = _43.Load4(_40.Load(_338 * 4 + 0) * 192 + 144);
+    _347._m4 = asfloat(_43.Load(_40.Load(_338 * 4 + 0) * 192 + 160));
+    _347._m5 = asfloat(_43.Load(_40.Load(_338 * 4 + 0) * 192 + 164));
+    _347._m6 = asfloat(_43.Load(_40.Load(_338 * 4 + 0) * 192 + 168));
+    _347._m7 = _43.Load(_40.Load(_338 * 4 + 0) * 192 + 172);
+    _347._m8 = asfloat(_43.Load(_40.Load(_338 * 4 + 0) * 192 + 176));
+    _347._m9 = _43.Load(_40.Load(_338 * 4 + 0) * 192 + 180);
+    _347._m10 = _43.Load(_40.Load(_338 * 4 + 0) * 192 + 184);
+    _347._m11 = _43.Load(_40.Load(_338 * 4 + 0) * 192 + 188);
+    uint _353 = (_347._m2.y == 4294967295u) ? 0u : _347._m2.y;
+    _10 _356;
+    _356._m0 = _28.Load4(_40.Load(_342 * 4 + 0) * 64 + 0);
+    _356._m1 = asfloat(_28.Load4(_40.Load(_342 * 4 + 0) * 64 + 16));
+    _356._m2 = asfloat(_28.Load4(_40.Load(_342 * 4 + 0) * 64 + 32));
+    _356._m3 = asfloat(_28.Load4(_40.Load(_342 * 4 + 0) * 64 + 48));
+    if (uint(gl_VertexIndex) >= (_356._m0.w * 3u))
     {
-        _out.position = 0.0f.xxxx;
-        _out.uv = 0.0f.xx;
-        _out.normal = float3(0.0f, 0.0f, 1.0f);
-        _out.tangent = float3(1.0f, 0.0f, 0.0f);
-        _out.bitangent = float3(0.0f, 1.0f, 0.0f);
-        _out.material_id = _348.data.z;
-        _out.meshlet_id = _348.data.x;
-        _out.triangle_id = 0u;
-        _out.mesh_id = _348.data.y;
-        _out.current_clip = _out.position;
-        _out.previous_clip = _out.position;
-        _out.object_normal = float3(0.0f, 1.0f, 0.0f);
-        output.positionCS = _out.position;
-        output.positionCS.y = -output.positionCS.y;
-        uv = _out.uv;
-        normal = _out.normal;
-        tangent = _out.tangent;
-        bitangent = _out.bitangent;
-        material_id = _out.material_id;
-        meshlet_id = _out.meshlet_id;
-        triangle_id = _out.triangle_id;
-        mesh_id = _out.mesh_id;
-        current_clip = _out.current_clip;
-        previous_clip = _out.previous_clip;
-        object_normal = _out.object_normal;
-        world_pos = _out.world_pos;
-        { output.uv = uv; output.normal = normal; output.tangent = tangent; output.bitangent = bitangent; output.material_id = material_id; output.meshlet_id = meshlet_id; output.triangle_id = triangle_id; output.mesh_id = mesh_id; output.current_clip = current_clip; output.previous_clip = previous_clip; output.object_normal = object_normal; output.world_pos = world_pos; return output; }
+        _326._m0 = 0.0f.xxxx;
+        _326._m1 = 0.0f.xx;
+        _326._m2 = float3(0.0f, 0.0f, 1.0f);
+        _326._m3 = float3(1.0f, 0.0f, 0.0f);
+        _326._m4 = float3(0.0f, 1.0f, 0.0f);
+        _326._m5 = _353;
+        _326._m6 = _40.Load(_342 * 4 + 0);
+        _326._m7 = 0u;
+        _326._m8 = _40.Load(_338 * 4 + 0);
+        _326._m9 = _326._m0;
+        _326._m10 = _326._m0;
+        _326._m11 = float3(0.0f, 1.0f, 0.0f);
+        gl_Position = _326._m0;
+        gl_Position.y = -gl_Position.y;
+        _289 = _326._m1;
+        _291 = _326._m2;
+        _293 = _326._m3;
+        _294 = _326._m4;
+        _295 = _326._m5;
+        _297 = _326._m6;
+        _298 = _326._m7;
+        _299 = _326._m8;
+        _300 = _326._m9;
+        _301 = _326._m10;
+        _302 = _326._m11;
+        _303 = _326._m12;
+        return;
     }
-    uint _404 = _360.header.y + uint(int(input.vertexID));
-    uint _414 = _360.header.x + ((meshlet_triangles.Load(naga_div(_404, 4u) * 4) >> (naga_mod(_404, 4u) * 8u)) & 255u);
-    VertexElement _430 = load_vertex_element(meshlet_vertices.Load(_414 * 4));
-    float3 _433 = unpack_normal(_430.normal, _430.color_t_sign, uniforms_1_m0.world_materials != 0u);
-    float4 _449 = mul(float4(float3(asfloat(positions.Load((meshlet_vertices.Load(_414 * 4) * 3u) * 4)), asfloat(positions.Load(((meshlet_vertices.Load(_414 * 4) * 3u) + 1u) * 4)), asfloat(positions.Load(((meshlet_vertices.Load(_414 * 4) * 3u) + 2u) * 4))), 1.0f), _357.world_matrix);
-    _out.position = mul(mul(_449, uniforms_1_m0.view_matrix), uniforms_1_m0.proj_matrix);
-    _out.position = float4(_out.position.xy + (uniforms_1_m0.jitter * _out.position.w), _out.position.zw);
-    _out.current_clip = _out.position;
-    if (uniforms_1_m0.has_prev_frame != 0u)
+    uint _400 = _356._m0.y + uint(gl_VertexIndex);
+    uint _410 = _356._m0.x + ((_34.Load(_266(_400, 4u) * 4 + 0) >> (_274(_400, 4u) * 8u)) & 255u);
+    _18 _426 = _60(_31.Load(_410 * 4 + 0));
+    float3 _429 = _179(_426._m1, _426._m0);
+    float4 _445 = mul(float4(float3(asfloat(_37.Load((_31.Load(_410 * 4 + 0) * 3u) * 4 + 0)), asfloat(_37.Load(((_31.Load(_410 * 4 + 0) * 3u) + 1u) * 4 + 0)), asfloat(_37.Load(((_31.Load(_410 * 4 + 0) * 3u) + 2u) * 4 + 0))), 1.0f), _347._m0);
+    _326._m0 = mul(mul(_445, _25_m0._m0), _25_m0._m1);
+    _326._m0 = float4(_326._m0.xy + (_25_m0._m13 * _326._m0.w), _326._m0.zw);
+    _326._m9 = _326._m0;
+    if (_25_m0._m9 != 0u)
     {
-        float4 _488 = mul(mul(_449, uniforms_1_m0.prev_view_matrix), uniforms_1_m0.prev_proj_matrix);
-        _out.previous_clip = float4(_488.xy + (uniforms_1_m0.prev_jitter * _488.w), _488.zw);
+        float4 _484 = mul(mul(_445, _25_m0._m7), _25_m0._m8);
+        _326._m10 = float4(_484.xy + (_25_m0._m14 * _484.w), _484.zw);
     }
     else
     {
-        _out.previous_clip = _out.current_clip;
+        _326._m10 = _326._m9;
     }
-    _out.world_pos = _449.xyz;
-    normal_matrix[0u] = _357.world_matrix[0].xyz;
-    normal_matrix[1u] = _357.world_matrix[1].xyz;
-    normal_matrix[2u] = _357.world_matrix[2].xyz;
-    _out.object_normal = _433;
-    world_normal = normalize(mul(_433, normal_matrix));
-    float3 object_tangent = unpack_normal(_430.tangent, _430.color_t_sign);
-    float tangent_sign = (_430.color_t_sign & 0xff000000u) != 0u ? -1.0f : 1.0f;
-    if (_348.data.z != 0xffffffffu && (material_data.Load(_348.data.z * 48u + 44u) & 8u) != 0u)
+    _326._m12 = _445.xyz;
+    _329[0u] = _347._m0[0].xyz;
+    _329[1u] = _347._m0[1].xyz;
+    _329[2u] = _347._m0[2].xyz;
+    _326._m11 = _429;
+    _332 = normalize(mul(_429, _329));
+    _334 = normalize(mul(_179(_426._m2, _426._m0), _329));
+    if (abs(dot(_334, _332)) > 0.999000012874603271484375f)
     {
-        // Positions multiply on the left. Reverse the order for inverse-transpose normals.
-        world_normal = normalize(mul((float3x3)_357.inverse_world_matrix, _433));
-        object_tangent = unpack_tangent(_430.tangent, _430.color_t_sign);
-        tangent_sign = (_430.color_t_sign & 0x01000000u) != 0u ? -1.0f : 1.0f;
-        if (determinant(normal_matrix) < 0.0f) tangent_sign = -tangent_sign;
-    }
-    world_tangent = normalize(mul(object_tangent, normal_matrix));
-    if (abs(dot(world_tangent, world_normal)) > 0.999f)
-    {
-        bool3 _537 = (abs(world_normal.y) < 0.999f).xxx;
-        world_tangent = normalize(cross(float3(_537.x ? float3(1.0f, 0.0f, 0.0f).x : float3(0.0f, 1.0f, 0.0f).x, _537.y ? float3(1.0f, 0.0f, 0.0f).y : float3(0.0f, 1.0f, 0.0f).y, _537.z ? float3(1.0f, 0.0f, 0.0f).z : float3(0.0f, 1.0f, 0.0f).z), world_normal));
+        bool3 _533 = (abs(_332.y) < 0.999000012874603271484375f).xxx;
+        _334 = normalize(cross(float3(_533.x ? float3(1.0f, 0.0f, 0.0f).x : float3(0.0f, 1.0f, 0.0f).x, _533.y ? float3(1.0f, 0.0f, 0.0f).y : float3(0.0f, 1.0f, 0.0f).y, _533.z ? float3(1.0f, 0.0f, 0.0f).z : float3(0.0f, 1.0f, 0.0f).z), _332));
     }
     else
     {
-        world_tangent = normalize(world_tangent - (world_normal * dot(world_tangent, world_normal)));
+        _334 = normalize(_334 - (_332 * dot(_334, _332)));
     }
-    _out.uv = float2(_430.uv.x, 1.0f - _430.uv.y);
-    _out.normal = world_normal;
-    _out.tangent = world_tangent;
-    _out.bitangent = cross(world_normal, world_tangent) * tangent_sign;
-    _out.material_id = _348.data.z;
-    _out.meshlet_id = _348.data.x;
-    _out.triangle_id = naga_div(uint(int(input.vertexID)), 3u);
-    _out.mesh_id = _348.data.y;
-    output.positionCS = _out.position;
-    output.positionCS.y = -output.positionCS.y;
-    uv = _out.uv;
-    normal = _out.normal;
-    tangent = _out.tangent;
-    bitangent = _out.bitangent;
-    material_id = _out.material_id;
-    meshlet_id = _out.meshlet_id;
-    triangle_id = _out.triangle_id;
-    mesh_id = _out.mesh_id;
-    current_clip = _out.current_clip;
-    previous_clip = _out.previous_clip;
-    object_normal = _out.object_normal;
-    world_pos = _out.world_pos;
-    output.uv = uv;
-    output.normal = normal;
-    output.tangent = tangent;
-    output.bitangent = bitangent;
-    output.material_id = material_id;
-    output.meshlet_id = meshlet_id;
-    output.triangle_id = triangle_id;
-    output.mesh_id = mesh_id;
-    output.current_clip = current_clip;
-    output.previous_clip = previous_clip;
-    output.object_normal = object_normal;
-    output.world_pos = world_pos;
-    return output;
+    _326._m1 = float2(_426._m3.x, 1.0f - _426._m3.y);
+    _326._m2 = _332;
+    _326._m3 = _334;
+    _326._m4 = cross(_332, _334) * (((_426._m0 & 4278190080u) != 0u) ? (-1.0f) : 1.0f);
+    _326._m5 = _353;
+    _326._m6 = _40.Load(_342 * 4 + 0);
+    _326._m7 = _266(uint(gl_VertexIndex), 3u);
+    _326._m8 = _40.Load(_338 * 4 + 0);
+    gl_Position = _326._m0;
+    gl_Position.y = -gl_Position.y;
+    _289 = _326._m1;
+    _291 = _326._m2;
+    _293 = _326._m3;
+    _294 = _326._m4;
+    _295 = _326._m5;
+    _297 = _326._m6;
+    _298 = _326._m7;
+    _299 = _326._m8;
+    _300 = _326._m9;
+    _301 = _326._m10;
+    _302 = _326._m11;
+    _303 = _326._m12;
+}
+
+SPIRV_Cross_Output main(SPIRV_Cross_Input stage_input)
+{
+    gl_VertexIndex = int(stage_input.gl_VertexIndex);
+    gl_InstanceIndex = int(stage_input.gl_InstanceIndex);
+    vert_main();
+    SPIRV_Cross_Output stage_output;
+    stage_output.gl_Position = gl_Position;
+    stage_output._289 = _289;
+    stage_output._291 = _291;
+    stage_output._293 = _293;
+    stage_output._294 = _294;
+    stage_output._295 = _295;
+    stage_output._297 = _297;
+    stage_output._298 = _298;
+    stage_output._299 = _299;
+    stage_output._300 = _300;
+    stage_output._301 = _301;
+    stage_output._302 = _302;
+    stage_output._303 = _303;
+    return stage_output;
 }

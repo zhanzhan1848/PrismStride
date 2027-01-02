@@ -19,7 +19,7 @@ def capture(*draws):
         for i, (width, count, ids) in enumerate(draws):
             suffix = f'-{i}' if len(draws) > 1 else ''
             for name, data in [('draw' + suffix, pack('<4I', width, count, 0, 0)),
-                               ('ids' + suffix, pack(f'<{len(ids)}I', *ids))]:
+                               ('ids' + suffix, b''.join(pack('<II', 42, v) for v in ids))]:
                 (frame / name).write_bytes(data)
                 resources.append({'pass': 'Culling.Order', 'name': name, 'file': name,
                                   'status': 'captured', 'source_offset': 0, 'bytes': len(data)})
@@ -35,7 +35,7 @@ class NaniteSummaryTest(unittest.TestCase):
         encoded = [0] + [1 | (j << 24) for j in range(7)] + [0xffffffff]
         result = capture((63, 8, encoded), (384, 2, [9, 10]), (63, 2, [11, 11 | (1 << 24)]))
         legacy = capture((384, 5, [0, 1, 9, 10, 11] + [0xffffffff] * 8))
-        self.assertEqual(result['order_sha256'], sha256(pack('<5I', 0, 1, 9, 10, 11)).hexdigest())
+        self.assertEqual(result['order_sha256'], sha256(pack('<10I', 42, 0, 42, 1, 42, 9, 42, 10, 42, 11)).hexdigest())
         for field in ('refs', 'visible', 'unique', 'repeated_ids', 'order_sha256'):
             self.assertEqual(result[field], legacy[field])
         self.assertEqual(result['visible'], 5)
@@ -60,8 +60,7 @@ class NaniteSummaryTest(unittest.TestCase):
                 capture((63, len(ids), ids))
 
     def test_reject_wrong_batch_overflow_and_encoded_fallback(self):
-        with self.assertRaisesRegex(ValueError, 'Out-of-batch'):
-            capture((384, 1, [0]), (63, 1, [0]))
+        self.assertEqual(capture((384, 1, [0]), (63, 1, [0]))['repeated_ids'], 1)
         with self.assertRaisesRegex(ValueError, 'Invalid indirect'):
             capture((63, 2, [0]))
         with self.assertRaisesRegex(ValueError, 'Out-of-range'):

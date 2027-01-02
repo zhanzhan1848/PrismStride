@@ -135,7 +135,7 @@ bool GPUCullingPipeline::Initialize(rhi::RHIDeviceBase* device, const CullingCon
     // Prior hotfix (part 35.1) disabled it on Vulkan because Stage4's
     // instance-bounds-for-all-clusters mitigation made Stage5 HZB test at
     // instance center → pillars/cloth false-occluded by closer nearby floor.
-    // Stage4 now reads per-cluster bounds via cluster_map → meshlets (binding
+    // Stage4 now reads per-cluster bounds via instance bases (binding
     // 12); small clusters fall under Stage5's conservative 0.08 screen-space
     // threshold and skip HZB entirely.
 
@@ -221,12 +221,6 @@ bool GPUCullingPipeline::CreatePipelines() {
         { 10, rhi::DescriptorType::StorageBuffer, 1, rhi::ShaderStage::Compute, nullptr },
         // Binding 11: Global meshlet buffer (read-only, for Normal Cone backface culling)
         { 11, rhi::DescriptorType::StorageBuffer, 1, rhi::ShaderStage::Compute, nullptr },
-        // T4.6.5 part 35.2: Binding 12: cluster_map buffer (read-only).
-        // Maps flatClusterID → globalMeshletIndex. Stage4 uses this to fetch
-        // per-cluster bounds for HZB occlusion testing instead of falling
-        // back to instance bounds (which caused false-occlusion of pillars
-        // and cloth at mid-frustum).
-        { 12, rhi::DescriptorType::StorageBuffer, 1, rhi::ShaderStage::Compute, nullptr },
     };
 
     // WebGPU requires the layout's buffer access mode to match the shader's
@@ -237,7 +231,6 @@ bool GPUCullingPipeline::CreatePipelines() {
     cullingBindings[3].readonly = true;  // cluster_refs
     cullingBindings[8].unfilterableFloat = true; // HZB R32Float
     cullingBindings[11].readonly = true; // meshlets
-    cullingBindings[12].readonly = true; // cluster_map
 
     // The eight CS entries share t0/3/8/11/12, b2 and u1/4/5/6/7/9.
     // Neither their DXIL nor the Dawn WGSL consumes diagnostic binding 10.
@@ -254,7 +247,7 @@ bool GPUCullingPipeline::CreatePipelines() {
         }
     }
     rhi::DescriptorSetLayoutDesc cullingLayoutDesc{
-        .bindingCount = count ? count : 13u,
+        .bindingCount = count ? count : 12u,
         .bindings = count ? compact : cullingBindings
     };
 
@@ -421,7 +414,7 @@ bool GPUCullingPipeline::CreateBuffers() {
 
         // Visible cluster list (compacted)
         rhi::BufferDesc visibleListDesc{};
-        visibleListDesc.size = sizeof(u32) * allocated_clusters_;
+        visibleListDesc.size = 2 * sizeof(u32) * allocated_clusters_;
         visibleListDesc.type = rhi::BufferType::Structured;
         visibleListDesc.memoryUsage = rhi::GPUMemoryUsage::Dynamic;
         visibleListDesc.bindFlags = static_cast<u32>(rhi::ResourceUsage::UnorderedAccess) | static_cast<u32>(rhi::BufferUsageFlags::TransferDst);
@@ -553,7 +546,7 @@ void GPUCullingPipeline::Shutdown() {
     for (auto& slot : batches_) {
         for (const auto& batch : slot) {
             if (batch.set != rhi::handles::INVALID_DESCRIPTOR_SET) device_->DestroyDescriptorSet(batch.set);
-            for (auto buffer : {batch.instances, batch.map, batch.constants,
+            for (auto buffer : {batch.instances, batch.constants,
                                 batch.draw.visible_cluster_list_buffer, batch.draw.indirect_args_buffer}) {
                 if (buffer != rhi::handles::INVALID_RESOURCE) device_->DestroyBuffer(buffer);
             }
@@ -783,13 +776,12 @@ bool GPUCullingPipeline::ReserveBatch(BatchResources& batch, u32 instances, u32 
         batch.instanceCapacity = instances;
     }
     if (clusters > batch.clusterCapacity) {
-        if (!allocate(batch.map, sizeof(ClusterMapEntry) * clusters, Usage::ShaderResource)) return false;
         batch.clusterCapacity = clusters;
     }
     if (!first) {
         const auto listCount = std::max(clusters, batch.orderedCapacity);
         if (listCount > batch.listCapacity) {
-            if (!allocate(batch.draw.visible_cluster_list_buffer, sizeof(u32) * listCount, Usage::UnorderedAccess))
+            if (!allocate(batch.draw.visible_cluster_list_buffer, 2 * sizeof(u32) * listCount, Usage::UnorderedAccess))
                 return false;
             batch.listCapacity = listCount;
         }
@@ -853,8 +845,8 @@ GPUCullingPipeline::BatchPreparation GPUCullingPipeline::PrepareBatches(
     }
     if (slot >= batches_.size() || !gpuDrawPipeline_ || !gpuDrawPipeline_->CanRecordSlot(slot))
         return BatchPreparation::Invalid;
-    const auto meshlets = gpuDrawPipeline_->GetClusterMeshletIndices();
-    if (meshlets.size() != snapshot.GetClusterRefCount()) return BatchPreparation::Invalid;
+    const auto meshlets = gpuDrawPipeline_->GetInstanceMeshletBases();
+    if (meshlets.size() != snapshot.GetInstanceCount()) return BatchPreparation::Invalid;
     // A texture-only split fits one geometry dispatch. Its input slices are
     // immutable until an instance, meshlet map or material binding changes.
     // Visibility, indirect counts and camera constants are rebuilt every frame.
@@ -928,23 +920,17 @@ GPUCullingPipeline::BatchPreparation GPUCullingPipeline::PrepareBatches(
         };
         auto* localInstances = static_cast<InstanceData*>(device_->MapBuffer(storage.instances));
         if (!localInstances) return mapFailed("instances");
-        auto* localMap = static_cast<ClusterMapEntry*>(device_->MapBuffer(storage.map));
-        if (!localMap) {
-            device_->UnmapBuffer(storage.instances);
-            return mapFailed("clusters");
-        }
-        const bool packed = batch.Pack(instances, meshlets,
-            {localInstances, count}, {localMap, batch.cluster_count});
+        const bool packed = batch.Pack(instances, meshlets, gpuDrawPipeline_->GetTotalMeshletCount(),
+                                       {localInstances, count});
         // Only the local culling copy carries this flag. The global draw
         // map, emitter identity and CPU snapshot remain unchanged.
         if (packed && staticCandidates) {
             for (u32 i = 0; i < count; ++i) {
                 const auto owner = batch.segments[i].source_instance;
-                localInstances[i].padding =
+                localInstances[i].culling_flags =
                     u32(staticCandidates && static_selection_->Eligible(owner));
             }
         }
-        device_->UnmapBuffer(storage.map);
         device_->UnmapBuffer(storage.instances);
         if (!packed) return false;
         storage.instanceCount = count;
@@ -954,7 +940,7 @@ GPUCullingPipeline::BatchPreparation GPUCullingPipeline::PrepareBatches(
         ++index;
         return true;
     };
-    if (!ForEachClusterBatch(instances, meshlets.size(),
+    if (!ForEachClusterBatch(instances, snapshot.GetClusterRefCount(),
                              std::min(allocated_instances_, config_.max_instances_per_dispatch),
                              std::min(allocated_clusters_, config_.max_clusters_per_dispatch), prepare,
                              [&](u32 id, u32 owner) {
@@ -1006,7 +992,7 @@ bool GPUCullingPipeline::ExecuteBatched(rhi::RHICommandBuffer* cmd, const Render
         if (const char* stats = std::getenv("PRIMAL_NANITE_RASTER_STATS"); stats && *stats == '1') {
             const auto& selection = *static_selection_;
             PRIMAL_LOG_STREAM(Info, "Render") << "[StaticHZB] slot=" << slot << " seeds=" << selection.clusterCount
-                << " segments=" << selection.segments.size() << " fixed=" << selection.layout.fixed.size()
+                << " segments=" << selection.segments.size() / 2 << " fixed=" << selection.layout.fixed.size()
                 << " levels=" << constants.static_hzb_levels << " size=" << size.width << "x" << size.height;
         }
     }
@@ -1073,7 +1059,7 @@ bool GPUCullingPipeline::ExecuteBatched(rhi::RHICommandBuffer* cmd, const Render
         };
         if (!WriteBuffer(frame.culling_constants_buffer, &constants, sizeof(constants))) return cancel("constants");
         WriteCullingDescriptors(slot, frame, storage.set, storage.instances, snapshot.GetClusterRefBuffer(),
-                                gpuDrawPipeline_->GetGlobalMeshletBuffer(), storage.map, staticDepth);
+                                gpuDrawPipeline_->GetGlobalMeshletBuffer(), staticDepth);
         // The next reset overwrites visibility rows and both counters, including
         // the count read by Stage 7. Inputs and constants are host-written.
         cmd->MemoryBarrier(rhi::PipelineStage::Host | rhi::PipelineStage::ComputeShader,
@@ -1091,7 +1077,7 @@ bool GPUCullingPipeline::ExecuteBatched(rhi::RHICommandBuffer* cmd, const Render
                                       frame.indirect_args_buffer, 0, 4 * sizeof(u32));
             lumencompare::BufferSlice(device_, cmd, "Culling.Order", "ids" + suffix,
                                       frame.visible_cluster_list_buffer, 0,
-                                      u64(std::max(storage.clusterCount, storage.orderedCapacity)) * sizeof(u32));
+                                      u64(std::max(storage.clusterCount, storage.orderedCapacity)) * 2 * sizeof(u32));
         }
         // Keep the original compact lists, order and draw widths. The mixed
         // owner classification already checked per-material alpha and masks.
@@ -1112,7 +1098,8 @@ bool GPUCullingPipeline::ExecuteBatched(rhi::RHICommandBuffer* cmd, const Render
     // contain actual counts. Never publish the final batch's scratch as a full frame.
     pending.visible_cluster_count = snapshot.GetClusterRefCount();
     pending.ordered_segments = ordered;
-    pending.batch_map = gpuDrawPipeline_->GetClusterMapBuffer();
+    pending.batch_meshlet_revision = gpuDrawPipeline_->GetMeshletRevision();
+    pending.batch_meshlets = gpuDrawPipeline_->GetGlobalMeshletBuffer();
     pending.batch_instances = gpuDrawPipeline_->GetGlobalInstanceDataBuffer();
     pending.visible_instance_count = snapshot.GetInstanceCount();
     pending.visible_cluster_list_buffer = frame_resources_[slot].visible_cluster_list_buffer;
@@ -1216,7 +1203,7 @@ bool GPUCullingPipeline::Execute(rhi::RHICommandBuffer* cmdBuffer,
     // An old pair may be retired by the draw pass later in this recording.
     // Even when the shader skips its reads the descriptor sources must stay
     // valid through submission. Select both handles from the same snapshot.
-    // BuildMergedClusterMapKeyed also guarantees dense rows in instance order.
+    // BuildMergedInstanceMeshletBases also guarantees dense rows in instance order.
     // CanBatch requires the current complete map and stable Stage 6. Keep the
     // serial layout for raw row captures and the per-cluster debug ring.
     const char* dense = std::getenv("PRIMAL_CULL_DENSE_EXPANSION");
@@ -1236,20 +1223,20 @@ bool GPUCullingPipeline::Execute(rhi::RHICommandBuffer* cmdBuffer,
         if (placeholder_meshlet_buffer_ == rhi::handles::INVALID_RESOURCE) return false;
     }
     const auto meshlets = mapReady ? gpuDrawPipeline_->GetGlobalMeshletBuffer() : placeholder_meshlet_buffer_;
-    const auto clusterMap = mapReady ? gpuDrawPipeline_->GetClusterMapBuffer() : placeholder_meshlet_buffer_;
+    const auto stamped = mapReady ? gpuDrawPipeline_->GetGlobalInstanceDataBuffer() : snapshot.GetInstanceBuffer();
     if (!basic_descriptor_sets_created_) {
-        if (!CreateDescriptorSets(snapshot, meshlets, clusterMap)) return false;
+        if (!CreateDescriptorSets(snapshot, meshlets, stamped)) return false;
         basic_descriptor_sets_created_ = true;
     } else if (device_->GetPlatform() == rhi::RHIPlatform::D3D12) {
         // A skipped culling pass can outlive the slot's descriptor snapshot.
         // Unchanged geometry does not imply that its counters and UAVs survived.
-        WriteCullingDescriptors(bufferIndex, snapshot, meshlets, clusterMap);
+        WriteCullingDescriptors(bufferIndex, snapshot, meshlets, stamped);
     }
     if (!UpdateHZBBinding(bufferIndex)) return false;
-    const std::array<rhi::ResourceHandle, 4> geometry{
-        snapshot.GetInstanceBuffer(), snapshot.GetClusterRefBuffer(), meshlets, clusterMap};
+    const std::array<rhi::ResourceHandle, 3> geometry{
+        stamped, snapshot.GetClusterRefBuffer(), meshlets};
     if (bound_geometry_[bufferIndex] != geometry) {
-        constexpr u32 bindings[]{0, 3, 11, 12};
+        constexpr u32 bindings[]{0, 3, 11};
         rhi::DescriptorBufferInfo info[4]{};
         rhi::WriteDescriptorSet writes[4]{};
         for (u32 i = 0; i < geometry.size(); ++i) {
@@ -1260,7 +1247,7 @@ bool GPUCullingPipeline::Execute(rhi::RHICommandBuffer* cmdBuffer,
             writes[i].descriptorType = rhi::DescriptorType::StorageBuffer;
             writes[i].bufferInfo = &info[i];
         }
-        device_->UpdateDescriptorSets(4, writes);
+        device_->UpdateDescriptorSets(3, writes);
         bound_geometry_[bufferIndex] = geometry;
     }
 
@@ -1462,7 +1449,7 @@ bool GPUCullingPipeline::Execute(rhi::RHICommandBuffer* cmdBuffer,
         lumencompare::BufferSlice(device_, cmdBuffer, "Culling.Order", "draw",
             results_.indirect_args_buffer, 0, 4 * sizeof(u32));
         lumencompare::BufferSlice(device_, cmdBuffer, "Culling.Order", "ids",
-            results_.visible_cluster_list_buffer, 0, u64(clusterCount) * sizeof(u32));
+            results_.visible_cluster_list_buffer, 0, u64(clusterCount) * 2 * sizeof(u32));
     }
 
     if (lumencompare::enabled && lumencompare::Selected("Culling.Result")) {
@@ -1476,11 +1463,10 @@ bool GPUCullingPipeline::Execute(rhi::RHICommandBuffer* cmdBuffer,
         Copy("visible-cluster-list", current_frame_res.visible_cluster_list_buffer);
         Copy("indirect-args", current_frame_res.indirect_args_buffer);
         Copy("constants", current_frame_res.culling_constants_buffer);
-        Copy("input-instances", snapshot.GetInstanceBuffer());
+        Copy("input-instances", stamped);
         Copy("input-cluster-refs", snapshot.GetClusterRefBuffer());
         if (mapReady) {
             Copy("input-meshlets", meshlets);
-            Copy("input-cluster-map", clusterMap);
         }
         const auto directory = std::filesystem::path(std::getenv("LUMEN_COMPARE_DIR")) /
             ("frame-" + std::to_string(lumencompare::ordinal));
@@ -1812,63 +1798,9 @@ bool GPUCullingPipeline::CompactResults(rhi::RHICommandBuffer* cmdBuffer, u32 bu
     results_.cluster_visibility_buffer = current_frame_res.cluster_visibility_buffer;
     results_.visible_cluster_list_buffer = current_frame_res.visible_cluster_list_buffer;
 
-    if (results_.visible_cluster_count == 0) {
-        if (execute_call_count_ == 1) {
-//            std::cout << "[GPUCulling] No visible clusters, skipping indirect draw setup" << std::endl;
-        }
-        return true;
-    }
-
-    struct IndirectDrawArgs {
-        u32 vertex_count_per_instance;
-        u32 instance_count;
-        u32 first_vertex;
-        u32 first_instance;
-        u32 padding;
-    };
-
-    // CRITICAL FIX: Removed CPU fallback code that was overwriting GPU indirect args
-    // GPU Stage7 (stage7_build_indirect_commands) is responsible for setting indirect commands
-    // based on the actual atomic counter result from GPU culling
-    if (execute_call_count_ == 1) {
-        // std::cout << "[GPUCulling] Indirect args will be set by GPU Stage7 (not CPU fallback)" << std::endl;
-    }
-
-    if (current_frame_res.cluster_visibility_buffer != rhi::handles::INVALID_RESOURCE && !results_.visible_cluster_indices.empty()) {
-        void* mapped = device_->MapBuffer(current_frame_res.cluster_visibility_buffer);
-        if (mapped) {
-            u32* visibilityData = static_cast<u32*>(mapped);
-            // NOTE: Buffer is already reset at pipeline start, so just set visible clusters
-
-            for (u32 idx : results_.visible_cluster_indices) {
-                if (idx < config_.max_clusters_per_dispatch) {
-                    visibilityData[idx * 4] = 1; // is_visible
-                }
-            }
-
-            device_->UnmapBuffer(current_frame_res.cluster_visibility_buffer);
-        }
-    }
-
-    // Fill visible cluster list buffer
-    if (current_frame_res.visible_cluster_list_buffer != rhi::handles::INVALID_RESOURCE && !results_.visible_cluster_indices.empty()) {
-        void* mapped = device_->MapBuffer(current_frame_res.visible_cluster_list_buffer);
-        if (mapped) {
-            u32* clusterData = static_cast<u32*>(mapped);
-            // Copy all visible cluster indices to the buffer
-            memcpy(clusterData, results_.visible_cluster_indices.data(), results_.visible_cluster_indices.size() * sizeof(u32));
-            device_->UnmapBuffer(current_frame_res.visible_cluster_list_buffer);
-            
-            if (execute_call_count_ == 1) {
-//                std::cout << "[GPUCulling] Compacted cluster buffer updated with " << results_.visible_cluster_indices.size() << " indices" << std::endl;
-            }
-        } else {
-//             std::cout << "[GPUCulling] Failed to map compact cluster buffer" << std::endl;
-        }
-    }
-    
     return true;
 }
+
 void GPUCullingPipeline::UpdateResults() {
     // CRITICAL FIX: Use the correct current_frame_resource_ instead of searching all resources
     // This ensures CPU reads from the same buffer that GPU wrote to
@@ -1903,7 +1835,7 @@ math::v3 GPUCullingPipeline::extract_camera_position(const math::m4x4& view_matr
 
 // Create 3 descriptor sets for triple buffering and set up all bindings
 bool GPUCullingPipeline::CreateDescriptorSets(const RenderSceneSnapshot& snapshot,
-                                               rhi::ResourceHandle meshlets, rhi::ResourceHandle clusterMap) {
+                                               rhi::ResourceHandle meshlets, rhi::ResourceHandle stamped) {
     rhi::DescriptorSetDesc desc{};
     desc.layout = culling_descriptor_layout_;
 
@@ -1918,20 +1850,20 @@ bool GPUCullingPipeline::CreateDescriptorSets(const RenderSceneSnapshot& snapsho
             return false;
         }
 
-        WriteCullingDescriptors(i, snapshot, meshlets, clusterMap);
+        WriteCullingDescriptors(i, snapshot, meshlets, stamped);
     }
     return true;
 }
 
 void GPUCullingPipeline::WriteCullingDescriptors(u32 slot, const RenderSceneSnapshot& snapshot,
-                                                 rhi::ResourceHandle meshlets, rhi::ResourceHandle clusterMap) {
-    WriteCullingDescriptors(slot, frame_resources_[slot], culling_descriptor_sets_[slot], snapshot.GetInstanceBuffer(),
-                            snapshot.GetClusterRefBuffer(), meshlets, clusterMap);
+                                                 rhi::ResourceHandle meshlets, rhi::ResourceHandle stamped) {
+    WriteCullingDescriptors(slot, frame_resources_[slot], culling_descriptor_sets_[slot], stamped,
+                            snapshot.GetClusterRefBuffer(), meshlets);
 }
 
 void GPUCullingPipeline::WriteCullingDescriptors(u32 slot, const FrameResources& frame, rhi::DescriptorSetHandle set,
                                                  rhi::ResourceHandle instances, rhi::ResourceHandle refs,
-                                                 rhi::ResourceHandle meshlets, rhi::ResourceHandle clusterMap,
+                                                 rhi::ResourceHandle meshlets,
                                                  rhi::ResourceHandle staticDepth) {
     rhi::WriteDescriptorSet writes[13]{};
     rhi::DescriptorBufferInfo buffers[13]{};
@@ -1972,12 +1904,11 @@ void GPUCullingPipeline::WriteCullingDescriptors(u32 slot, const FrameResources&
     if (platform != rhi::RHIPlatform::Dawn && !ExactNaniteComputeViews(platform))
         buffer(10, culling_debug_buffers_[slot], sizeof(CullingDebugData) * MAX_DEBUG_ENTRIES);
     buffer(11, meshlets);
-    buffer(12, clusterMap);
 
     device_->UpdateDescriptorSets(count, writes);
     if (set == culling_descriptor_sets_[slot]) {
         bound_hzb_[slot] = hzb.imageView;
-        bound_geometry_[slot] = {instances, refs, meshlets, clusterMap};
+        bound_geometry_[slot] = {instances, refs, meshlets};
     }
 }
 

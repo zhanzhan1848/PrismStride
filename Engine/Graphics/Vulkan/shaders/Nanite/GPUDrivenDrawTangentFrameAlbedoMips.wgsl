@@ -11,7 +11,7 @@
 //   3: array<u32, read>               — global_meshlet_triangles_buffer_ (u8 packed)
 //   4: array<f32, read>               — global_vertex_buffer_ (packed_float3, 12B/vertex)
 //   5: array<u32, read>               — visible_cluster_list (from culling)
-//   6: array<ClusterMap, read>        — cluster_map_buffer_
+
 //   7: array<InstanceData, read>      — global_instance_data_buffer_
 //   8: array<u32, read>               — global_element_buffer_ (VertexElement packed)
 //   9: array<u32, read>               — global_material_data_buffer_ (MaterialData packed)
@@ -52,9 +52,6 @@ struct Meshlet {
     cone2: vec4<f32>,
 };
 
-struct ClusterMap {
-    data: vec4<u32>,   // globalMeshletIndex, instanceIndex, materialID, _pad
-};
 
 // Matches C++ InstanceData (192 bytes).
 // CRITICAL: simd::float3 in C++ has sizeof == 16 (16-byte alignment), so
@@ -81,7 +78,6 @@ struct InstanceData {
 @group(0) @binding(3) var<storage, read> meshlet_triangles: array<u32>;
 @group(0) @binding(4) var<storage, read> positions: array<f32>;
 @group(0) @binding(5) var<storage, read> compact_cluster_ids: array<u32>;
-@group(0) @binding(6) var<storage, read> cluster_map: array<ClusterMap>;
 @group(0) @binding(7) var<storage, read> instance_data: array<InstanceData>;
 @group(0) @binding(8) var<storage, read> elements: array<u32>;
 @group(0) @binding(9) var<storage, read> material_data: array<u32>;
@@ -232,16 +228,12 @@ fn gpu_driven_vertex_shader(
 ) -> VSOutput {
     var out: VSOutput;
 
-    // Step 1: visible cluster index → global cluster ID.
-    let global_cluster_id = compact_cluster_ids[instance_id];
-
-    // Step 2: cluster ID → meshlet + instance + material.
-    let cmap = cluster_map[global_cluster_id];
-    let global_meshlet_index = cmap.data.x;
-    let instance_index = cmap.data.y;
-    let material_id = cmap.data.z;
+    // Step 1: visible cluster index → (instance_index, global_meshlet_index) pair.
+    let instance_index = compact_cluster_ids[instance_id * 2u + 0u];
+    let global_meshlet_index = compact_cluster_ids[instance_id * 2u + 1u];
 
     let inst = instance_data[instance_index];
+    let material_id = select(inst.meta0.y, 0u, inst.meta0.y == 0xFFFFFFFFu);
     let meshlet = meshlets[global_meshlet_index];
 
     let triangle_count = meshlet.header.w;

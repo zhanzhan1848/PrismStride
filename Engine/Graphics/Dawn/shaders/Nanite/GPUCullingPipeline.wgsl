@@ -46,7 +46,7 @@ struct InstanceData {
     bounds_center_z: f32,  // offset 168
     _pad_after_center: u32, // offset 172 — padding from simd::float3 16-byte size
     bounds_radius: f32,    // offset 176
-    _pad_br0: u32,         // offset 180
+    culling_flags: u32,         // offset 180
     _pad_br1: u32,         // offset 184
     _pad_br2: u32,         // offset 188
 };
@@ -68,18 +68,6 @@ struct ClusterRef {
     _pad: u32,
 };
 
-// T4.6.5 part 35.2: matches C++ ClusterMapEntry (GPUDrivenDrawPipeline.cpp:1656-1661).
-// Maps flatClusterID → (globalMeshletIndex, instanceIndex, materialID).
-// Without this binding, Stage4 had to use instance bounds for ALL clusters
-// (a mitigation for an older local-vs-global meshlet_id bug) → Stage5 HZB
-// tested every cluster at instance center → thin geometry (pillars/cloth)
-// got false-occluded by closer nearby floor at min-filter mip.
-struct ClusterMapEntry {
-    globalMeshletIndex: u32,
-    instanceIndex: u32,
-    materialID: u32,
-    _pad: u32,
-};
 
 // Matches C++ CullingConstants (284 bytes rounded to 288).
 struct CullingUniforms {
@@ -100,7 +88,7 @@ struct CullingUniforms {
     cluster_count: u32,
     force_pass_all: u32,
     enable_debug_output: u32,
-    total_meshlet_count: u32,  // T4.6.5 part 35.2: OOB guard for cluster_map → meshlets lookup
+    total_meshlet_count: u32,  // T4.6.5 part 35.2: OOB guard for meshlet index lookup
     view_forward_sign: f32, // +Z for Player cameras, -Z for RH views.
     global_cluster_base: u32, // Stage 6 converts validated local IDs to draw IDs.
     packed_batch: u32,
@@ -137,7 +125,6 @@ struct ClusterVisibility {
 @group(0) @binding(8) var hzb_texture: texture_2d<f32>;
 @group(0) @binding(9) var<storage, read_write> cluster_visibility_counter: atomic<u32>;
 @group(0) @binding(11) var<storage, read> meshlets: array<MeshletData>;
-@group(0) @binding(12) var<storage, read> cluster_map: array<ClusterMapEntry>;
 
 // Constants matching Metal.
 const MAX_INSTANCES: u32 = 100000u;
@@ -229,7 +216,8 @@ fn stage0_reset_all_buffers(@builtin(global_invocation_id) gid: vec3<u32>) {
     }
 
     if (idx < uniforms.cluster_count) {
-        visible_cluster_list[idx] = 0u;
+        visible_cluster_list[2u * idx] = 0u;
+        visible_cluster_list[2u * idx + 1u] = 0u;
     }
 }
 
@@ -394,7 +382,12 @@ fn stage4_cluster_expansion(@builtin(global_invocation_id) gid: vec3<u32>) {
     var write_pos: u32 = 0u;
     if (batch) {
         if (gid.x >= uniforms.cluster_count) { return; }
-        first_instance = cluster_map[gid.x].instanceIndex;
+        // Packed ranges are dense, sorted and nonempty.
+        var high = end_instance;
+        while (first_instance + 1u < high) {
+            let mid = (first_instance + high) / 2u;
+            if (instances[mid].meta0.z <= gid.x) { first_instance = mid; } else { high = mid; }
+        }
         end_instance = first_instance + 1u;
         write_pos = gid.x;
     } else if (gid.x != 0u) {
@@ -429,29 +422,12 @@ fn stage4_cluster_expansion(@builtin(global_invocation_id) gid: vec3<u32>) {
 
         let first = select(global_cluster_base, gid.x, batch);
         let end = select(global_cluster_base + cluster_count, gid.x + 1u, batch);
-        for (var cluster_map_idx = first; cluster_map_idx < end; cluster_map_idx++) {
+        for (var flat_id = first; flat_id < end; flat_id++) {
 
-            // T4.6.5 part 35.2: per-cluster bounds via cluster_map → meshlets.
-            // Old mitigation (instance bounds for all clusters) made Stage5 HZB
-            // test every cluster at instance center → thin geometry (pillars,
-            // cloth) was false-occluded by closer nearby floor sampled at
-            // min-filter mip. Stage 5 now checks each projected footprint.
-            //
-            // First-frame defense: cluster_map may be empty (built inside
-            // gpuDraw.Execute which runs AFTER cull). Fall back to instance
-            // bounds if globalMeshletIndex is OOB or uniform sentinel.
             var cluster_world_center = vec3<f32>(inst.bounds_center_x, inst.bounds_center_y, inst.bounds_center_z);
             var cluster_world_radius = inst.bounds_radius;
-            // When the map is unavailable binding 12 holds only a placeholder.
-            // Test the real geometry pair before accessing even the first row.
             var segments = 0u;
-            var meshlet_idx = uniforms.total_meshlet_count;
-            if (uniforms.total_meshlet_count != 0u) {
-                let entry = cluster_map[cluster_map_idx];
-                if (entry.instanceIndex == instance_id) {
-                    meshlet_idx = entry.globalMeshletIndex;
-                }
-            }
+            let meshlet_idx = inst.meta1.y + (flat_id - global_cluster_base);
             if (meshlet_idx < uniforms.total_meshlet_count) {
                 let m = meshlets[meshlet_idx];
                 // Reuse the header fetched for the sphere. Zero tells the scan
@@ -505,7 +481,7 @@ fn stage4_cluster_expansion(@builtin(global_invocation_id) gid: vec3<u32>) {
                 if (write_pos >= uniforms.cluster_count) {
                     continue;
                 }
-                store_cluster_vis(write_pos, 1u, cluster_map_idx, instance_id,
+                store_cluster_vis(write_pos, 1u, meshlet_idx, select(instance_id, inst.meta1.w, batch),
                                   lod_level, uniforms.frame_index,
                                   cluster_world_center, cluster_world_radius);
                 if ((uniforms.packed_batch & 3u) == ORDERED_63) {
@@ -598,12 +574,13 @@ fn stage6_compact_visible_list(@builtin(global_invocation_id) gid: vec3<u32>) {
     let cluster_index = cluster_visibility[base + 1u];
 
     let has_valid_index = cluster_index != 0xFFFFFFFFu;
-    let has_safe_index = cluster_index < uniforms.cluster_count;
+    let has_safe_index = uniforms.total_meshlet_count == 0u || cluster_index < uniforms.total_meshlet_count;
 
     if (is_visible != 0u && has_valid_index && has_safe_index) {
         let write_pos = atomicAdd(&visible_counter, 1u);
         if (write_pos < uniforms.cluster_count) {
-            visible_cluster_list[write_pos] = uniforms.global_cluster_base + cluster_index;
+            visible_cluster_list[2u * write_pos] = cluster_visibility[base + 2u];
+            visible_cluster_list[2u * write_pos + 1u] = cluster_index;
         }
     }
 }
@@ -622,7 +599,8 @@ fn stage6_offset(first: u32) -> u32 {
 fn stage6_id(row: u32) -> u32 {
     let base = row * 12u;
     let id = cluster_visibility[base + 1u];
-    return select(0xFFFFFFFFu, id, cluster_visibility[base] != 0u && id < uniforms.cluster_count);
+    return select(0xFFFFFFFFu, id, cluster_visibility[base] != 0u &&
+        (uniforms.total_meshlet_count == 0u || id < uniforms.total_meshlet_count));
 }
 
 @compute @workgroup_size(64, 1, 1)
@@ -684,13 +662,15 @@ fn stage6_compact_stable(@builtin(local_invocation_index) lane: u32) {
         if (id != 0xFFFFFFFFu) {
             var pieces = 1u;
             if (split) { pieces = cluster_visibility[i * 12u + 11u]; }
-            let global_id = uniforms.global_cluster_base + id;
-            visible_cluster_list[dst] = global_id;
+            let owner = cluster_visibility[i * 12u + 2u];
+            visible_cluster_list[2u * dst] = owner;
+            visible_cluster_list[2u * dst + 1u] = id;
             dst++;
             // Most rows have one segment. Keep them out of the inner loop.
             if (pieces > 1u) {
                 for (var segment = 1u; segment < pieces; segment++) {
-                    visible_cluster_list[dst] = global_id | (segment << 24u);
+                    visible_cluster_list[2u * dst] = owner;
+                    visible_cluster_list[2u * dst + 1u] = id | (segment << 24u);
                     dst++;
                 }
             }

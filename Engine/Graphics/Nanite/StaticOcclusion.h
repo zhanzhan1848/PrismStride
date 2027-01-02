@@ -16,7 +16,7 @@ namespace prism::graphics::nanite {
 // missed here stays in the main view. Only real triangles can hide geometry.
 struct StaticOccluderSelection {
     struct Seed {
-        u32 owner, cluster, triangles;
+        u32 owner, meshlet, triangles;
         math::v3 center;
         float radius;
     };
@@ -85,7 +85,7 @@ struct StaticOccluderSelection {
                      std::span<const rhi::RHIMeshlet> meshlets) {
         const auto instances = snapshot.ActiveInstances();
         if (!snapshot.GetDepthIdentity()[0] || snapshot.HasPendingGeometry() || layout.fixed.empty() ||
-            indices.size() < snapshot.ActiveClusterCount() || meshlets.empty()) return false;
+            indices.size() < instances.size() || meshlets.empty()) return false;
         if (generation == layout.generation && meshletRevision == revision) return !seeds.empty();
 
         generation = 0;
@@ -97,9 +97,9 @@ struct StaticOccluderSelection {
                 inst.cluster_count > snapshot.ActiveClusterCount() - inst.cluster_start) return false;
             const auto scale = world_shadow::RadiusScale(inst.world_matrix);
             for (u32 j = 0; j < inst.cluster_count; ++j) {
-                const auto id = inst.cluster_start + j;
-                if (indices[id] >= meshlets.size()) return false;
-                const auto& m = meshlets[indices[id]];
+                const auto id = indices[i] + j;
+                if (id >= meshlets.size()) return false;
+                const auto& m = meshlets[id];
                 const float radius = std::bit_cast<float>(m.padding);
                 if (!(radius > 2.f) || !m.triangle_count) continue;
                 const auto center = rhi::math::TransformPoint(inst.world_matrix,
@@ -135,7 +135,7 @@ struct StaticOccluderSelection {
                 (std::abs(clip.x) > gx * (clip.w + dw) + sx * seed.radius ||
                  std::abs(clip.y) > gy * (clip.w + dw) + sy * seed.radius))) continue;
             if (rhi::math::TransformPoint(view, p).z * forward > farPlane - .001f) continue;
-            if (!shadow_segments::Append(seed.cluster, seed.triangles, segments)) return false;
+            if (!shadow_segments::AppendPair(seed.owner, seed.meshlet, seed.triangles, segments)) return false;
             ++clusterCount;
         }
         return clusterCount != 0;

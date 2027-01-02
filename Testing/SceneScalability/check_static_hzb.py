@@ -73,7 +73,8 @@ def check(player, world, case, enabled):
     order = {r['name']: raw_bytes(draw, frame / r['file']) for r in meta['resources'] if r['pass'] == 'Culling.Order'}
     for i, ids in enumerate(((99999,), (100001,) if active else (100000, 100001))):
         args = unpack_from('<4I', order[f'draw-{i}'])
-        words = unpack_from(f'<{len(ids)}I', order[f'ids-{i}'])
+        lookup = {(271, 369): 99999, (272, 370): 100000, (273, 370): 100001}
+        words = tuple(lookup[unpack_from('<II', order[f'ids-{i}'], j * 8)] for j in range(len(ids)))
         require(args == (63, len(ids), 0, 0) and words == ids, f'Incorrect draw {i}: {args}, {words} in {root}')
     depth, = [r for r in meta['resources'] if r['name'] == 'depth' and r['pass'] == 'GI.GBuffer']
     require((depth['format'], depth['bpp']) == (78, 4), 'Expected D32')

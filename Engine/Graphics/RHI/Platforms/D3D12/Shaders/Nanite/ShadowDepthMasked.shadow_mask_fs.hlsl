@@ -6,9 +6,9 @@
 ByteAddressBuffer material_data : register(t9, space0);
 
 struct StageInput {
-    float4 positionCS               : SV_Position;
     float2 uv                       : TEXCOORD0;
     nointerpolation uint materialId : TEXCOORD1;
+    float4 positionCS               : SV_Position;
 };
 
 void main(StageInput input) {

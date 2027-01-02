@@ -13,7 +13,6 @@
 //   3: storage<read> array<MeshletData>     — meshlet descriptors
 //   4: storage<read> array<u32>             — meshlet_vertex_indices (u32 per global index)
 //   5: storage<read> array<u32>             — meshlet_triangle_indices (u32 per byte; C++ repacks u8→u32)
-//   6: storage<read> array<ClusterMap>      — cluster index map
 //   7: storage<read> array<InstanceData>    — instance descriptors
 //   8: storage<read> array<u32>             — tile offsets and ordered meshlet runs
 //   9: storage<read_write> array<u32>       — nearest, second nearest, winning instance
@@ -57,9 +56,6 @@ struct MeshletData {
     cone2: vec4<f32>,    // offset 48 — center.yz, radius, padding
 };
 
-struct ClusterMap {
-    data: vec4<u32>,   // globalMeshletIndex, instanceIndex, materialID, _pad
-};
 
 // Adapted from GlobalSDFVoxelization.metal:69-113.
 fn point_to_triangle_distance(p: vec3<f32>, a: vec3<f32>, b: vec3<f32>, c: vec3<f32>) -> f32 {
@@ -111,7 +107,6 @@ fn point_to_triangle_distance(p: vec3<f32>, a: vec3<f32>, b: vec3<f32>, c: vec3<
 @group(0) @binding(3) var<storage, read> meshlets: array<MeshletData>;
 @group(0) @binding(4) var<storage, read> meshlet_vertex_indices: array<u32>;
 @group(0) @binding(5) var<storage, read> meshlet_triangle_indices: array<u32>;
-@group(0) @binding(6) var<storage, read> cluster_map: array<ClusterMap>;
 @group(0) @binding(7) var<storage, read> instance_data: array<InstanceData>;
 @group(0) @binding(8) var<storage, read> voxel_tiles: array<u32>;
 @group(0) @binding(9) var<storage, read_write> voxel_pairs: array<u32>;
@@ -197,7 +192,7 @@ fn instance_distance(inst_idx: u32, voxel_pos: vec3<f32>, voxel_size: f32, best:
         }
     } else {
         for (var c = 0u; c < inst.meta0.w; c++) {
-            min_dist = meshlet_distance(cluster_map[inst.meta0.z + c].data.x, inst, inst_max_scale, voxel_pos, voxel_size, min_dist);
+            min_dist = meshlet_distance(inst.meta1.y + c, inst, inst_max_scale, voxel_pos, voxel_size, min_dist);
         }
     }
     return min_dist;

@@ -11,7 +11,7 @@
 //   3: SSBO uint[]                  meshlet_triangles (byte-packed u8 indices)
 //   4: SSBO float[]                 positions (3 floats per vertex, tightly packed)
 //   5: SSBO uint[]                  compact_cluster_ids (visible cluster list)
-//   6: SSBO uvec4[]                 cluster_map (global_meshlet_index, instance_index, material_id, _pad)
+
 //   7: SSBO InstanceData[]          instance_data (192B each)
 //   8: SSBO uint[]                  elements (masked vertex)
 //   9: SSBO uint[]                  material_words (masked fragment)
@@ -77,10 +77,6 @@ layout(set = 0, binding = 5) readonly buffer CompactClusterIdsBuffer {
     uint compact_cluster_ids[];
 } ccib;
 
-layout(set = 0, binding = 6) readonly buffer ClusterMapBuffer {
-    uvec4 cluster_map[];
-} cmb;
-
 layout(set = 0, binding = 7) readonly buffer InstanceDataBuffer {
     InstanceData instance_data[];
 } idb;
@@ -104,13 +100,9 @@ void main() {
     uint vid = gl_VertexIndex;
     uint instance_id = gl_InstanceIndex;
 
-    // Step 1: visible cluster index → global cluster ID.
-    uint global_cluster_id = ccib.compact_cluster_ids[instance_id];
-
-    // Step 2: cluster ID → meshlet + instance.
-    uvec4 cmap = cmb.cluster_map[global_cluster_id];
-    uint global_meshlet_index = cmap.x;
-    uint instance_index = cmap.y;
+    // Step 1: visible cluster index → (instance_index, global_meshlet_index) pair.
+    uint instance_index = ccib.compact_cluster_ids[instance_id * 2u + 0u];
+    uint global_meshlet_index = ccib.compact_cluster_ids[instance_id * 2u + 1u];
 
     InstanceData inst = idb.instance_data[instance_index];
     Meshlet meshlet = mb.meshlets[global_meshlet_index];
@@ -142,7 +134,7 @@ void main() {
 #ifdef PRIMAL_SURFACE_MATERIAL
     uint offset = vert_idx * 6u + 4u;
     uv = vec2(uintBitsToFloat(elements[offset]), 1.0 - uintBitsToFloat(elements[offset + 1u]));
-    material_id = cmap.z;
+    material_id = inst.meta0.y == 0xffffffffu ? 0u : inst.meta0.y;
 #endif
 
     // Step 6: pull position (tightly packed float[3]).
@@ -159,7 +151,7 @@ void main() {
 
     OUT.position = clip_pos;
     OUT.depth = clip_pos.z / clip_pos.w;
-    OUT.cluster_id = global_cluster_id;
+    OUT.cluster_id = inst.meta0.z + (global_meshlet_index - inst.meta1.y);
     OUT.primitive_id = vid / 3u;
 
     gl_Position = clip_pos;

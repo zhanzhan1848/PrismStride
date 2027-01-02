@@ -17,7 +17,6 @@
 //   3 = StorageBuffer (ro)                  meshlets
 //   4 = StorageBuffer (ro)                  meshlet_vertex_indices (u32)
 //   5 = StorageBuffer (ro)                  meshlet_triangle_indices (u32, byte-packed)
-//   6 = StorageBuffer (ro)                  cluster_map
 //   7 = StorageBuffer (ro)                  instance_data
 
 layout(local_size_x = 4, local_size_y = 4, local_size_z = 4) in;
@@ -43,8 +42,6 @@ layout(set = 0, binding = 3) readonly buffer Meshlets { MeshletData meshlets[]; 
 layout(set = 0, binding = 4) readonly buffer MeshletVertexIndices { uint meshlet_vertex_indices[]; };
 layout(set = 0, binding = 5) readonly buffer MeshletTriIndices { uint meshlet_triangle_indices[]; };
 
-struct ClusterMap { uvec4 data; };
-layout(set = 0, binding = 6) readonly buffer ClusterMapBuf { ClusterMap cluster_map[]; };
 
 // InstanceData — matches RenderSceneSnapshot.h as uploaded (raw memcpy of the
 // CPU struct, where math::v3 = simd::float3 is 16 bytes on arm64). Verified via
@@ -152,8 +149,8 @@ void voxelize_sdf() {
         if (dist_to_bounds > cull_range) continue;
 
         // meta0 @128: (geometry_id, material_id, cluster_start, cluster_count)
-        uint cluster_start = uint(inst.meta0.z);
-        uint cluster_count = uint(inst.meta0.w);
+        uint meshlet_base = floatBitsToUint(inst.meta1.y);
+        uint cluster_count = floatBitsToUint(inst.meta0.w);
 
         // B12: meshlet radius is local-space; scale it by the instance's max
         // axis scale so uniformly-scaled instances are not over-culled.
@@ -162,8 +159,7 @@ void voxelize_sdf() {
             length(inst.world_col2.xyz));
 
         for (uint c = 0u; c < cluster_count; c++) {
-            uint global_cluster_idx = cluster_start + c;
-            uint meshlet_idx = cluster_map[global_cluster_idx].data.x;
+            uint meshlet_idx = meshlet_base + c;
 
             MeshletData meshlet = meshlets[meshlet_idx];
 

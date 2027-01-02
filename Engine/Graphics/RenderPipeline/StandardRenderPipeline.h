@@ -886,7 +886,7 @@ private:
     // Pass Debug View：解析当前 debug_view_ 的源资源为 RG 节点（经
     // ImportResource 声明读 barrier）。全部 out 有效返回 true；目标 pass
     // 本帧未产出返回 false（调用方回退正常 FinalBlit）。深度 + 可见性缓冲
-    // + cluster map 是所有视图的副输入（着色器静态引用），缺失同样按不可
+    // + 实例表 是所有视图的副输入（着色器静态引用），缺失同样按不可
     // 用处理。
     bool ResolvePassDebugViewSource(rendergraph::RenderGraph& graph, u32 cbIdx,
                                     const DeferredLightingOutputs& deferredOut,
@@ -894,7 +894,7 @@ private:
                                     rendergraph::RGResourceHandle& out_source,
                                     rendergraph::RGResourceHandle& out_id,
                                     rendergraph::RGResourceHandle& out_depth,
-                                    rhi::ResourceHandle& out_cluster_map,
+                                    rhi::ResourceHandle& out_instances,
                                     rhi::ResourceHandle& out_aux_buffer,
                                     u32& out_aux_count);
     // B11: DDGI/探针射线的 prev-screen 辐射度供给源（上一帧 Fusion HDR，

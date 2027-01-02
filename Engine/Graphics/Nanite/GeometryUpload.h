@@ -32,20 +32,19 @@ inline bool ValidLocalTriangleIndices(const u8* triangles, u64 bytes, u32 offset
 // asset, even when a neighboring geometry would make the global index valid.
 // Both outputs are scratch data until the whole build succeeds.
 template<class Instances, class KeyFn, class AppendGeometry>
-bool BuildMergedClusterMapKeyed(const Instances& instances, u32 clusterCount, KeyFn keyOf, AppendGeometry append,
-                                utl::vector<ClusterMapEntry>& entries, utl::vector<u32>& meshlets) {
+bool BuildMergedInstanceMeshletBases(const Instances& instances, u32 clusterCount, KeyFn keyOf, AppendGeometry append,
+                                utl::vector<u32>& bases) {
     struct Range { u32 base, count; };
     std::unordered_map<u64, Range> ranges;
-    entries.clear();
-    meshlets.clear();
-    entries.reserve(clusterCount);
-    meshlets.reserve(clusterCount);
+    bases.resize(instances.size());
+    u32 covered = 0;
     u32 next = 0;
     for (u32 i = 0; i < instances.size(); ++i) {
         const auto& instance = instances[i];
         const u32 count = instance.cluster_count;
+        bases[i] = 0;
         if (!count) continue;
-        if (instance.cluster_map_base != entries.size() || count > clusterCount - entries.size())
+        if (instance.cluster_map_base != covered || count > clusterCount - covered)
             return false;
         const u64 key = keyOf(instance);
         auto [it, first] = ranges.try_emplace(key, Range{next, count});
@@ -55,24 +54,32 @@ bool BuildMergedClusterMapKeyed(const Instances& instances, u32 clusterCount, Ke
         } else if (it->second.count != count) {
             return false;
         }
-        const u32 material = instance.material_id == id::invalid_id ? 0u : instance.material_id;
-        for (u32 c = 0; c < count; ++c) {
-            const u32 meshlet = it->second.base + c;
-            entries.push_back(ClusterMapEntry{meshlet, i, material, 0u});
-            meshlets.push_back(meshlet);
-        }
+        bases[i] = it->second.base;
+        covered += count;
     }
-    return entries.size() == clusterCount;
+    return covered == clusterCount;
 }
 
 template<class Instances, class AppendGeometry>
 bool BuildMergedClusterMap(const Instances& instances, u32 clusterCount, AppendGeometry append,
                            utl::vector<ClusterMapEntry>& entries, utl::vector<u32>& meshlets) {
-    return BuildMergedClusterMapKeyed(
+    utl::vector<u32> bases;
+    if (!BuildMergedInstanceMeshletBases(
         instances, clusterCount,
         [](const auto& instance) -> u64 { return static_cast<u64>(instance.geometry_id); },
         [&](const auto& instance, u64) -> u32 { return append(instance.geometry_id); },
-        entries, meshlets);
+        bases)) return false;
+    entries.clear();
+    meshlets.clear();
+    for (u32 i = 0; i < instances.size(); ++i) {
+        const auto& instance = instances[i];
+        const auto material = instance.material_id == id::invalid_id ? 0u : instance.material_id;
+        for (u32 j = 0; j < instance.cluster_count; ++j) {
+            entries.push_back({bases[i] + j, i, material, 0u});
+            meshlets.push_back(bases[i] + j);
+        }
+    }
+    return true;
 }
 
 // Merged geometry uses host-visible buffers where available. Device-local

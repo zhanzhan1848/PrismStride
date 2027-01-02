@@ -12,7 +12,7 @@ namespace rendergraph { class RenderGraph; }
 // PassDebugViewModule — 把单个中间 pass 资源整屏画进 BackBuffer（调试视图）
 // ============================================================================
 // 模式对齐 FinalBlitModule（同一全屏三角 + BackBuffer 渲染目标），但绑定面
-// 更宽：float 源纹理 + uint 源纹理（可见性缓冲）+ 深度纹理 + cluster map
+// 更宽：float 源纹理 + uint 源纹理（可见性缓冲）+ 深度纹理 + 实例表
 // storage buffer + 参数 UBO，一套管线按 UBO.mode 分派解码逻辑。
 //
 // 着色器自加载（编辑器路径无 SetShaderHandles 引导，对齐 DebugProbeSphereModule）：
@@ -27,9 +27,9 @@ struct PassDebugViewInputs {
     // uint 源（可见性缓冲 R32_UINT，ID 类视图专用；INVALID 时 ID 视图黑屏）
     rendergraph::RGResourceHandle id_rg;
     rhi::ResourceHandle id_tex{ rhi::handles::INVALID_RESOURCE };
-    // cluster map storage buffer（ClusterID/MeshID 反查；binding 4 的正确
+    // 实例表 storage buffer（ClusterID/MeshID 反查；binding 4 的正确
     // 数据源——着色器静态引用，必须始终有效且是缓冲句柄）。
-    rhi::ResourceHandle cluster_map_buffer{ rhi::handles::INVALID_RESOURCE };
+    rhi::ResourceHandle instance_buffer{ rhi::handles::INVALID_RESOURCE };
     // [F3 扩展 2026-09-20] sc_shadow 视图：SC 逐 texel 阴影可见性 storage
     // buffer（binding 6；INVALID 时恒绑 fallback 兜底）。aux_count =
     // atlas_size（frag 一维索引 uv.x + uv.y×atlas 用）。
@@ -48,7 +48,7 @@ struct PassDebugViewInputs {
     math::m4x4 proj{};            // 线性化用
     f32 near_plane = 0.1f;
     f32 far_plane = 1000.0f;
-    u32 cluster_count = 0;        // cluster map 条目数（ClusterID/MeshID 扫描上限）
+    u32 instance_count = 0;        // 实例表 条目数（ClusterID/MeshID 扫描上限）
     // BackBuffer 实际格式（编辑器离屏 RT 是 RGBA16F、drawable 是 BGRA8）。
     // Metal 管线 pixel format 与 attach 格式不一致会静默丢 draw（黑屏）。
     rhi::DataFormat output_format = rhi::DataFormat::BGRA8_UNorm;
@@ -62,12 +62,12 @@ public:
 
     // 直绑路径：在调用方已声明的 render pass 内绑定管线/描述符并绘制
     // （测试壳/外部宿主不经过 AddPass 图声明时使用；源/深度为物理句柄，
-    //  cluster map 传 INVALID 时用哑缓冲兜底）。
+    //  实例表 传 INVALID 时用哑缓冲兜底）。
     void DrawInline(rhi::RHICommandBuffer* cmd, rhi::ResourceHandle src,
                     rhi::ResourceHandle depth, rhi::ResourceHandle idTex,
-                    rhi::ResourceHandle clusterMap, PassDebugView view,
+                    rhi::ResourceHandle instanceBuffer, PassDebugView view,
                     u32 width, u32 height, f32 near_p, f32 far_p,
-                    u32 cluster_count, u32 cbIdx);
+                    u32 instance_count, u32 cbIdx);
 
     bool IsInitialized() const { return pipeline_ != rhi::handles::INVALID_PIPELINE; }
 
@@ -94,7 +94,7 @@ private:
     rhi::ResourceHandle param_buffer_[3]{ rhi::handles::INVALID_RESOURCE,
                                           rhi::handles::INVALID_RESOURCE,
                                           rhi::handles::INVALID_RESOURCE };
-    // cluster map 缺席时的哑 storage buffer（16B 零填）——着色器静态引用
+    // 实例表 缺席时的哑 storage buffer（16B 零填）——着色器静态引用
     // binding 4，必须始终绑定合法缓冲；反查不到时 FS 退化为 meshlet 哈希色。
     rhi::ResourceHandle fallback_buffer_{ rhi::handles::INVALID_RESOURCE };
     rhi::SamplerHandle default_sampler_{ rhi::handles::INVALID_SAMPLER };

@@ -53,19 +53,20 @@ int main() {
     meshlets[1].center[1] = 1.4f;
     meshlets[0].padding = meshlets[1].padding = std::bit_cast<u32>(.1f);
     // The absent fifth ID is safe only when the entire last instance is rejected.
-    const u32 map[]{0,0,1,2};
+    const u32 map[]{0,0};
     using Pair = std::pair<u32,u32>;
     std::vector<Pair> log;
-    auto emit = [&](u32 id, u32 mask) { log.emplace_back(id,mask); return true; };
+    auto emit = [&](u32 owner, u32 id, u32 mask) { log.emplace_back(instances[owner].cluster_start + id,mask); return true; };
     if (!VisitCasters(instances,map,meshlets,5,&volume,true,7,emit) ||
         log != std::vector<Pair>{{1,2},{2,5},{3,63}}) return 5;
     log.clear();
-    if (!VisitCasters(instances,{}, {},5,nullptr,true,7,emit) ||
+    const u32 bases[]{0,0,0};
+    if (!VisitCasters(instances,bases, {},5,nullptr,true,7,emit) ||
         log != std::vector<Pair>{{1,1},{2,1},{3,1},{4,1}}) return 6;
     instances.back().bounds_center = {0,0,0};
     if (VisitCasters(instances,map,meshlets,5,&volume,true,7,emit)) return 7;
     if (VisitCasters(instances,map,meshlets,4,nullptr,true,7,emit)) return 8;
-    if (VisitCasters(instances,map,meshlets,5,nullptr,false,7,[](u32,u32){return false;})) return 9;
+    if (VisitCasters(instances,map,meshlets,5,nullptr,false,7,[](u32,u32,u32){return false;})) return 9;
     std::array<WorldLightRecord, 2> lights{};
     lights[0].identity[0] = 7;
     lights[0].identity[1] = 1;

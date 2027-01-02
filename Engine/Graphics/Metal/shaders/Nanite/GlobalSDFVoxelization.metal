@@ -26,7 +26,7 @@ struct InstanceData {
     uint cluster_start;
     uint cluster_count;
     uint cluster_map_base;
-    uint _pad0;
+    uint meshlet_base;
     uint _pad1;
     uint _pad2;
     packed_float3 bounds_center;   // offset 160
@@ -48,12 +48,6 @@ struct MeshletData {
     uint _pad;
 };
 
-struct ClusterMap {
-    uint globalMeshletIndex;
-    uint instanceIndex;
-    uint materialID;
-    uint _pad;
-};
 
 struct CascadeUniforms {
     float4   origin;           // xyz = cascade origin, w = voxel_size — offset 0, 16 bytes
@@ -139,7 +133,6 @@ kernel void voxelize_sdf(
     device const MeshletData* meshlets            [[buffer(2)]],
     device const uint* meshlet_vertex_indices     [[buffer(3)]],
     device const uchar* meshlet_triangle_indices  [[buffer(4)]],
-    device const ClusterMap* cluster_map          [[buffer(5)]],
     device const InstanceData* instance_data      [[buffer(6)]],
     device const uint* voxel_tiles                [[buffer(7)]],
     device uint* voxel_pairs                      [[buffer(8)]]
@@ -265,7 +258,7 @@ kernel void voxelize_sdf(
         // Leave the ordered static repair (including ties) to lane zero.
         const bool share = splitMotion && !buildPair;
         for (uint c = share ? lane : 0; c < clusterCount; c += share ? 64u : 1u) {
-            uint meshletIdx = axis ? voxel_tiles[first + c] : cluster_map[clusterStart + c].globalMeshletIndex;
+            uint meshletIdx = axis ? voxel_tiles[first + c] : inst.meshlet_base + c;
             if (share && voxel_tiles[0] > prefix) {
                 const uint offset = 6u * (volume + meshletIdx);
                 const float3 lo = as_type<float3>(uint3(voxel_pairs[offset], voxel_pairs[offset+1], voxel_pairs[offset+2]));

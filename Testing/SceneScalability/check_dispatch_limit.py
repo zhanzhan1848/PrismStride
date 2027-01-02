@@ -44,7 +44,7 @@ def entity(name, position, component):
     return f'entity\nidentity {name}\nname "{name}"\npos {position}\n{component}\nend\n'
 
 
-def decode_order(directory, batches, *, shadows=False, reference=False, allow_segments=False):
+def decode_order(directory, batches, scene, *, shadows=False, reference=False, allow_segments=False):
     meta = json.loads((directory / 'capture.json').read_text())
     if not (meta['completion_checked'] and meta['complete'] and meta['ordinal'] == 1 and meta['engine_frame'] == 0):
         raise ValueError(f'Incomplete first-frame GPU readback in {directory}')
@@ -61,6 +61,19 @@ def decode_order(directory, batches, *, shadows=False, reference=False, allow_se
         return raw
 
     # Only the indirect instanceCount prefix of each main-view list is live.
+    # The fixture reuses geometry. Resolve each expected logical cluster
+    # independently from the authored object order and its meshlet count.
+    pairs, bases = [], {}
+    for owner, asset in enumerate(re.findall(r'^(builtin box|mesh "[^"]+")', scene, re.M)):
+        if asset == 'builtin box':
+            size = 1
+        else:
+            data = (directory.parents[2 + int(shadows)] / asset.split('"')[1]).read_bytes()
+            size, = unpack_from('<I', data, data.index(b'MSHL') + 4)
+        if asset not in bases:
+            bases[asset] = sum(n for _, n in bases.values()), size
+        pairs.extend((owner, bases[asset][0] + j) for j in range(size))
+    logical = {pair: i for i, pair in enumerate(pairs)}
     commands, ids = [], []
     expected = []
     for index, (capacity, witnesses) in enumerate(batches):
@@ -74,7 +87,8 @@ def decode_order(directory, batches, *, shadows=False, reference=False, allow_se
         if args[0] not in widths or args[1:] != (count, 0, 0):
             raise ValueError(f'Unexpected main draw{suffix} {args} in {directory}')
         commands.append(args)
-        ids.extend(unpack_from(f'<{count}I', read('Culling.Order', 'ids' + suffix, capacity)))
+        raw = read('Culling.Order', 'ids' + suffix, 2 * capacity)
+        ids.extend(logical[unpack_from('<II', raw, 8*i)] for i in range(count))
     if ids != expected:
         raise ValueError(f'Unexpected global IDs {ids} in {directory}')
     report = dict(ordinal=1, engine_frame=0, indirect_args=commands, visible_cluster_ids=ids)
@@ -87,9 +101,9 @@ def decode_order(directory, batches, *, shadows=False, reference=False, allow_se
                 for batch, count in enumerate(counts):
                     prefix = f'c{cascade}-b{batch}'
                     args = unpack_from('<4I', read('Shadow.Order', prefix + '-draw', 4))
-                    block = read('Shadow.Order', prefix + '-ids', count)
+                    block = read('Shadow.Order', prefix + '-ids', 2 * count)
                     start = batch * 10000
-                    if args != (384, count, 0, 0) or block != pack(f'<{count}I', *range(start, start + count)):
+                    if args != (384, count, 0, 0) or block != b''.join(pack('<II', *pair) for pair in pairs[start:start+count]):
                         raise ValueError(f'Incorrect shadow draw or cluster order for {prefix} in {directory}')
             report['shadow_batch_counts_per_cascade'] = counts
         for cascade in range(4):
@@ -218,7 +232,7 @@ def check(player, backend, root, *, batched=False, shadows=False, boundaries=Fal
                     or f'[NaniteDraw] draw_calls={len(plans[count])} ' not in text
                     or 'Validation Error' in text or 'MTLCommandBufferError' in text):
                 raise ValueError(f'Expected a clean runtime view, see {log}')
-            report, maps = decode_order(out / 'draw/frame-1', plans[count], shadows=shadow, reference=reference,
+            report, maps = decode_order(out / 'draw/frame-1', plans[count], worlds[count], shadows=shadow, reference=reference,
                                         allow_segments=backend == 'vulkan' and not reference and len(plans[count]) > 1)
         else:
             report = {}

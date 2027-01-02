@@ -75,18 +75,17 @@ def verify(root, cells, paged=False, split=False):
                 and meta['ordinal'] == 1, 'Incomplete paged readback')
         require(sum(r['pass'] == 'Culling.Order' for r in resources) == 4, 'Expected two page draws')
         instances = memoryview(read('draw-instances')).cast('I')
-        clusters = memoryview(read('draw-cluster-map')).cast('I')
-        require(len(instances) == 48 * len(cells) and len(clusters) == 4 * len(cells), 'Invalid grid map')
+        require(len(instances) == 48 * len(cells), 'Invalid grid map')
         rows = []
         for page, count in enumerate((255, len(cells)-255)):
             draw = unpack_from('<4I', read(f'draw-{page}', 'Culling.Order'))
             ids = memoryview(read(f'ids-{page}', 'Culling.Order')).cast('I')
-            require(draw == (384, count, 0, 0) and list(ids) == list(range(len(rows), len(rows)+count)),
+            require(draw == (384, count, 0, 0) and len(ids) == 2 * count and list(ids[::2]) == list(range(len(rows), len(rows)+count)),
                     f'Wrong indirect command or cluster order on page {page}')
-            for cid in ids:
-                meshlet, owner, mat = clusters[4*cid:4*cid+3]
+            for cid, meshlet in zip(ids[::2], ids[1::2]):
+                mat, owner = instances[48*cid+33], instances[48*cid+39]
                 require((meshlet, owner) == (0, cid)
-                        and list(instances[48*cid+33:48*cid+37]) == [mat, cid, 1, cid],
+                        and list(instances[48*cid+34:48*cid+38]) == [cid, 1, cid, 0],
                         f'Incorrect instance or material on cluster {cid}')
                 rows.append(dict(draw_material=mat, page=page))
         textures = {r['name']: r for r in resources if r['pass'] == 'GI.GBuffer'}

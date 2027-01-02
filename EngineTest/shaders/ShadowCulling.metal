@@ -3,7 +3,7 @@
  * @brief GPU-driven shadow map cluster culling.
  *
  * Culls instances and meshlets against the light frustum for cascaded shadow maps.
- * Reuses the same InstanceData/MeshletData/ClusterMap structs as GlobalSDFVoxelization.metal.
+ * Reuses the same InstanceData/MeshletData structs as GlobalSDFVoxelization.metal.
  *
  * Algorithm:
  *   1. Instance bounding sphere vs 6 light frustum planes
@@ -30,7 +30,7 @@ struct InstanceData {
     uint cluster_start;
     uint cluster_count;
     uint cluster_map_base;
-    uint _pad0; uint _pad1; uint _pad2;
+    uint meshlet_base; uint _pad1; uint _pad2;
     packed_float3 bounds_center;
     float bounds_radius;           // offset 172 — matches CPU InstanceData layout
     uint _pad_br[4];               // 16 bytes padding to reach 192 total
@@ -49,12 +49,6 @@ struct MeshletData {
     uint _pad;
 };
 
-struct ClusterMap {
-    uint globalMeshletIndex;
-    uint instanceIndex;
-    uint materialID;
-    uint _pad;
-};
 
 // ============================================================================
 // Shadow culling uniforms
@@ -103,7 +97,6 @@ kernel void shadow_cluster_culling(
     // Input buffers — shared with GlobalSDFVoxelization
     device const InstanceData* instances    [[buffer(0)]],
     device const MeshletData*  meshlets     [[buffer(1)]],
-    device const ClusterMap*   cluster_map  [[buffer(2)]],
 
     // Uniforms — light frustum + config
     constant ShadowCullUniforms& uniforms   [[buffer(3)]],
@@ -131,15 +124,11 @@ kernel void shadow_cluster_culling(
     }
 
     // ---- Stage 2: Per-cluster (meshlet) bounding sphere culling ----
-    uint cluster_start = inst.cluster_start;
     uint cluster_count = inst.cluster_count;
+    uint meshlet_base = inst.meshlet_base;
 
     for (uint c = 0; c < cluster_count; ++c) {
-        uint global_cluster_idx = cluster_start + c;
-
-        // Get meshlet for this cluster
-        ClusterMap cmap = cluster_map[global_cluster_idx];
-        uint meshlet_idx = cmap.globalMeshletIndex;
+        uint meshlet_idx = meshlet_base + c;
         MeshletData meshlet = meshlets[meshlet_idx];
 
         // Transform meshlet center to world space
@@ -152,14 +141,15 @@ kernel void shadow_cluster_culling(
             continue;
         }
 
-        // ---- Stage 3: Append to visible list ----
+        // ---- Stage 3: Append (instance_id, meshlet_idx) pair to visible list ----
         uint list_idx = atomic_fetch_add_explicit(visible_counter, 1, memory_order_relaxed);
-        visible_clusters[list_idx] = global_cluster_idx;
+        visible_clusters[list_idx * 2u + 0u] = instance_id;
+        visible_clusters[list_idx * 2u + 1u] = meshlet_idx;
     }
 
     // ---- Build indirect draw args (only first thread) ----
     if (instance_id == 0) {
-        indirect_args[0].vertex_count = 126 * 3;  // Max meshlet triangles * 3 vertices
+        indirect_args[0].vertex_count = 128 * 3;  // Max meshlet triangles * 3 vertices
         indirect_args[0].instance_count = 0;       // Will be set by finalize kernel
         indirect_args[0].first_vertex = 0;
         indirect_args[0].first_instance = 0;
@@ -178,7 +168,6 @@ kernel void shadow_cluster_culling(
 kernel void shadow_finalize_indirect(
     device const InstanceData*   instances         [[buffer(0)]],
     device const MeshletData*    meshlets          [[buffer(1)]],
-    device const ClusterMap*     cluster_map       [[buffer(2)]],
     constant ShadowCullUniforms& uniforms          [[buffer(3)]],
     device atomic_uint*          visible_counter   [[buffer(4)]],  // mutable: reset after read
     device uint*                 visible_clusters  [[buffer(5)]],
@@ -188,15 +177,24 @@ kernel void shadow_finalize_indirect(
     // Single-thread dispatch
     uint count = atomic_load_explicit(visible_counter, memory_order_relaxed);
 
-    // Insertion sort visible_clusters[0..count-1] for deterministic ordering
+    // Insertion sort visible_clusters (instance_id, meshlet_idx) pairs for deterministic ordering
     for (uint i = 1; i < count; ++i) {
-        uint key = visible_clusters[i];
+        uint key_i = visible_clusters[i * 2u + 0u];
+        uint key_m = visible_clusters[i * 2u + 1u];
         int j = (int)(i - 1);
-        while (j >= 0 && visible_clusters[j] > key) {
-            visible_clusters[j + 1] = visible_clusters[j];
-            j--;
+        while (j >= 0) {
+            uint ji = visible_clusters[(uint)j * 2u + 0u];
+            uint jm = visible_clusters[(uint)j * 2u + 1u];
+            if (ji > key_i || (ji == key_i && jm > key_m)) {
+                visible_clusters[(uint)(j + 1) * 2u + 0u] = ji;
+                visible_clusters[(uint)(j + 1) * 2u + 1u] = jm;
+                j--;
+            } else {
+                break;
+            }
         }
-        visible_clusters[j + 1] = key;
+        visible_clusters[(uint)(j + 1) * 2u + 0u] = key_i;
+        visible_clusters[(uint)(j + 1) * 2u + 1u] = key_m;
     }
 
     indirect_args[0].instance_count = count;

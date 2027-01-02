@@ -25,11 +25,11 @@ def ordered_shadow(source):
     """Use the main view's 24-bit cluster ID and 8-bit segment number."""
     changes = {
         "@builtin(vertex_index) vertex_id: u32,": "@builtin(vertex_index) segment_vertex: u32,",
-        "let triangle_index = vertex_id / 3u;": """let encoded = visible_clusters[instance_id];
+        "let triangle_index = vertex_id / 3u;": """let encoded = visible_clusters[instance_id * 2u + 1u];
     let vertex_id = segment_vertex + (encoded >> 24u) * 63u;
     let triangle_index = vertex_id / 3u;""",
-        "let global_cluster_idx = visible_clusters[instance_id];":
-            "let global_cluster_idx = encoded & 0x00ffffffu;",
+        "let meshlet_idx = visible_clusters[instance_id * 2u + 1u];":
+            "let meshlet_idx = encoded & 0x00ffffffu;",
     }
     for anchor, replacement in changes.items():
         if source.count(anchor) != 1:
@@ -49,7 +49,7 @@ def masked_shadow(source):
     source=source.replace(vertex,vertex+"""
     let offset=global_vertex_idx*6u+4u;
     out.uv=vec2<f32>(bitcast<f32>(elements[offset]),1.0-bitcast<f32>(elements[offset+1u]));
-    out.material_id=cmap.data.z;""")
+    out.material_id=select(inst.meta0.y, 0u, inst.meta0.y == 0xFFFFFFFFu);""")
     return source+"""
 @group(0) @binding(8) var<storage, read> elements: array<u32>;
 @group(0) @binding(9) var<storage, read> material_data: array<u32>;

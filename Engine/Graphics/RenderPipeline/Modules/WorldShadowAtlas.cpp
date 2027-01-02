@@ -89,7 +89,7 @@ struct CasterStreams {
     bool Build(const nanite::GPUDrivenDrawPipeline& draw, const RenderSceneSnapshot& snapshot,
                std::span<const WorldLightRecord> lights, std::span<const Page> pages, bool ordered, bool splitOpaque) {
         const auto meshlets = draw.GetVoxelizationMeshlets(snapshot);
-        const auto indices = draw.GetClusterMeshletIndices();
+        const auto indices = draw.GetInstanceMeshletBases();
         const auto active = snapshot.ActiveInstances();
         // VisitCasters preserves cluster order. Split at most once per face:
         // the opaque suffix (often a skinned character) needs neither vertex
@@ -122,21 +122,22 @@ struct CasterStreams {
                 light.position_range, light.cone_bias.y, WorldShadowAtlas::kPageSize);
             u32 cursor = words;
             if (!world_shadow::VisitCasters(active, indices, meshlets, snapshot.ActiveClusterCount(),
-                    cull ? &volume : nullptr, ownsMesh, page.entity, [&](u32 cluster, u32 mask) {
+                    cull ? &volume : nullptr, ownsMesh, page.entity, [&](u32 owner, u32 meshlet, u32 mask) {
                 while (mask) {
                     const u32 i = base + std::countr_zero(mask);
                     mask &= mask - 1;
                     auto& entries = ids[i];
                     const auto oldSize = entries.size();
                     if (ordered) {
-                        if (!draw.AppendShadowSegments(cluster, entries)) return false;
+                        if (!draw.AppendShadowSegments(owner, meshlet, entries)) return false;
                     } else {
-                        entries.push_back(cluster);
+                        entries.push_back(owner);
+                        entries.push_back(meshlet);
                     }
-                    const u32 added = u32(entries.size() - oldSize);
+                    const u32 added = u32(entries.size() - oldSize) / 2;
                     if (added > maxWords - words) return false;
                     words += added;
-                    if (cluster < firstOpaque) draws[i].opaqueStart = u32(entries.size());
+                    if (active[owner].cluster_start < firstOpaque) draws[i].opaqueStart = u32(entries.size() / 2);
                     ++draws[i].casters;
                 }
                 return true;
@@ -148,7 +149,7 @@ struct CasterStreams {
                     draws[i] = draws[base];
                 } else {
                     draws[i].first = cursor;
-                    draws[i].count = u32(ids[i].size());
+                    draws[i].count = u32(ids[i].size() / 2);
                     cursor += draws[i].count;
                 }
             }
@@ -219,7 +220,7 @@ WorldShadowPages WorldShadowAtlas::AddPass(RenderGraph& graph, nanite::GPUDriven
         return result;
 
     auto& slot = slots_[index];
-    std::array<ResourceHandle, 6> sources{draw.GetClusterMapBuffer(), draw.GetGlobalInstanceDataBuffer(),
+    std::array<ResourceHandle, 5> sources{draw.GetGlobalInstanceDataBuffer(),
         draw.GetGlobalMeshletBuffer(), draw.GetGlobalMeshletVerticesBuffer(), draw.GetGlobalMeshletTrianglesBuffer(),
         draw.GetGlobalVertexBuffer()};
     if (std::find(sources.begin(), sources.end(), handles::INVALID_RESOURCE) != sources.end()) return result;
@@ -248,9 +249,9 @@ WorldShadowPages WorldShadowAtlas::AddPass(RenderGraph& graph, nanite::GPUDriven
     // An empty atlas still needs a valid descriptor and a depth clear.
     const u32 words = std::max(1u, streams.words);
     const bool grow = slot.cluster_capacity < words;
-    if (grow || map || !slot.identity_stream) {
+    {
         const u32 capacity = grow ? (map ? std::bit_ceil(words) : words) : slot.cluster_capacity;
-        const auto buffer = grow ? UploadBuffer(d, u64(capacity) * sizeof(u32),
+        const auto buffer = grow ? UploadBuffer(d, u64(capacity) * 2 * sizeof(u32),
             BufferType::Structured, "WorldLightShadowCasters") : slot.clusters;
         if (buffer == handles::INVALID_RESOURCE) return result;
         auto* ids = static_cast<u32*>(d.MapBuffer(buffer));
@@ -258,9 +259,16 @@ WorldShadowPages WorldShadowAtlas::AddPass(RenderGraph& graph, nanite::GPUDriven
         if (map) {
             for (u32 i = 0; i < pages.size(); ++i)
                 if (!streams.ids[i].empty())
-                    std::copy(streams.ids[i].begin(), streams.ids[i].end(), ids + streams.draws[i].first);
+                    std::copy(streams.ids[i].begin(), streams.ids[i].end(), ids + 2 * streams.draws[i].first);
         } else {
-            std::iota(ids, ids + capacity, 0u);
+            const auto bases = draw.GetInstanceMeshletBases();
+            const auto active = snapshot.ActiveInstances();
+            for (u32 owner = 0; owner < active.size(); ++owner) {
+                for (u32 j = 0; j < active[owner].cluster_count; ++j) {
+                    *ids++ = owner;
+                    *ids++ = bases[owner] + j;
+                }
+            }
         }
         d.UnmapBuffer(buffer);
         if (grow) {
@@ -326,8 +334,8 @@ WorldShadowPages WorldShadowAtlas::AddPass(RenderGraph& graph, nanite::GPUDriven
         const u32 bindingCount=draw.HasWorldMaskedMaterials() ? 10u : 8u;
         std::array<DescriptorBufferInfo, 10> buffers{};
         buffers[0] = {slot.uniforms, i*kUniformStride, sizeof(DepthUniform)};
-        buffers[1] = {slot.clusters, 0, u64(words)*sizeof(u32)};
-        for (u32 j=0; j<sources.size(); ++j) buffers[2+j] = {sources[j], 0, ~u64(0)};
+        buffers[1] = {slot.clusters, 0, u64(words)*2*sizeof(u32)};
+        for (u32 j=0; j<sources.size(); ++j) buffers[3+j] = {sources[j], 0, ~u64(0)};
         buffers[8]={draw.GetGlobalElementBuffer(),0,~u64(0)};
         buffers[9]={draw.GetMaterialDataBuffer(),0,~u64(0)};
         std::array<WriteDescriptorSet, 10> writes{};
@@ -336,7 +344,8 @@ WorldShadowPages WorldShadowAtlas::AddPass(RenderGraph& graph, nanite::GPUDriven
             writes[j].descriptorType = j ? DescriptorType::StorageBuffer : DescriptorType::UniformBuffer;
             writes[j].bufferInfo = &buffers[j];
         }
-        d.UpdateDescriptorSets(bindingCount, writes.data());
+        std::move(writes.begin()+3, writes.begin()+bindingCount, writes.begin()+2);
+        d.UpdateDescriptorSets(bindingCount-1, writes.data());
     }
     result.views = slot.views;
     result.count = u32(pages.size());

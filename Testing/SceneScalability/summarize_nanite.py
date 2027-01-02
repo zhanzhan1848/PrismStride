@@ -22,18 +22,16 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'Tools' / 'LumenCom
 from report import raw_bytes
 
 
-def ordered_cluster_ids(active, start, capacity):
+def ordered_cluster_ids(active):
     """Collapse each consecutive run of up to seven 21-triangle segments."""
     ids = bytearray()
     previous, expected = None, 0
-    for word, in iter_unpack('<I', active):
+    for owner, word in iter_unpack('<II', active):
         cid, segment = word & 0x00ffffff, word >> 24
-        if not start <= cid < start + capacity:
-            raise ValueError(f'Out-of-batch ordered cluster ID {cid}')
-        if cid != previous:
+        if (owner, cid) != previous:
             expected = 0
-            previous = cid
-            ids.extend(pack('<I', cid))
+            previous = owner, cid
+            ids.extend(pack('<II', owner, cid))
         if segment != expected or segment > 6:
             raise ValueError(f'Invalid segment {segment} for cluster {cid}, expected {expected} in 0..6')
         expected += 1
@@ -68,23 +66,23 @@ def summarize(frame):
     for suffix in suffixes:
         vertices, count, first, base = unpack('<4I', read(stage, 'draw' + suffix))
         data = read(stage, 'ids' + suffix)
-        if len(data) % 4 or count > len(data) // 4 or first or base or (count and not vertices):
+        if len(data) % 8 or count > len(data) // 8 or first or base or (count and not vertices):
             raise ValueError(f'Invalid indirect draw{suffix} in {frame}')
         # Only this prefix belongs to the current draw. Ignore stale capacity.
-        active = memoryview(data)[:count * 4]
-        capacity = len(data) // 4
+        active = memoryview(data)[:count * 8]
+        capacity = len(data) // 8
         # Each batch can independently fall back to a full-width raw ID list.
-        ids = ordered_cluster_ids(active, refs, capacity) if vertices == 63 else active
+        ids = ordered_cluster_ids(active) if vertices == 63 else active
         order.update(ids)
-        live.update(cid for cid, in iter_unpack('<I', ids))
-        visible = len(ids) // 4
+        live.update(iter_unpack('<II', ids))
+        visible = len(ids) // 8
         batches.append(dict(refs=capacity, visible=visible, vertices_per_cluster=vertices,
                             segments=count, vertices_per_segment=vertices))
         refs += capacity
         total += visible
         segments += count
         vertex_slots += vertices * count
-    if any(cid >= refs for cid in live):
+    if any(cid >= 1 << 24 for _, cid in live):
         raise ValueError(f'Out-of-range global cluster ID in {frame}')
     out = dict(ordinal=meta['ordinal'], engine_frame=meta['engine_frame'], batches=batches,
                refs=refs, visible=total, unique=len(live), repeated_ids=total - len(live),

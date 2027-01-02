@@ -414,16 +414,16 @@ static bool RunDDGIFirstPrimaryRasterProof(
     };
     auto& draw = nanite::GPUDrivenDrawPipeline::Get();
     auto* vk = static_cast<VulkanDevice*>(device);
-    const ResourceHandle sourceHandles[8] = {
+    const ResourceHandle sourceHandles[7] = {
         draw.GetGlobalMeshletBuffer(), draw.GetGlobalMeshletVerticesBuffer(),
         draw.GetGlobalMeshletTrianglesBuffer(), draw.GetGlobalVertexBuffer(),
-        draw.GetGlobalElementBuffer(), draw.GetClusterMapBuffer(),
+        draw.GetGlobalElementBuffer(),
         draw.GetGlobalInstanceDataBuffer(), draw.GetMaterialDataBuffer()};
-    const char* sourceNames[8] = {"meshlets", "meshlet_vertices", "meshlet_triangles",
-                                  "positions", "elements", "cluster_map", "instances", "materials"};
-    u64 sourceBytes[8]{};
-    std::vector<std::vector<u8>> sourceRaw(8u);
-    for (u32 i = 0; i < 8u; ++i) {
+    const char* sourceNames[7] = {"meshlets", "meshlet_vertices", "meshlet_triangles",
+                                  "positions", "elements", "instances", "materials"};
+    u64 sourceBytes[7]{};
+    std::vector<std::vector<u8>> sourceRaw(7u);
+    for (u32 i = 0; i < 7u; ++i) {
         if (sourceHandles[i] == handles::INVALID_RESOURCE ||
             !vk->GetBufferByteSize(sourceHandles[i], sourceBytes[i]) ||
             sourceBytes[i] == 0u || sourceBytes[i] > 256ull * 1024ull * 1024ull)
@@ -431,6 +431,30 @@ static bool RunDDGIFirstPrimaryRasterProof(
         if (!DDGIFirstPrimaryRasterReadBuffer(device, sourceHandles[i], sourceBytes[i],
                                                sourceRaw[i], error, sourceNames[i]))
             return fail(error.c_str());
+    }
+    // Synthesize 16B/cluster lookup table from InstanceData (cluster_map buffer eliminated).
+    std::vector<u8> synthClusterMapRaw;
+    {
+        const u32 instCount = static_cast<u32>(sourceBytes[5] / 192u);
+        const auto* instWords = reinterpret_cast<const u32*>(sourceRaw[5].data());
+        std::vector<u32> synth;
+        synth.reserve(u64(draw.GetClusterMapEntryCount()) * 4u);
+        for (u32 i = 0; i < instCount; ++i) {
+            const u32 base = i * 48u;
+            const u32 rawMat = instWords[base + 33u];
+            const u32 mat = rawMat == 0xffffffffu ? 0u : rawMat;
+            const u32 cCount = instWords[base + 35u];
+            const u32 mBase = instWords[base + 37u];
+            for (u32 c = 0; c < cCount; ++c) {
+                synth.push_back(mBase + c);
+                synth.push_back(i);
+                synth.push_back(mat);
+                synth.push_back(0u);
+            }
+        }
+        synthClusterMapRaw.resize(synth.size() * sizeof(u32));
+        if (!synthClusterMapRaw.empty())
+            std::memcpy(synthClusterMapRaw.data(), synth.data(), synthClusterMapRaw.size());
     }
     const ResourceHandle mappingHandle = pass->GetAnalyticFirstRhoMappingBuffer();
     const ResourceHandle auditHandle = pass->GetAnalyticFirstRhoAuditBuffer();
@@ -461,7 +485,7 @@ static bool RunDDGIFirstPrimaryRasterProof(
     if (!writeRaw(".record.raw", recordRaw) || !writeRaw(".mapping.bin", mappingRaw) ||
         !writeRaw(".audit.raw", auditRaw) || !writeRaw(".update_list.bin", updateRaw) ||
         !writeRaw(".relocated_origins.bin", relocatedRaw)) return fail("source raw write failed");
-    for (u32 i = 0; i < 8u; ++i) {
+    for (u32 i = 0; i < 7u; ++i) {
         const std::string suffix = std::string(".source-") + sourceNames[i] + ".bin";
         if (!writeRaw(suffix.c_str(), sourceRaw[i])) return fail("native source raw write failed");
     }
@@ -530,17 +554,17 @@ static bool RunDDGIFirstPrimaryRasterProof(
                 !DDGIFirstPrimaryRasterFinite3(sample.direction) ||
                 !DDGIFirstPrimaryRasterNormalize(sample.direction)) continue;
             if (!DDGIFirstPrimaryRasterFindPrimitive(
-                    mappingRaw, sourceRaw[5], sourceRaw[0], sourceRaw[1], sourceRaw[2],
+                    mappingRaw, synthClusterMapRaw, sourceRaw[0], sourceRaw[1], sourceRaw[2],
                     mapping[logical], draw.GetClusterMapEntryCount(),
                     sample.cluster, sample.meshlet, sample.local_triangle))
                 continue;
             const float* positions = reinterpret_cast<const float*>(sourceRaw[3].data());
-            const float* instances = reinterpret_cast<const float*>(sourceRaw[6].data());
+            const float* instances = reinterpret_cast<const float*>(sourceRaw[5].data());
             bool vertexBounds = true;
             for (u32 v = 0; v < 3u; ++v)
                 vertexBounds = vertexBounds &&
                     u64(mapping[logical].global_vertex_ids[v]) * 3u + 2u < sourceBytes[3] / sizeof(float);
-            if (!vertexBounds || u64(sample.instance) * 48u + 15u >= sourceBytes[6] / sizeof(float)) continue;
+            if (!vertexBounds || u64(sample.instance) * 48u + 15u >= sourceBytes[5] / sizeof(float)) continue;
             float local[3][3]{};
             float worldMatrix[16]{};
             std::memcpy(worldMatrix, instances + u64(sample.instance) * 48u, sizeof(worldMatrix));
@@ -598,20 +622,22 @@ static bool RunDDGIFirstPrimaryRasterProof(
     if (resources.vs == handles::INVALID_SHADER || resources.primaryFs == handles::INVALID_SHADER ||
         resources.companionFs == handles::INVALID_SHADER)
         return fail("private original/companion shader creation failed");
-    DescriptorSetLayoutBinding bindings[14]{};
-    for (u32 i = 0; i < 14u; ++i) {
-        bindings[i].binding = i; bindings[i].descriptorCount = 1u;
-        bindings[i].descriptorType = i == 0u ? DescriptorType::UniformBufferDynamic :
-            (i >= 10u && i <= 12u ? DescriptorType::SampledImage :
-             (i == 13u ? DescriptorType::Sampler : DescriptorType::StorageBuffer));
-        bindings[i].stageFlags = i == 0u ? (ShaderStage::Vertex | ShaderStage::Pixel) :
-            ((i == 9u) ? (ShaderStage::Vertex | ShaderStage::Pixel) :
-             (i >= 10u ? ShaderStage::Pixel : ShaderStage::Vertex));
-        bindings[i].isArray = i >= 10u && i <= 12u;
+    constexpr u32 kDrawBindings[13] = {0u, 1u, 2u, 3u, 4u, 5u, 7u, 8u, 9u, 10u, 11u, 12u, 13u};
+    DescriptorSetLayoutBinding bindings[13]{};
+    for (u32 idx = 0; idx < 13u; ++idx) {
+        const u32 b = kDrawBindings[idx];
+        bindings[idx].binding = b; bindings[idx].descriptorCount = 1u;
+        bindings[idx].descriptorType = b == 0u ? DescriptorType::UniformBufferDynamic :
+            (b >= 10u && b <= 12u ? DescriptorType::SampledImage :
+             (b == 13u ? DescriptorType::Sampler : DescriptorType::StorageBuffer));
+        bindings[idx].stageFlags = b == 0u ? (ShaderStage::Vertex | ShaderStage::Pixel) :
+            ((b == 9u) ? (ShaderStage::Vertex | ShaderStage::Pixel) :
+             (b >= 10u ? ShaderStage::Pixel : ShaderStage::Vertex));
+        bindings[idx].isArray = b >= 10u && b <= 12u;
     }
-    resources.setLayout = device->CreateDescriptorSetLayout({14u, bindings});
+    resources.setLayout = device->CreateDescriptorSetLayout({13u, bindings});
     if (resources.setLayout == handles::INVALID_DESCRIPTOR_SET_LAYOUT)
-        return fail("private 14-binding descriptor layout creation failed");
+        return fail("private 13-binding descriptor layout creation failed");
     resources.pipelineLayout = device->CreatePipelineLayout({1u, &resources.setLayout, 0u, nullptr});
     if (resources.pipelineLayout == handles::INVALID_PIPELINE_LAYOUT)
         return fail("private pipeline layout creation failed");
@@ -686,7 +712,7 @@ static bool RunDDGIFirstPrimaryRasterProof(
         float worldVertices[9]{};
         const auto& map = mapping[sample.logical_triangle];
         const float* positions = reinterpret_cast<const float*>(sourceRaw[3].data());
-        const float* instances = reinterpret_cast<const float*>(sourceRaw[6].data());
+        const float* instances = reinterpret_cast<const float*>(sourceRaw[5].data());
         float worldMatrix[16]{};
         std::memcpy(worldMatrix, instances + u64(sample.instance) * 48u, sizeof(worldMatrix));
         for (u32 v = 0; v < 3u; ++v)
@@ -724,7 +750,7 @@ static bool RunDDGIFirstPrimaryRasterProof(
         // private compact-id buffer contains one cluster.
         constants.pad2_1 = 0x3f000000u | (frame & 0x007fffffu);
         constants.pad2_2 = 0x3f800000u | (sampleOrdinal + 1u);
-        BufferDesc compactDesc{}; compactDesc.size = 4u; compactDesc.type = BufferType::Structured;
+        BufferDesc compactDesc{}; compactDesc.size = 8u; compactDesc.type = BufferType::Structured;
         compactDesc.usage = GPUMemoryUsage::Dynamic; compactDesc.memoryUsage = GPUMemoryUsage::Dynamic;
         compactDesc.bindFlags = static_cast<u32>(BufferUsageFlags::Storage); compactDesc.name = "DDGIPrimaryRasterCompactId";
         const ResourceHandle compact = createBuffer(compactDesc);
@@ -734,8 +760,8 @@ static bool RunDDGIFirstPrimaryRasterProof(
         const ResourceHandle uniform = createBuffer(uniformDesc);
         if (compact == handles::INVALID_RESOURCE || uniform == handles::INVALID_RESOURCE)
             return fail("private compact-id/368-byte UBO allocation failed");
-        const u32 compactId = sample.cluster;
-        if (!device->UpdateBufferData(compact, &compactId, sizeof(compactId), 0u) ||
+        const u32 compactId[2] = {sample.instance, sample.meshlet};
+        if (!device->UpdateBufferData(compact, compactId, sizeof(compactId), 0u) ||
             !device->UpdateBufferData(uniform, &constants, sizeof(constants), 0u))
             return fail("private compact-id/UBO upload failed");
         TextureDesc colorDesc{}; colorDesc.size = {targetSize, targetSize, 1u};
@@ -762,30 +788,30 @@ static bool RunDDGIFirstPrimaryRasterProof(
         DescriptorSetHandle descriptorSet = device->CreateDescriptorSet({resources.setLayout});
         rowOwned.descriptor = descriptorSet;
         if (descriptorSet == handles::INVALID_DESCRIPTOR_SET) return fail("private descriptor set allocation failed");
-        DescriptorBufferInfo bufferInfos[10] = {
+        DescriptorBufferInfo bufferInfos[9] = {
             {uniform, 0u, sizeof(constants)}, {sourceHandles[0], 0u, ~0ull},
             {sourceHandles[1], 0u, ~0ull}, {sourceHandles[2], 0u, ~0ull},
-            {sourceHandles[3], 0u, ~0ull}, {compact, 0u, sizeof(u32)},
-            {sourceHandles[5], 0u, ~0ull}, {sourceHandles[6], 0u, ~0ull},
-            {sourceHandles[4], 0u, ~0ull}, {sourceHandles[7], 0u, ~0ull}};
+            {sourceHandles[3], 0u, ~0ull}, {compact, 0u, sizeof(compactId)},
+            {sourceHandles[5], 0u, ~0ull},
+            {sourceHandles[4], 0u, ~0ull}, {sourceHandles[6], 0u, ~0ull}};
         DescriptorImageInfo imageInfos[4] = {
             {sampler, albedo, ResourceState::ShaderResource},
             {sampler, normal, ResourceState::ShaderResource},
             {sampler, orm, ResourceState::ShaderResource},
             {sampler, handles::INVALID_RESOURCE, ResourceState::General}};
-        WriteDescriptorSet writes[14]{};
-        for (u32 i = 0; i < 10u; ++i) {
-            writes[i].dstSet = descriptorSet; writes[i].dstBinding = i;
+        WriteDescriptorSet writes[13]{};
+        for (u32 i = 0; i < 9u; ++i) {
+            writes[i].dstSet = descriptorSet; writes[i].dstBinding = kDrawBindings[i];
             writes[i].descriptorCount = 1u; writes[i].descriptorType = i == 0u ? DescriptorType::UniformBufferDynamic : DescriptorType::StorageBuffer;
             writes[i].bufferInfo = &bufferInfos[i];
         }
         for (u32 i = 0; i < 4u; ++i) {
-            writes[10u + i].dstSet = descriptorSet; writes[10u + i].dstBinding = 10u + i;
-            writes[10u + i].descriptorCount = 1u;
-            writes[10u + i].descriptorType = i == 3u ? DescriptorType::Sampler : DescriptorType::SampledImage;
-            writes[10u + i].imageInfo = &imageInfos[i];
+            writes[9u + i].dstSet = descriptorSet; writes[9u + i].dstBinding = 10u + i;
+            writes[9u + i].descriptorCount = 1u;
+            writes[9u + i].descriptorType = i == 3u ? DescriptorType::Sampler : DescriptorType::SampledImage;
+            writes[9u + i].imageInfo = &imageInfos[i];
         }
-        device->UpdateDescriptorSets(14u, writes);
+        device->UpdateDescriptorSets(13u, writes);
         CommandBufferHandle commandHandle = device->CreateCommandBuffer(CommandQueueType::Graphics);
         rowOwned.command = commandHandle;
         auto* command = commandHandle == handles::INVALID_COMMAND_BUFFER ? nullptr : vk->GetCommandBuffer(commandHandle);
@@ -853,12 +879,12 @@ static bool RunDDGIFirstPrimaryRasterProof(
             !DDGIFirstPrimaryRasterReadBuffer(device, compact, sizeof(compactId), gpuCompact, error, "compact"))
             return fail(error.c_str());
         if (std::memcmp(gpuUniform.data(), &constants, sizeof(constants)) != 0 ||
-            std::memcmp(gpuCompact.data(), &compactId, sizeof(compactId)) != 0)
+            std::memcmp(gpuCompact.data(), compactId, sizeof(compactId)) != 0)
             return fail("private GPU uniform/compact bytes differ from upload");
         const auto* uploadBytes = reinterpret_cast<const u8*>(&constants);
         uniformUploadRaw.insert(uniformUploadRaw.end(), uploadBytes, uploadBytes + sizeof(constants));
         uniformGpuRaw.insert(uniformGpuRaw.end(), gpuUniform.begin(), gpuUniform.end());
-        const auto* idBytes = reinterpret_cast<const u8*>(&compactId);
+        const auto* idBytes = reinterpret_cast<const u8*>(compactId);
         compactUploadRaw.insert(compactUploadRaw.end(), idBytes, idBytes + sizeof(compactId));
         compactGpuRaw.insert(compactGpuRaw.end(), gpuCompact.begin(), gpuCompact.end());
     }
@@ -868,7 +894,7 @@ static bool RunDDGIFirstPrimaryRasterProof(
         !writeRaw(".uniform-upload.bin", uniformUploadRaw) || !writeRaw(".uniform-gpu.bin", uniformGpuRaw) ||
         !writeRaw(".compact-upload.bin", compactUploadRaw) || !writeRaw(".compact-gpu.bin", compactGpuRaw))
         return fail("private raster raw evidence write failed");
-    for (u32 i = 0; i < 8u; ++i) {
+    for (u32 i = 0; i < 7u; ++i) {
         const std::string suffix = std::string(".source-") + sourceNames[i] + ".bin";
         if (!writeRaw(suffix.c_str(), sourceRaw[i])) return fail("native source raw write failed");
     }
@@ -909,7 +935,7 @@ static bool RunDDGIFirstPrimaryRasterProof(
          << ",\"explicit_buffer_dependencies\":true,\"insert_barrier_buffer_ignored\":true"
          << ",\"update_list_handle\":" << updateHandle << ",\"relocated_origins_handle\":" << relocatedHandle
          << ",\"native_source_handles\":[";
-    for (u32 i = 0; i < 8u; ++i) { if (i) meta << ','; meta << sourceHandles[i]; }
+    for (u32 i = 0; i < 7u; ++i) { if (i) meta << ','; meta << sourceHandles[i]; }
     meta << "] ,\"private_handles\":{\"vertex_shader\":" << resources.vs
          << ",\"primary_fragment_shader\":" << resources.primaryFs
          << ",\"companion_fragment_shader\":" << resources.companionFs

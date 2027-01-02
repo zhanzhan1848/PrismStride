@@ -185,7 +185,7 @@ def static_culling(source, helper):
     anchor = '                }\n                cluster_world_center = world_center_4.xyz;'
     # Keep the side-plane test's force-pass and verified-sphere guards. The
     # CPU marks only qualified static rows. Keep all large prepass seeds.
-    return replace_once(source, anchor, '''                    if (uniforms.static_hzb_levels != 0u && inst.meta1.y == 1u && r <= 2.0 &&
+    return replace_once(source, anchor, '''                    if (uniforms.static_hzb_levels != 0u && (inst.culling_flags & 1u) != 0u && r <= 2.0 &&
                         static_occluded(clip, rows, r, error, dw)) {
                         continue;
                     }
@@ -196,9 +196,9 @@ def ordered_vertex(source):
     # A plain ID (including an entire batch that fell back to 384) is segment 0.
     source = replace_once(source, '@builtin(vertex_index) vertex_id: u32,',
                           '@builtin(vertex_index) segment_vertex: u32,')
-    return replace_once(source, 'let global_cluster_id = compact_cluster_ids[instance_id];',
-                        '''let encoded = compact_cluster_ids[instance_id];
-    let global_cluster_id = encoded & 0x00ffffffu;
+    return replace_once(source, 'let global_meshlet_index = compact_cluster_ids[instance_id * 2u + 1u];',
+                        '''let encoded = compact_cluster_ids[instance_id * 2u + 1u];
+    let global_meshlet_index = encoded & 0x00ffffffu;
     let vertex_id = segment_vertex + (encoded >> 24u) * 63u;''')
 
 

@@ -175,7 +175,7 @@ public:
     }
 
     // [PassDebugView 排查] 编辑器材质注册：内容纹理 blit 进编辑器纹理数组
-    // 新层 + 追加 MaterialData 记录，返回记录索引（cluster map materialID）。
+    // 新层 + 追加 MaterialData 记录，返回记录索引（instance materialID）。
     // 记录 0 = 无纹理白模默认，首个注册材质从 1 开始。
     u32 RegisterEditorMaterial(rhi::ResourceHandle albedo_tex,
                                rhi::ResourceHandle normal_tex,
@@ -319,7 +319,7 @@ public:
     bool SupportsShadowOrdered63() const;
     // Append the same 24-bit cluster and 8-bit segment words as the main view.
     // The caller must use the matching shadow PSO and exactly 63 vertices.
-    bool AppendShadowSegments(u32 cluster, std::vector<u32>& stream) const;
+    bool AppendShadowSegments(u32 owner, u32 meshlet, std::vector<u32>& stream) const;
     bool HasMaterialPages() const { return paged_materials_ && global_material_data_buffer_ == editor_material_buffer_; }
     bool NeedsMaterialBatches() const { return HasMaterialPages() && !indexed_pages_; }
     u32 MaterialPages(u32 id) const {
@@ -344,7 +344,7 @@ public:
     bool CanSupplyShadowDepth(u32 count) const {
         return shadow_initialized_ && count != 0 && shadow_max_clusters_ != 0 &&
                (count <= shadow_max_clusters_ || IsBatchingEnabled()) &&
-               count == cluster_map_entry_count_ && cpu_cluster_meshlets_valid_ &&
+               count == cluster_map_entry_count_ && merged_geometry_valid_ &&
                global_instance_data_buffer_ != rhi::handles::INVALID_RESOURCE &&
                GetShadowDepthPipeline() != rhi::handles::INVALID_PIPELINE &&
                shadow_blit_pipeline_ != rhi::handles::INVALID_PIPELINE;
@@ -537,8 +537,8 @@ public:
     rhi::ResourceHandle GetGlobalElementBuffer() const { return global_element_buffer_; }
     rhi::ResourceHandle GetGlobalMeshletVerticesBuffer() const { return global_meshlet_vertices_buffer_; }
     rhi::ResourceHandle GetGlobalMeshletTrianglesBuffer() const { return global_meshlet_triangles_buffer_; }
-    rhi::ResourceHandle GetClusterMapBuffer() const { return cluster_map_buffer_; }
-    // cluster map 条目数（PassDebugView 的 ClusterID/MeshID 反查扫描上限）。
+    u32 GetMergedInstanceCount() const { return static_cast<u32>(instance_meshlet_bases_.size()); }
+    // 合并实例的逻辑簇总数（保留旧计数接口）。
     u32 GetClusterMapEntryCount() const { return cluster_map_entry_count_; }
     u64 GetMeshletRevision() const { return meshlet_revision_; }
     std::span<const rhi::RHIMeshlet> GetVoxelizationMeshlets(const RenderSceneSnapshot& snapshot) const {
@@ -548,9 +548,9 @@ public:
             if (!snapshot.GetSkinPose(range.entity)) return {};
         return {cpu_meshlet_cache_.data(), static_cast<std::size_t>(cpu_meshlet_cache_.size())};
     }
-    std::span<const u32> GetClusterMeshletIndices() const {
-        if (!cpu_cluster_meshlets_valid_) return {};
-        return {cpu_cluster_meshlets_.data(), static_cast<std::size_t>(cpu_cluster_meshlets_.size())};
+    std::span<const u32> GetInstanceMeshletBases() const {
+        if (!merged_geometry_valid_) return {};
+        return {instance_meshlet_bases_.data(), static_cast<std::size_t>(instance_meshlet_bases_.size())};
     }
     rhi::ResourceHandle GetGlobalInstanceDataBuffer() const { return global_instance_data_buffer_; }
     void RemoveSurfaceBakeMaterialSource(const MaterialInstance* source);
@@ -573,7 +573,7 @@ public:
     // T4.6.5 part 35.2: total meshlet count for OOB validation in culling
     // shader's per-cluster bounds lookup. Returns 0 before first Execute().
     u32 GetTotalMeshletCount() const { return total_meshlet_count_; }
-    // Returns the meshlet count only while the cluster map and global buffers
+    // Returns the meshlet count only while the instance table and global buffers
     // describe the supplied, complete scene snapshot.
     u32 GetCullingMeshletCount(const RenderSceneSnapshot& snapshot) const;
 
@@ -708,7 +708,6 @@ private:
     rhi::ResourceHandle global_meshlet_triangles_buffer_{ rhi::handles::INVALID_RESOURCE };
     rhi::ResourceHandle global_vertex_buffer_{ rhi::handles::INVALID_RESOURCE }; // Merged Positions
     rhi::ResourceHandle global_element_buffer_{ rhi::handles::INVALID_RESOURCE }; // Merged Vertex Elements (Normal, Tangent, UV)
-    rhi::ResourceHandle cluster_map_buffer_{ rhi::handles::INVALID_RESOURCE }; // Cluster ID -> (MeshletID, InstanceID)
     u32 cluster_map_entry_count_{ 0 };
     rhi::ResourceHandle global_instance_data_buffer_{ rhi::handles::INVALID_RESOURCE }; // Instance ID -> World Matrix
     rhi::ResourceHandle global_material_data_buffer_{ rhi::handles::INVALID_RESOURCE }; // Material Data (for material sampling)
@@ -789,8 +788,8 @@ private:
     // GPU-only: MapBuffer returns zeroed staging, so reads must come from CPU.
     utl::vector<rhi::RHIMeshlet> cpu_meshlet_cache_;
     // CPU culling uses the same flattened instance-cluster to merged meshlet map as vertex pulling.
-    utl::vector<u32> cpu_cluster_meshlets_;
-    bool cpu_cluster_meshlets_valid_{};
+    utl::vector<u32> instance_meshlet_bases_;
+    bool merged_geometry_valid_{};
 
     math::m4x4 cached_view_matrix_;
     math::m4x4 cached_proj_matrix_;

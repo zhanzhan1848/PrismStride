@@ -10,7 +10,7 @@
 // Bindings (WebGPU single namespace):
 //   0: uniform ShadowDepthUniforms — light VP + visible count
 //   1: array<u32, read>            — visible_clusters
-//   2: array<ClusterMap, read>     — cluster_map
+
 //   3: array<InstanceData, read>   — instances
 //   4: array<MeshletData, read>    — meshlets
 //   5: array<u32, read>            — meshlet_vertex_indices
@@ -34,9 +34,6 @@ struct MeshletData {
     cone2: vec4<f32>,
 };
 
-struct ClusterMap {
-    data: vec4<u32>,   // globalMeshletIndex, instanceIndex, materialID, _pad
-};
 
 // Matches C++ ShadowDepthCB (sizeof == 80). visible_cluster_count + 3 pad u32s
 // collapse into one vec4 to maintain 16-byte uniform alignment.
@@ -47,7 +44,6 @@ struct ShadowDepthUniforms {
 
 @group(0) @binding(0) var<uniform> uniforms: ShadowDepthUniforms;
 @group(0) @binding(1) var<storage, read> visible_clusters: array<u32>;
-@group(0) @binding(2) var<storage, read> cluster_map: array<ClusterMap>;
 @group(0) @binding(3) var<storage, read> instances: array<InstanceData>;
 @group(0) @binding(4) var<storage, read> meshlets: array<MeshletData>;
 @group(0) @binding(5) var<storage, read> meshlet_vertex_indices: array<u32>;
@@ -68,13 +64,10 @@ fn shadow_depth_vs(
     let triangle_index = vertex_id / 3u;
     let vertex_in_triangle = vertex_id % 3u;
 
-    // instance_id indexes into visible_clusters[]. DrawIndirect already clamps
-    // instance_count to the visible count, so no bounds check needed.
-    let global_cluster_idx = visible_clusters[instance_id];
-
-    let cmap = cluster_map[global_cluster_idx];
-    let meshlet_idx = cmap.data.x;
-    let inst_idx = cmap.data.y;
+    // instance_id indexes into visible_clusters[] pairs (inst_idx, meshlet_idx).
+    // DrawIndirect already clamps instance_count to the visible count.
+    let inst_idx = visible_clusters[instance_id * 2u + 0u];
+    let meshlet_idx = visible_clusters[instance_id * 2u + 1u];
 
     let inst = instances[inst_idx];
     let meshlet = meshlets[meshlet_idx];

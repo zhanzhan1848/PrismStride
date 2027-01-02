@@ -23,15 +23,9 @@ struct ClusterBatch {
     u32 cluster_count{};
     std::vector<ClusterSegment> segments;
 
-    // Slice the validated meshlet column of the merged draw map. Each
-    // segment keeps the global asset offset but uses a batch-local owner.
-    bool Pack(std::span<const InstanceData> instances, std::span<const u32> meshlets,
-              std::span<InstanceData> localInstances, std::span<ClusterMapEntry> localMap) const {
-        // The current R32 visibility target reserves eight bits for the
-        // primitive. Reject an unrepresentable map before packing batch zero.
-        if (meshlets.size() > (1u << 24) ||
-            localInstances.size() < segments.size() || localMap.size() < cluster_count ||
-            global_base > meshlets.size() || cluster_count > meshlets.size() - global_base) return false;
+    bool Pack(std::span<const InstanceData> instances, std::span<const u32> bases,
+              u32 totalMeshlets, std::span<InstanceData> localInstances) const {
+        if (totalMeshlets > (1u << 24) || localInstances.size() < segments.size()) return false;
         for (u32 owner = 0; owner < segments.size(); ++owner) {
             const auto& part = segments[owner];
             if (part.source_instance >= instances.size() || u64(part.local_base) + part.count > cluster_count)
@@ -42,11 +36,11 @@ struct ClusterBatch {
                 u64(part.first_in_asset) + part.count > inst.cluster_count) return false;
             inst.cluster_start = inst.cluster_map_base = part.local_base;
             inst.cluster_count = part.count;
-            const u32 material = inst.material_id == id::invalid_id ? 0u : inst.material_id;
-            for (u32 i = 0; i < part.count; ++i) {
-                const u32 local = part.local_base + i;
-                localMap[local] = {meshlets[global_base + local], owner, material, 0u};
-            }
+            if (part.source_instance >= bases.size() ||
+                u64(bases[part.source_instance]) + part.first_in_asset + part.count > totalMeshlets) return false;
+            inst.meshlet_base = bases[part.source_instance] + part.first_in_asset;
+            inst.source_instance_index = part.source_instance;
+            inst.culling_flags = 0;
         }
         return true;
     }

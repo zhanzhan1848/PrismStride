@@ -2473,7 +2473,7 @@ void D3D12Device::updateDescriptorSetsImpl(u32 writeCount, const WriteDescriptor
                         // CreateUnorderedAccessView 的目标资源必须带
                         // ALLOW_UNORDERED_ACCESS。R16 版按堆类型判断漏掉了
                         // "DEFAULT 堆但无标志"类（快照 instance/clusterRef、
-                        // placeholder meshlet/cluster_map——Static+无 storage
+                        // placeholder meshlet——Static+无 storage
                         // 位；trace 只打 heapDefault 造成 heap=1 的误导）。
                         // 资源已建成无法现场补标志 → 跳过本次视图创建（孪生
                         // UAV 行 = 死槽，shader 经 t{N} 读即合法；自然 UAV 行

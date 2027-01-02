@@ -1,197 +1,195 @@
-// Vulkan reference: Nanite/GPUCullingPipeline.spv (stage1_instance_frustum_culling).
-struct InstanceData
+struct _8
 {
-    row_major float4x4 world_matrix;
-    row_major float4x4 inverse_world_matrix;
-    uint4 meta0;
-    uint4 meta1;
-    float bounds_center_x;
-    float bounds_center_y;
-    float bounds_center_z;
-    uint _pad_after_center;
-    float bounds_radius;
-    uint _pad_br0;
-    uint _pad_br1;
-    uint _pad_br2;
+    row_major float4x4 _m0;
+    row_major float4x4 _m1;
+    uint4 _m2;
+    uint4 _m3;
+    float _m4;
+    float _m5;
+    float _m6;
+    uint _m7;
+    float _m8;
+    uint _m9;
+    uint _m10;
+    uint _m11;
 };
 
-struct MeshletData
+struct _9
 {
-    uint4 header;
-    float4 cone0;
-    float4 cone1;
-    float4 cone2;
+    uint4 _m0;
+    float4 _m1;
+    float4 _m2;
+    float4 _m3;
 };
 
-struct ClusterRef
+struct _10
 {
-    uint geometry_id;
-    uint cluster_index;
-    uint meshlet_id;
-    uint _pad;
+    uint _m0;
+    uint _m1;
+    uint _m2;
+    uint _m3;
 };
 
-struct ClusterMapEntry
+struct _11
 {
-    uint globalMeshletIndex;
-    uint instanceIndex;
-    uint materialID;
-    uint _pad;
+    row_major float4x4 _m0;
+    row_major float4x4 _m1;
+    row_major float4x4 _m2;
+    float4 _m3;
+    float _m4;
+    float _m5;
+    uint _m6;
+    uint _m7;
+    uint _m8;
+    uint _m9;
+    float _m10;
+    float _m11;
+    uint _m12;
+    uint _m13;
+    uint _m14;
+    uint _m15;
+    uint _m16;
+    uint _m17;
+    float _m18;
+    uint _m19;
+    uint _m20;
+    float _m21;
+    float _m22;
 };
 
-struct CullingUniforms
+struct _12
 {
-    row_major float4x4 view_matrix;
-    row_major float4x4 projection_matrix;
-    row_major float4x4 view_projection_matrix;
-    float4 camera_position;
-    float near_plane;
-    float far_plane;
-    uint frame_index;
-    uint enable_occlusion_culling;
-    uint enable_lod_selection;
-    uint enable_small_object_culling;
-    float small_object_threshold;
-    float lod_bias;
-    uint max_lod_levels;
-    uint instance_count;
-    uint cluster_count;
-    uint force_pass_all;
-    uint enable_debug_output;
-    uint total_meshlet_count;
-    float view_forward_sign;
-    uint _pad_cm1;
-    uint _pad_cm2;
+    uint _m0;
+    uint _m1;
+    uint _m2;
+    uint _m3;
+    uint _m4;
+    float _m5;
+    float _m6;
+    float _m7;
+    float _m8;
+    uint _m9;
+    uint _m10;
+    uint _m11;
 };
 
-struct ClusterVisibility
+struct _21
 {
-    uint is_visible;
-    uint cluster_index;
-    uint instance_index;
-    uint lod_level;
-    uint frame_index;
-    float center_x;
-    float center_y;
-    float center_z;
-    float cluster_radius;
-    uint _pad0;
-    uint _pad1;
-    uint _pad2;
+    uint _m0;
+    uint _m1;
+    uint _m2;
+    uint _m3;
 };
 
-struct InstanceVis
+static const float4 _95[6] = { 0.0f.xxxx, 0.0f.xxxx, 0.0f.xxxx, 0.0f.xxxx, 0.0f.xxxx, 0.0f.xxxx };
+static const _21 _134 = { 0u, 0u, 0u, 0u };
+static const _21 _357 = { 0u, 0u, 0u, 0u };
+static const _21 _432 = { 0u, 0u, 0u, 0u };
+static const _21 _434 = { 0u, 0u, 0u, 0u };
+static const _21 _436 = { 0u, 0u, 0u, 0u };
+static const _21 _518 = { 0u, 0u, 0u, 0u };
+static const _21 _568 = { 0u, 0u, 0u, 0u };
+static const _21 _572 = { 0u, 0u, 0u, 0u };
+
+ByteAddressBuffer _30 : register(t0, space0);
+RWByteAddressBuffer _33 : register(u1, space0);
+cbuffer _37_36 : register(b2, space0)
 {
-    uint is_visible;
-    uint instance_index;
-    uint lod_level;
-    uint distance_rank;
+    _11 _36_m0 : packoffset(c0);
 };
 
-static const float4 _100[6] = { 0.0f.xxxx, 0.0f.xxxx, 0.0f.xxxx, 0.0f.xxxx, 0.0f.xxxx, 0.0f.xxxx };
-static const InstanceVis _140 = { 0u, 0u, 0u, 0u };
-static const InstanceVis _292 = { 0u, 0u, 0u, 0u };
-static const InstanceVis _356 = { 0u, 0u, 0u, 0u };
-static const InstanceVis _358 = { 0u, 0u, 0u, 0u };
-static const InstanceVis _360 = { 0u, 0u, 0u, 0u };
-static const InstanceVis _442 = { 0u, 0u, 0u, 0u };
-static const InstanceVis _490 = { 0u, 0u, 0u, 0u };
-static const InstanceVis _494 = { 0u, 0u, 0u, 0u };
+ByteAddressBuffer _39 : register(t3, space0);
+RWByteAddressBuffer _42 : register(u4, space0);
+RWByteAddressBuffer _45 : register(u5, space0);
+RWByteAddressBuffer _48 : register(u6, space0);
+RWByteAddressBuffer _51 : register(u7, space0);
+RWByteAddressBuffer _56 : register(u9, space0);
+ByteAddressBuffer _59 : register(t11, space0);
+Texture2D<float4> _54 : register(t8, space0);
 
-ByteAddressBuffer instances : register(t0, space0);
-RWByteAddressBuffer instance_visibility : register(u1, space0);
-cbuffer uniforms : register(b2, space0)
+static uint3 gl_GlobalInvocationID;
+struct SPIRV_Cross_Input
 {
-    CullingUniforms uniforms_1_m0 : packoffset(c0);
+    uint3 gl_GlobalInvocationID : SV_DispatchThreadID;
 };
 
-ByteAddressBuffer cluster_refs : register(t3, space0);
-RWByteAddressBuffer cluster_visibility : register(u4, space0);
-RWByteAddressBuffer visible_counter : register(u5, space0);
-RWByteAddressBuffer visible_cluster_list : register(u6, space0);
-RWByteAddressBuffer indirect_commands : register(u7, space0);
-RWByteAddressBuffer cluster_visibility_counter : register(u9, space0);
-ByteAddressBuffer meshlets : register(t11, space0);
-ByteAddressBuffer cluster_map : register(t12, space0);
-Texture2D<float4> hzb_texture : register(t8, space0);
-
-struct StageInput
+void _159(uint _157, _21 _158)
 {
-    uint3 dispatchThreadID : SV_DispatchThreadID;
-};
+    uint _163 = _157 * 4u;
+    _33.Store((_163 + 0u) * 4 + 0, _158._m0);
+    _33.Store((_163 + 1u) * 4 + 0, _158._m1);
+    _33.Store((_163 + 2u) * 4 + 0, _158._m2);
+    _33.Store((_163 + 3u) * 4 + 0, _158._m3);
+}
 
-void store_instance_vis(uint idx, InstanceVis v)
+void comp_main()
 {
-    uint _169 = idx * 4u;
-    instance_visibility.Store((_169 + 0u) * 4 + 0, v.is_visible);
-    instance_visibility.Store((_169 + 1u) * 4 + 0, v.instance_index);
-    instance_visibility.Store((_169 + 2u) * 4 + 0, v.lod_level);
-    instance_visibility.Store((_169 + 3u) * 4 + 0, v.distance_rank);
+    _21 _431 = _432;
+    _21 _435 = _436;
+    bool _429 = false;
+    _21 _433 = _434;
+    if (!(gl_GlobalInvocationID.x >= _36_m0._m13))
+    {
+        _429 = gl_GlobalInvocationID.x >= 100000u;
+    }
+    else
+    {
+        _429 = true;
+    }
+    if (_429)
+    {
+        return;
+    }
+    _8 _452;
+    _452._m0 = asfloat(uint4x4(_30.Load4(gl_GlobalInvocationID.x * 192 + 0), _30.Load4(gl_GlobalInvocationID.x * 192 + 16), _30.Load4(gl_GlobalInvocationID.x * 192 + 32), _30.Load4(gl_GlobalInvocationID.x * 192 + 48)));
+    _452._m1 = asfloat(uint4x4(_30.Load4(gl_GlobalInvocationID.x * 192 + 64), _30.Load4(gl_GlobalInvocationID.x * 192 + 80), _30.Load4(gl_GlobalInvocationID.x * 192 + 96), _30.Load4(gl_GlobalInvocationID.x * 192 + 112)));
+    _452._m2 = _30.Load4(gl_GlobalInvocationID.x * 192 + 128);
+    _452._m3 = _30.Load4(gl_GlobalInvocationID.x * 192 + 144);
+    _452._m4 = asfloat(_30.Load(gl_GlobalInvocationID.x * 192 + 160));
+    _452._m5 = asfloat(_30.Load(gl_GlobalInvocationID.x * 192 + 164));
+    _452._m6 = asfloat(_30.Load(gl_GlobalInvocationID.x * 192 + 168));
+    _452._m7 = _30.Load(gl_GlobalInvocationID.x * 192 + 172);
+    _452._m8 = asfloat(_30.Load(gl_GlobalInvocationID.x * 192 + 176));
+    _452._m9 = _30.Load(gl_GlobalInvocationID.x * 192 + 180);
+    _452._m10 = _30.Load(gl_GlobalInvocationID.x * 192 + 184);
+    _452._m11 = _30.Load(gl_GlobalInvocationID.x * 192 + 188);
+    float _468 = mul(float4(float3(_452._m4, _452._m5, _452._m6), 1.0f), _36_m0._m0).z * _36_m0._m18;
+    if ((_468 + _452._m8) < 0.0f)
+    {
+        _431._m0 = 0u;
+        _431._m1 = gl_GlobalInvocationID.x;
+        _431._m2 = 0u;
+        _431._m3 = 0u;
+        _159(gl_GlobalInvocationID.x, _431);
+        return;
+    }
+    if (_468 > (_36_m0._m5 + _452._m8))
+    {
+        _433._m0 = 0u;
+        _433._m1 = gl_GlobalInvocationID.x;
+        _433._m2 = 0u;
+        _433._m3 = 0u;
+        _159(gl_GlobalInvocationID.x, _433);
+        return;
+    }
+    _435._m1 = gl_GlobalInvocationID.x;
+    _435._m2 = 0u;
+    if (false)
+    {
+        _435._m0 = 0u;
+        _435._m3 = 0u;
+    }
+    else
+    {
+        _435._m0 = 1u;
+        _435._m3 = uint(clamp(max(0.0f, _468) * 100.0f, 0.0f, 4294967040.0f));
+    }
+    _159(gl_GlobalInvocationID.x, _435);
 }
 
 [numthreads(64, 1, 1)]
-void main(StageInput input)
+void main(SPIRV_Cross_Input stage_input)
 {
-    InstanceVis v = _356;
-    InstanceVis v_1 = _360;
-    bool _353 = false;
-    InstanceVis v_2 = _358;
-    if (!(input.dispatchThreadID.x >= uniforms_1_m0.instance_count))
-    {
-        _353 = input.dispatchThreadID.x >= 100000u;
-    }
-    else
-    {
-        _353 = true;
-    }
-    if (_353)
-    {
-        return;
-    }
-    InstanceData _376;
-    _376.world_matrix = asfloat(uint4x4(instances.Load4(input.dispatchThreadID.x * 192), instances.Load4(input.dispatchThreadID.x * 192 + 16), instances.Load4(input.dispatchThreadID.x * 192 + 32), instances.Load4(input.dispatchThreadID.x * 192 + 48)));
-    _376.inverse_world_matrix = asfloat(uint4x4(instances.Load4(input.dispatchThreadID.x * 192 + 64), instances.Load4(input.dispatchThreadID.x * 192 + 80), instances.Load4(input.dispatchThreadID.x * 192 + 96), instances.Load4(input.dispatchThreadID.x * 192 + 112)));
-    _376.meta0 = instances.Load4(input.dispatchThreadID.x * 192 + 128);
-    _376.meta1 = instances.Load4(input.dispatchThreadID.x * 192 + 144);
-    _376.bounds_center_x = asfloat(instances.Load(input.dispatchThreadID.x * 192 + 160));
-    _376.bounds_center_y = asfloat(instances.Load(input.dispatchThreadID.x * 192 + 164));
-    _376.bounds_center_z = asfloat(instances.Load(input.dispatchThreadID.x * 192 + 168));
-    _376._pad_after_center = instances.Load(input.dispatchThreadID.x * 192 + 172);
-    _376.bounds_radius = asfloat(instances.Load(input.dispatchThreadID.x * 192 + 176));
-    _376._pad_br0 = instances.Load(input.dispatchThreadID.x * 192 + 180);
-    _376._pad_br1 = instances.Load(input.dispatchThreadID.x * 192 + 184);
-    _376._pad_br2 = instances.Load(input.dispatchThreadID.x * 192 + 188);
-    float4 _386 = mul(float4(float3(_376.bounds_center_x, _376.bounds_center_y, _376.bounds_center_z), 1.0f), uniforms_1_m0.view_matrix);
-    float forward_depth = _386.z * uniforms_1_m0.view_forward_sign;
-    if ((forward_depth + _376.bounds_radius) < 0.0f)
-    {
-        v.is_visible = 0u;
-        v.instance_index = input.dispatchThreadID.x;
-        v.lod_level = 0u;
-        v.distance_rank = 0u;
-        store_instance_vis(input.dispatchThreadID.x, v);
-        return;
-    }
-    if (forward_depth > (uniforms_1_m0.far_plane + _376.bounds_radius))
-    {
-        v_2.is_visible = 0u;
-        v_2.instance_index = input.dispatchThreadID.x;
-        v_2.lod_level = 0u;
-        v_2.distance_rank = 0u;
-        store_instance_vis(input.dispatchThreadID.x, v_2);
-        return;
-    }
-    v_1.instance_index = input.dispatchThreadID.x;
-    v_1.lod_level = 0u;
-    if (false)
-    {
-        v_1.is_visible = 0u;
-        v_1.distance_rank = 0u;
-    }
-    else
-    {
-        v_1.is_visible = 1u;
-        v_1.distance_rank = uint(clamp(max(0.0f, forward_depth) * 100.0f, 0.0f, 4294967040.0f));
-    }
-    store_instance_vis(input.dispatchThreadID.x, v_1);
+    gl_GlobalInvocationID = stage_input.gl_GlobalInvocationID;
+    comp_main();
 }

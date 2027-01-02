@@ -1,109 +1,111 @@
-// Vulkan reference: Nanite/ShadowDepth.spv (shadow_depth_vs).
-struct InstanceData
+struct _9
 {
-    row_major float4x4 world_matrix;
-    row_major float4x4 inverse_world_matrix;
-    uint4 meta0;
-    uint4 meta1;
-    float3 bounds_center;
-    float bounds_radius;
-    uint4 _pad_br;
+    row_major float4x4 _m0;
+    row_major float4x4 _m1;
+    uint4 _m2;
+    uint4 _m3;
+    float3 _m4;
+    float _m5;
+    uint4 _m6;
 };
 
-struct MeshletData
+struct _10
 {
-    uint4 header;
-    float4 cone0;
-    float4 cone1;
-    float4 cone2;
+    uint4 _m0;
+    float4 _m1;
+    float4 _m2;
+    float4 _m3;
 };
 
-struct ClusterMap
+struct _11
 {
-    uint4 data;
+    row_major float4x4 _m0;
+    uint4 _m1;
 };
 
-struct ShadowDepthUniforms
+struct _16
 {
-    row_major float4x4 light_view_projection;
-    uint4 counts;
+    float4 _m0;
 };
 
-struct VSOut
+static const _16 _90 = { 0.0f.xxxx };
+
+cbuffer _18_17 : register(b0, space0)
 {
-    float4 position;
+    _11 _17_m0 : packoffset(c0);
 };
 
-static const VSOut _98 = { 0.0f.xxxx };
+ByteAddressBuffer _20 : register(t1, space0);
+ByteAddressBuffer _23 : register(t3, space0);
+ByteAddressBuffer _26 : register(t4, space0);
+ByteAddressBuffer _29 : register(t5, space0);
+ByteAddressBuffer _32 : register(t6, space0);
+ByteAddressBuffer _35 : register(t7, space0);
 
-cbuffer uniforms : register(b0, space0)
+static float4 gl_Position;
+static int gl_VertexIndex;
+static int gl_InstanceIndex;
+struct SPIRV_Cross_Input
 {
-    ShadowDepthUniforms uniforms_1_m0 : packoffset(c0);
+    uint gl_VertexIndex : SV_VertexID;
+    uint gl_InstanceIndex : SV_InstanceID;
 };
 
-ByteAddressBuffer visible_clusters : register(t1, space0);
-ByteAddressBuffer cluster_map : register(t2, space0);
-ByteAddressBuffer instances : register(t3, space0);
-ByteAddressBuffer meshlets : register(t4, space0);
-ByteAddressBuffer meshlet_vertex_indices : register(t5, space0);
-ByteAddressBuffer meshlet_triangle_indices : register(t6, space0);
-ByteAddressBuffer vertex_positions : register(t7, space0);
-
-struct StageInput
+struct SPIRV_Cross_Output
 {
-    uint vertexID : SV_VertexID;
-    uint instanceID : SV_InstanceID;
+    float4 gl_Position : SV_Position;
 };
 
-struct StageOutput
+uint _38(uint _40, uint _41)
 {
-    float4 positionCS : SV_Position;
-};
-
-uint naga_div(uint lhs, uint rhs)
-{
-    return lhs / ((rhs == 0u) ? 1u : rhs);
+    return _40 / ((_41 == 0u) ? 1u : _41);
 }
 
-uint naga_mod(uint lhs, uint rhs)
+uint _49(uint _50, uint _51)
 {
-    return lhs % ((rhs == 0u) ? 1u : rhs);
+    return _50 % ((_51 == 0u) ? 1u : _51);
 }
 
-StageOutput main(StageInput input)
+void vert_main()
 {
-    StageOutput output = (StageOutput)0;
-    VSOut _out = _98;
-    float4 clip = 0.0f.xxxx;
-    uint _103 = naga_div(uint(int(input.vertexID)), 3u);
-    ClusterMap _110;
-    _110.data = cluster_map.Load4(visible_clusters.Load(uint(int(input.instanceID)) * 4) * 16);
-    InstanceData _117;
-    _117.world_matrix = asfloat(uint4x4(instances.Load4(_110.data.y * 192), instances.Load4(_110.data.y * 192 + 16), instances.Load4(_110.data.y * 192 + 32), instances.Load4(_110.data.y * 192 + 48)));
-    _117.inverse_world_matrix = asfloat(uint4x4(instances.Load4(_110.data.y * 192 + 64), instances.Load4(_110.data.y * 192 + 80), instances.Load4(_110.data.y * 192 + 96), instances.Load4(_110.data.y * 192 + 112)));
-    _117.meta0 = instances.Load4(_110.data.y * 192 + 128);
-    _117.meta1 = instances.Load4(_110.data.y * 192 + 144);
-    _117.bounds_center = asfloat(instances.Load3(_110.data.y * 192 + 160));
-    _117.bounds_radius = asfloat(instances.Load(_110.data.y * 192 + 172));
-    _117._pad_br = instances.Load4(_110.data.y * 192 + 176);
-    MeshletData _120;
-    _120.header = meshlets.Load4(_110.data.x * 64);
-    _120.cone0 = asfloat(meshlets.Load4(_110.data.x * 64 + 16));
-    _120.cone1 = asfloat(meshlets.Load4(_110.data.x * 64 + 32));
-    _120.cone2 = asfloat(meshlets.Load4(_110.data.x * 64 + 48));
-    if (_103 >= _120.header.w)
+    _16 _88 = _90;
+    float4 _91 = 0.0f.xxxx;
+    uint _95 = _38(uint(gl_VertexIndex), 3u);
+    _9 _108;
+    _108._m0 = asfloat(uint4x4(_23.Load4(_20.Load(((uint(gl_InstanceIndex) * 2u) + 0u) * 4 + 0) * 192 + 0), _23.Load4(_20.Load(((uint(gl_InstanceIndex) * 2u) + 0u) * 4 + 0) * 192 + 16), _23.Load4(_20.Load(((uint(gl_InstanceIndex) * 2u) + 0u) * 4 + 0) * 192 + 32), _23.Load4(_20.Load(((uint(gl_InstanceIndex) * 2u) + 0u) * 4 + 0) * 192 + 48)));
+    _108._m1 = asfloat(uint4x4(_23.Load4(_20.Load(((uint(gl_InstanceIndex) * 2u) + 0u) * 4 + 0) * 192 + 64), _23.Load4(_20.Load(((uint(gl_InstanceIndex) * 2u) + 0u) * 4 + 0) * 192 + 80), _23.Load4(_20.Load(((uint(gl_InstanceIndex) * 2u) + 0u) * 4 + 0) * 192 + 96), _23.Load4(_20.Load(((uint(gl_InstanceIndex) * 2u) + 0u) * 4 + 0) * 192 + 112)));
+    _108._m2 = _23.Load4(_20.Load(((uint(gl_InstanceIndex) * 2u) + 0u) * 4 + 0) * 192 + 128);
+    _108._m3 = _23.Load4(_20.Load(((uint(gl_InstanceIndex) * 2u) + 0u) * 4 + 0) * 192 + 144);
+    _108._m4 = asfloat(_23.Load3(_20.Load(((uint(gl_InstanceIndex) * 2u) + 0u) * 4 + 0) * 192 + 160));
+    _108._m5 = asfloat(_23.Load(_20.Load(((uint(gl_InstanceIndex) * 2u) + 0u) * 4 + 0) * 192 + 172));
+    _108._m6 = _23.Load4(_20.Load(((uint(gl_InstanceIndex) * 2u) + 0u) * 4 + 0) * 192 + 176);
+    _10 _111;
+    _111._m0 = _26.Load4(_20.Load(((uint(gl_InstanceIndex) * 2u) + 1u) * 4 + 0) * 64 + 0);
+    _111._m1 = asfloat(_26.Load4(_20.Load(((uint(gl_InstanceIndex) * 2u) + 1u) * 4 + 0) * 64 + 16));
+    _111._m2 = asfloat(_26.Load4(_20.Load(((uint(gl_InstanceIndex) * 2u) + 1u) * 4 + 0) * 64 + 32));
+    _111._m3 = asfloat(_26.Load4(_20.Load(((uint(gl_InstanceIndex) * 2u) + 1u) * 4 + 0) * 64 + 48));
+    if (_95 >= _111._m0.w)
     {
-        _out.position = float4(0.0f, 0.0f, 2.0f, 1.0f);
-        output.positionCS = _out.position;
-        output.positionCS.y = -output.positionCS.y;
-        return output;
+        _88._m0 = float4(0.0f, 0.0f, 2.0f, 1.0f);
+        gl_Position = _88._m0;
+        gl_Position.y = -gl_Position.y;
+        return;
     }
-    uint _137 = (_120.header.y + (_103 * 3u)) + naga_mod(uint(int(input.vertexID)), 3u);
-    uint _147 = _120.header.x + ((meshlet_triangle_indices.Load(naga_div(_137, 4u) * 4) >> (naga_mod(_137, 4u) * 8u)) & 255u);
-    clip = mul(mul(float4(float3(asfloat(vertex_positions.Load((meshlet_vertex_indices.Load(_147 * 4) * 3u) * 4)), asfloat(vertex_positions.Load(((meshlet_vertex_indices.Load(_147 * 4) * 3u) + 1u) * 4)), asfloat(vertex_positions.Load(((meshlet_vertex_indices.Load(_147 * 4) * 3u) + 2u) * 4))), 1.0f), _117.world_matrix), uniforms_1_m0.light_view_projection);
-    clip.z += 0.001f;
-    _out.position = clip;
-    output.positionCS = _out.position;
-    output.positionCS.y = -output.positionCS.y;
-    return output;
+    uint _128 = (_111._m0.y + (_95 * 3u)) + _49(uint(gl_VertexIndex), 3u);
+    uint _138 = _111._m0.x + ((_32.Load(_38(_128, 4u) * 4 + 0) >> (_49(_128, 4u) * 8u)) & 255u);
+    _91 = mul(mul(float4(float3(asfloat(_35.Load((_29.Load(_138 * 4 + 0) * 3u) * 4 + 0)), asfloat(_35.Load(((_29.Load(_138 * 4 + 0) * 3u) + 1u) * 4 + 0)), asfloat(_35.Load(((_29.Load(_138 * 4 + 0) * 3u) + 2u) * 4 + 0))), 1.0f), _108._m0), _17_m0._m0);
+    _91.z += 0.001000000047497451305389404296875f;
+    _88._m0 = _91;
+    gl_Position = _88._m0;
+    gl_Position.y = -gl_Position.y;
+}
+
+SPIRV_Cross_Output main(SPIRV_Cross_Input stage_input)
+{
+    gl_VertexIndex = int(stage_input.gl_VertexIndex);
+    gl_InstanceIndex = int(stage_input.gl_InstanceIndex);
+    vert_main();
+    SPIRV_Cross_Output stage_output;
+    stage_output.gl_Position = gl_Position;
+    return stage_output;
 }

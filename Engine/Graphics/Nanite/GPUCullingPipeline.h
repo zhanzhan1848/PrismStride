@@ -98,7 +98,6 @@ struct CullingResults {
     rhi::ResourceHandle visible_cluster_list_buffer{ rhi::handles::INVALID_RESOURCE };
     rhi::ResourceHandle draw_command_buffer{ rhi::handles::INVALID_RESOURCE };
 
-    utl::vector<uint32_t> visible_cluster_indices;
     // The first draw uses the two handles above. Later draws follow in map order.
     std::vector<ClusterDrawBatch> additional_draws;
     u32 first_material_pages{};
@@ -108,7 +107,8 @@ struct CullingResults {
     // A 63-vertex draw uses the high byte of each ID for the in-cluster segment.
     // Any batch may still emit a 384-vertex draw with plain IDs.
     bool ordered_segments{};
-    rhi::ResourceHandle batch_map{rhi::handles::INVALID_RESOURCE};
+    u64 batch_meshlet_revision{};
+    rhi::ResourceHandle batch_meshlets{rhi::handles::INVALID_RESOURCE};
     rhi::ResourceHandle batch_instances{rhi::handles::INVALID_RESOURCE};
 };
 
@@ -170,7 +170,8 @@ public:
                value.coverage_material_revision == results_.coverage_material_revision &&
                value.coverage_surface_revision == results_.coverage_surface_revision &&
                value.additional_draws == results_.additional_draws &&
-               value.batch_map == results_.batch_map && value.batch_instances == results_.batch_instances &&
+               value.batch_meshlet_revision == results_.batch_meshlet_revision &&
+               value.batch_meshlets == results_.batch_meshlets && value.batch_instances == results_.batch_instances &&
                value.indirect_args_buffer == frame.indirect_args_buffer &&
                value.visible_cluster_list_buffer == frame.visible_cluster_list_buffer;
     }
@@ -266,7 +267,6 @@ private:
     struct BatchResources {
         rhi::DescriptorSetHandle set{rhi::handles::INVALID_DESCRIPTOR_SET};
         rhi::ResourceHandle instances{rhi::handles::INVALID_RESOURCE};
-        rhi::ResourceHandle map{rhi::handles::INVALID_RESOURCE};
         rhi::ResourceHandle constants{rhi::handles::INVALID_RESOURCE};
         ClusterDrawBatch draw;
         u32 instanceCapacity{}, clusterCapacity{};
@@ -356,7 +356,7 @@ private:
     bool basic_descriptor_sets_created_{ false };
     std::array<rhi::ResourceHandle, 3> bound_hzb_{};
     // Bind only the retired frame slot. Snapshot and merged geometry have independent lifetimes.
-    std::array<std::array<rhi::ResourceHandle, 4>, 3> bound_geometry_{};
+    std::array<std::array<rhi::ResourceHandle, 3>, 3> bound_geometry_{};
     u32 matrix_print_count_{ 0 };
 
     // T4.6.5 part 30.2: converted from function-scope statics for the same reason.
@@ -391,7 +391,7 @@ private:
         u32 cluster_count;
         u32 force_pass_all; // 🔥 DEBUG: Force all geometry to pass culling
         u32 enable_debug_output; // 🔥 DEBUG: Enable debug output
-        // T4.6.5 part 35.2: OOB guard for cluster_map → meshlets lookup.
+        // T4.6.5 part 35.2: OOB guard for instance bases lookup.
         u32 total_meshlet_count;
         // [PassDebugView 排查] 视锥近平面符号：+1 = view space +Z forward
         //（编辑器 MetalCamera::createLookToLH），-1 = -Z forward（测试壳
@@ -400,7 +400,7 @@ private:
         // 的 CullingUniforms 追加字段对齐（total_meshlet_count 之后）。
         float view_forward_sign;
         // Rows stay local through occlusion. Stage 6 publishes indices into
-        // the full cluster map shared by the visibility and GBuffer draws.
+        // the global instance table shared by the visibility and GBuffer draws.
         u32 global_cluster_base{};
         u32 packed_batch{}; // Low bits 0 serial, 1 dense, 2 ordered 63. High bits optional list capacity.
         float clip_guard_x{}, clip_guard_y{}; // Zero keeps all side-plane candidates.
@@ -414,13 +414,13 @@ private:
     void DestroyCullingStages();
     bool CreateBuffers();
     bool CreateDescriptorSets(const RenderSceneSnapshot& snapshot,
-                              rhi::ResourceHandle meshlets, rhi::ResourceHandle clusterMap);
+                              rhi::ResourceHandle meshlets, rhi::ResourceHandle stamped);
     void WriteCullingDescriptors(u32 slot, const RenderSceneSnapshot& snapshot,
-                                 rhi::ResourceHandle meshlets, rhi::ResourceHandle clusterMap);
+                                 rhi::ResourceHandle meshlets, rhi::ResourceHandle stamped);
     bool UpdateHZBBinding(u32 slot);
     void WriteCullingDescriptors(u32 slot, const FrameResources& frame, rhi::DescriptorSetHandle set,
                                  rhi::ResourceHandle instances, rhi::ResourceHandle refs,
-                                 rhi::ResourceHandle meshlets, rhi::ResourceHandle clusterMap,
+                                 rhi::ResourceHandle meshlets,
                                  rhi::ResourceHandle staticDepth = rhi::handles::INVALID_RESOURCE);
     bool UploadSnapshot(rhi::RHICommandBuffer* cmd, const RenderSceneSnapshot& snapshot);
     bool WriteBuffer(rhi::ResourceHandle buffer, const void* data, u64 size);

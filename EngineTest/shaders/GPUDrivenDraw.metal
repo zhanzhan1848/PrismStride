@@ -15,7 +15,7 @@ struct InstanceData {
     uint cluster_start;                 // 4 bytes - offset 136
     uint cluster_count;                 // 4 bytes - offset 140
     uint cluster_map_base;              // 4 bytes - offset 144
-    uint padding;                       // 4 bytes - offset 148
+    uint meshlet_base;                       // 4 bytes - offset 148
     uint padding1;                      // 4 bytes - offset 152
     uint padding2;                      // 4 bytes - offset 156
     float3 bounds_center;               // 16 bytes - offsets 160-175 (CPU simd::float3)
@@ -79,12 +79,6 @@ struct DrawConstants {
 static_assert(sizeof(DrawConstants) == 368, "GPU-driven CPU/MSL draw constants stride");
 static_assert(__builtin_offsetof(DrawConstants, jitter) == 352, "Raster jitter ABI");
 
-struct ClusterMap {
-    uint globalMeshletIndex;
-    uint instanceIndex;
-    uint materialID;  // 🔥 NEW: Per-cluster material ID
-    uint padding;     // Maintain 16-byte alignment
-};
 
 float3 UnpackNormal(uint packed, uint colorTSign = 0x02000000u, bool worldMaterials = false) {
     float2 f = float2((packed >> 16) & 0xFFFF, packed & 0xFFFF);
@@ -165,7 +159,6 @@ struct VertexOut {
 // 3=MeshletTriangles
 // 4=Positions
 // 5=CompactClusterIDs (From Culling)
-// 6=ClusterMap (ClusterID -> MeshletID/InstanceID)
 // 7=InstanceData (InstanceID -> Full Instance Data including material_id) 🔥 CHANGED
 // 8=Elements (Normal, Tangent, UV)
 // 9=MaterialData (MaterialID -> Texture indices)
@@ -175,9 +168,8 @@ vertex VertexOut gpu_driven_vertex_shader(
     constant uint* meshlet_vertices [[buffer(2)]],         // Global vertex indices
     device const uchar* meshlet_triangles [[buffer(3)]],       // Local vertex indices (uchar)
     device const packed_float3* positions [[buffer(4)]],        // Global Position data
-    device const uint* compact_cluster_ids [[buffer(5)]],       // Visible cluster IDs
-    constant ClusterMap* cluster_map [[buffer(6)]],         // Cluster mapping
-    constant InstanceData* instance_data [[buffer(7)]],     // 🔥 CHANGED: Full Instance Data
+    device const uint* compact_cluster_ids [[buffer(5)]],       // Visible (instance_id, meshlet_id) pairs
+    constant InstanceData* instance_data [[buffer(7)]],     // Full Instance Data
     device const VertexElement* elements [[buffer(8)]],      // Vertex elements (Normal, Tangent, UV)
     constant uint* material_words [[buffer(9)]],              // 12 words per material
     uint vertexID [[vertex_id]],                            // Vertex ID within meshlet (0..383)
@@ -185,17 +177,12 @@ vertex VertexOut gpu_driven_vertex_shader(
 {
     VertexOut out;
     
-    // 1. Get Global Cluster ID from Compact List
-    uint globalClusterID = compact_cluster_ids[instanceID];
+    // 1. Get (instanceIndex, globalMeshletIndex) directly from Compact List
+    uint instanceIndex = compact_cluster_ids[instanceID * 2u + 0u];
+    uint globalMeshletIndex = compact_cluster_ids[instanceID * 2u + 1u];
 
-    // 2. Map to Global Meshlet and Instance Index
-    ClusterMap map = cluster_map[globalClusterID];
-    uint globalMeshletIndex = map.globalMeshletIndex;
-    uint instanceIndex = map.instanceIndex;
-    uint materialID = map.materialID;
-
-    // Get InstanceData for transform
     InstanceData instance = instance_data[instanceIndex];
+    uint materialID = (instance.material_id == 0xFFFFFFFFu) ? 0u : instance.material_id;
 
     Meshlet meshlet = meshlets[globalMeshletIndex];
 
@@ -605,24 +592,24 @@ vertex VisibilityMaskOut visibility_mask_vertex_shader(
     device const uchar* triangles [[buffer(3)]],
     device const packed_float3* positions [[buffer(4)]],
     device const uint* visible [[buffer(5)]],
-    device const ClusterMap* clusters [[buffer(6)]],
     device const InstanceData* instances [[buffer(7)]],
     device const VertexElement* elements [[buffer(8)]],
     uint vid [[vertex_id]], uint iid [[instance_id]])
 {
     VisibilityMaskOut out{};
-    uint cluster = visible[iid];
-    ClusterMap map = clusters[cluster];
-    Meshlet meshlet = meshlets[map.globalMeshletIndex];
+    uint owner = visible[2*iid];
+    uint mid = visible[2*iid+1];
+    uint cluster = instances[owner].cluster_start + mid - instances[owner].meshlet_base;
+    Meshlet meshlet = meshlets[mid];
     if (vid >= meshlet.triangle_count * 3u) {
         out.position = float4(2.0f, 2.0f, 2.0f, 1.0f);
         return out;
     }
     uint index = vertices[meshlet.vertex_offset + triangles[meshlet.triangle_offset + vid]];
-    float4 world = instances[map.instanceIndex].world_matrix * float4(float3(positions[index]), 1.0f);
+    float4 world = instances[owner].world_matrix * float4(float3(positions[index]), 1.0f);
     out.position = camera.proj_matrix * (camera.view_matrix * world);
     out.uv = float2(elements[index].uv.x, 1.0f - elements[index].uv.y);
-    out.materialID = map.materialID;
+    out.materialID = instances[owner].material_id;
     out.packedID = (cluster << 8u) | (vid / 3u + 1u);
     return out;
 }

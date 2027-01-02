@@ -16,7 +16,7 @@ namespace prism::graphics {
 //   - 目标 pass 本帧未产出（如 SSAO 关闭、GI 内容未就绪）→ 整帧回退正常
 //     FinalBlit 输出并打一次 Info 日志，绝不黑屏。
 //   - ID 类视图（Visibility/MeshletID/ClusterID/MeshID）从可见性缓冲
-//     R32_UINT（打包 (cluster_id << 8) | (primitive_id + 1)，零为背景）直接索引 cluster map，
+//     R32_UINT（打包 (cluster_id << 8) | (primitive_id + 1)，零为背景）按实例范围反查 meshlet，
 //     不污染 GBuffer 写入路径；哈希函数与 Dawn GPUDrivenDraw.wgsl 的
 //     hash_id_to_color 保持一致（三端同色）。
 enum class PassDebugView : u32 {
@@ -27,9 +27,9 @@ enum class PassDebugView : u32 {
     Depth,             // 线性化深度（near..far → 0..1）
     Velocity,          // 运动矢量（[-0.5,0.5] → [0,1]，绿/红通道）
     Visibility,        // 可见性缓冲 triangle_id 哈希伪彩色
-    MeshletID,         // cluster map 中的 meshlet_id 哈希伪彩色
+    MeshletID,         // 实例表 中的 meshlet_id 哈希伪彩色
     ClusterID,         // 可见性缓冲的 cluster 序号哈希伪彩色
-    MeshID,            // cluster map 中的 instance 序号哈希伪彩色
+    MeshID,            // 实例表 中的 instance 序号哈希伪彩色
     SSAO,              // Lumen SSAO filter 输出（灰度）
     DeferredLighting,  // 延迟光照 HDR 输出（tonemap 显示）
     GIIndirect,        // Fusion 间接光 HDR 输出（tonemap 显示）

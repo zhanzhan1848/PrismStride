@@ -746,18 +746,27 @@ namespace {
             const auto grid = lumen::DDGIFitGridFromBounds(b.quantized_min, b.quantized_max, 3);
             TEST_ASSERT(snapshot.GetInstanceLocalExtents()[0].x == 27 &&
                         snapshot.ActiveInstances()[0].bounds_center.y == 7, "Preserve padded shadow and culling bounds");
-            TEST_ASSERT(b.valid && grid.origin.x == -19.25f && grid.origin.y == -1.375f && grid.origin.z == -11.875f &&
+            TEST_ASSERT(b.valid && grid.origin.x == b.raw_min.x && grid.origin.y == b.raw_min.y &&
+                        grid.origin.z == b.raw_min.z && b.quantized_max.x == b.raw_max.x &&
+                        b.quantized_max.y == b.raw_max.y && b.quantized_max.z == b.raw_max.z &&
+                        std::abs(grid.origin.x - positions[0]) < 1e-5f && std::abs(grid.origin.y - positions[1]) < 1e-5f &&
+                        std::abs(grid.origin.z - positions[2]) < 1e-5f &&
                         grid.count_x == 14 && grid.count_y == 7 && grid.count_z == 9 &&
-                        grid.count_x * grid.count_y * grid.count_z == 882, "Fit tight vertex bounds at 0.125 m precision");
-            primal::math::set_column(proxy.transform, 3, {500,500,500,1});
-            scene.UpdateProxy(proxy.entityId, proxy);
-            TEST_ASSERT(snapshot.Rebind(scene), "Rebind translated geometry");
-            const auto shifted = fit();
-            const auto translated = lumen::DDGIFitGridFromBounds(shifted.quantized_min, shifted.quantized_max, 3);
-            TEST_ASSERT(translated.origin.x == grid.origin.x + 500 && translated.origin.y == grid.origin.y + 500 &&
-                        translated.origin.z == grid.origin.z + 500 && translated.count_x == grid.count_x &&
-                        translated.count_y == grid.count_y && translated.count_z == grid.count_z,
-                        "A 500 m translation preserves the grid phase and probe counts");
+                        grid.count_x * grid.count_y * grid.count_z == 882, "Fit tight vertex bounds without snapping");
+            for (const auto delta : {primal::math::v3{500,500,500}, primal::math::v3{500.37f,-12.19f,88.63f}}) {
+                primal::math::set_column(proxy.transform, 3, {delta.x,delta.y,delta.z,1});
+                scene.UpdateProxy(proxy.entityId, proxy);
+                TEST_ASSERT(snapshot.Rebind(scene), "Rebind translated geometry");
+                const auto shifted = fit();
+                const auto translated = lumen::DDGIFitGridFromBounds(shifted.quantized_min, shifted.quantized_max, 3);
+                TEST_ASSERT(translated.origin.x == shifted.raw_min.x && translated.origin.y == shifted.raw_min.y &&
+                            translated.origin.z == shifted.raw_min.z && translated.count_x == grid.count_x &&
+                            translated.count_y == grid.count_y && translated.count_z == grid.count_z,
+                            "The translated grid stays anchored exactly to its tight box");
+                const auto error = translated.origin - (grid.origin + delta);
+                TEST_ASSERT(std::abs(error.x) < 1e-4f && std::abs(error.y) < 1e-4f && std::abs(error.z) < 1e-4f,
+                            "Integer and fractional translations move the grid with the vertices");
+            }
             proxy.transform = primal::math::make_m4x4({0,2,0,0}, {-3,0,0,0}, {0,0,4,0}, {500,-240,1000,1});
             scene.UpdateProxy(proxy.entityId, proxy);
             TEST_ASSERT(snapshot.Rebind(scene), "Rebind affine instance");

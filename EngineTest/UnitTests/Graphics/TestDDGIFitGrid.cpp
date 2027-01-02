@@ -108,14 +108,17 @@ namespace prism::test
         sphere.bounds_center = {-1.1875f,0,0};
         sphere.bounds_radius = 1;
         DDGIStaticInstanceBoundsInput pair[]{a, sphere};
-        auto first = DDGIComputeQuantizedStaticBounds(pair);
+        const auto coarse = DDGIComputeQuantizedStaticBounds(pair, 1.0f);
+        TEST_ASSERT(coarse.quantized_min.x == -3 && coarse.quantized_max.x == 15,
+                    "Whole-metre quantization is still available");
+        auto first = DDGIComputeQuantizedStaticBounds(pair, 0.125f);
         TEST_ASSERT(first.raw_min.x == -2.1875f && first.quantized_min.x == -2.25f && first.quantized_max.x == 15,
                     "Round the sphere outward to the next eighth of a metre");
         // All inputs here are exact binary fractions. Walk to +500 m in
         // eighth-metre steps, including the 1 m boundary, without a tolerance.
         for (int i = 1; i <= 4000; ++i) {
             sphere.bounds_center.x += 0.125f;
-            const auto shifted = DDGIComputeQuantizedStaticBounds({&sphere, 1});
+            const auto shifted = DDGIComputeQuantizedStaticBounds({&sphere, 1}, 0.125f);
             TEST_ASSERT(shifted.quantized_min.x == first.quantized_min.x + i * 0.125f &&
                         shifted.quantized_max.x == -0.125f + i * 0.125f,
                         "Eighth-metre translations preserve both quantized faces exactly");
@@ -125,7 +128,7 @@ namespace prism::test
             instance.bounds_center = instance.bounds_center + delta;
             math::set_column(instance.world_matrix, 3, {509,-232,1007,1});
         }
-        auto moved = DDGIComputeQuantizedStaticBounds(pair);
+        auto moved = DDGIComputeQuantizedStaticBounds(pair, 0.125f);
         auto g = DDGIFitGridFromBounds(first.quantized_min, first.quantized_max, 3);
         auto h = DDGIFitGridFromBounds(moved.quantized_min, moved.quantized_max, 3);
         TEST_ASSERT(g.count_x == h.count_x && g.count_y == h.count_y && g.count_z == h.count_z &&
@@ -133,6 +136,29 @@ namespace prism::test
                     "Integer translations preserve counts and shift the origin exactly");
         TEST_ASSERT(h.origin.x+h.covered.x >= moved.raw_max.x && h.origin.y+h.covered.y >= moved.raw_max.y &&
                     h.origin.z+h.covered.z >= moved.raw_max.z, "Full coverage after transformation");
+        return Engine::Test::TestResult::Passed;
+    }
+
+    Engine::Test::TestResult TestContinuousStaticFit()
+    {
+        DDGIStaticInstanceBoundsInput box{};
+        box.world_matrix = math::make_m4x4({1,0,0,0}, {0,1,0,0}, {0,0,1,0}, {0,0,0,1});
+        box.bounds_center = {-0.625f,6.5f,-0.375f};
+        box.bounds_radius = 24;
+        box.local_extents = {18.59375f,7.78125f,11.4375f};
+        const auto first = DDGIComputeQuantizedStaticBounds({&box, 1});
+        const auto g = DDGIFitGridFromBounds(first.quantized_min, first.quantized_max, 3);
+        TEST_ASSERT(first.valid && g.origin.x == first.raw_min.x && g.origin.y == first.raw_min.y &&
+                    g.origin.z == first.raw_min.z && g.count_x == 14 && g.count_y == 7 && g.count_z == 9,
+                    "Static auto-fit starts exactly at the tight box");
+        const math::v3 delta{500.37f,-12.19f,88.63f};
+        box.bounds_center = box.bounds_center + delta;
+        math::set_column(box.world_matrix, 3, {delta.x,delta.y,delta.z,1});
+        const auto moved = DDGIComputeQuantizedStaticBounds({&box, 1}, 0.0f);
+        const auto h = DDGIFitGridFromBounds(moved.quantized_min, moved.quantized_max, 3);
+        TEST_ASSERT(h.count_x == g.count_x && h.count_y == g.count_y && h.count_z == g.count_z &&
+                    h.origin.x == g.origin.x + delta.x && h.origin.y == g.origin.y + delta.y &&
+                    h.origin.z == g.origin.z + delta.z, "Fractional translation preserves grid phase and counts");
         return Engine::Test::TestResult::Passed;
     }
 
@@ -158,6 +184,7 @@ namespace prism::test
     void RegisterDDGIFitGridTests(Engine::Test::TestSuite& suite)
     {
         suite.AddTestCase({"Static bounds and affine invariance", TestStaticBounds});
+        suite.AddTestCase({"Continuous static fit", TestContinuousStaticFit});
         suite.AddTestCase({"Adaptive spacing", TestAdaptiveSpacing});
         suite.AddTestCase({"FitCounts Sponza Spacing3", TestFitCountsSponzaSpacing3});
         suite.AddTestCase({"FitGrid FromBounds", TestFitGridFromBounds});

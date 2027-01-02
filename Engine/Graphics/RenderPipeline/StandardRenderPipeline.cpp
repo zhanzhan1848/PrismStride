@@ -2307,7 +2307,8 @@ void StandardRenderPipeline::UpdateStaticProbeFit(const RenderScene& scene) {
         if (scene_snapshot_->GetInstanceGeometryBounds(i, input.bounds_center, input.local_extents))
             inputs.push_back(input);
     }
-    const auto result = lumen::DDGIComputeQuantizedStaticBounds(inputs, lumen::DDGIStaticFitQuantizeStep);
+    // The layout latch and bounds tolerance suppress jitter without shifting probes relative to geometry.
+    const auto result = lumen::DDGIComputeQuantizedStaticBounds(inputs, 0.0f);
     ddgi_fit_scene_generation_ = scene.SceneIdentity();
     ddgi_fit_layout_revision_ = layout;
     if (!result.valid) return;

@@ -1,0 +1,37 @@
+#version 450 core
+#extension GL_GOOGLE_include_directive : require
+layout(local_size_x=1) in;
+layout(set=0,binding=0,std430) writeonly buffer Results { vec4 origins[]; };
+
+// Synthetic field with two exits. At a 4.4 mm offset the nearer exit clears
+// skin one step earlier, with less clearance than the distant diagonal.
+float sampleBestSDF(vec3 p) {
+    uint scenario = gl_GlobalInvocationID.x;
+    if (scenario <= 1u) {
+        if (distance(p, vec3(0,-0.6,0)) < 0.01) return p.y < -0.602 ? 0.1994 : 0.1531;
+        if (distance(p, vec3(0,-0.9,0)) < 0.01) return 1.0497;
+        if (distance(p, vec3(1.2 / sqrt(3.0))) < 0.01) return 0.4063;
+    } else if (scenario == 2u) {
+        // A distant room is visited first. Keep the local exit and never
+        // march beyond it into the more open space on the same ray.
+        if (p.x > 1.1 || p.z > 1.1) return 1.5;
+        if (p.z > 0.29) return 0.2;
+    } else if (scenario == 3u) {
+        if (p.x > 0.29) return 0.2;
+        if (p.x < -0.29) return 0.4;
+    } else {
+        if (p.x > 0.29) return 1e10; // outside coverage
+        if (p.y > 0.59) return 0.14;
+        if (p.y > 0.29) return 0.1;
+    }
+    return -0.1;
+}
+#include "ShaderLib/ProbeRelocation.glsl"
+
+void main() {
+    uint i = gl_GlobalInvocationID.x;
+    vec3 start = vec3(0, i == 1u ? -0.0044 : 0.0, 0);
+    float d = sampleBestSDF(start);
+    vec3 p = ddgiSearchProbeEscape(start, 0.1641, 0.3, 2.85, 10, d);
+    origins[i] = vec4(p, d);
+}

@@ -54,12 +54,8 @@ static SDFHitResult ddgiTraceSDF(
 
 // ============================================================================
 // Probe relocation (ray-origin only) — port of DDGITraceSDF.comp
-// ddgiRelocateProbeOrigin. Pushes a buried ray origin out along the SDF until
-// it clears the hit-bias skin, capped at 0.45 × spacing so gather-side grid-
-// distance visibility tests stay valid. Searches 6 axes + 8 diagonals per
-// round and keeps the candidate with the LARGEST SDF distance (actual
-// free-air volume). Without this, probes sitting inside arcade masonry bake
-// wall-interior black and starve the second-floor GI.
+// ddgiRelocateProbeOrigin. Search six axes and eight diagonals for the
+// nearest escape, using clearance to break ties or advance a buried probe.
 // ============================================================================
 static float3 ddgiRelocateProbeOrigin(float3 probePos, float spacing,
                                       constant DDGIVolumeData& volume,
@@ -89,9 +85,11 @@ static float3 ddgiRelocateProbeOrigin(float3 probePos, float spacing,
     for (uint round = 0u; round < 3u; ++round) {
         float3 roundBest = best;
         float roundBestD = bestD;
+        // Unit directions share a step length. Equal steps tie on clearance.
+        uint escapeStep = 6u;
         for (uint k = 0u; k < 14u; ++k) {
             float3 p = best;
-            for (uint st = 0u; st < 6u; ++st) {
+            for (uint st = 0u; st < 6u && st <= escapeStep; ++st) {
                 p += dirs[k] * stepLen;
                 float3 delta = p - probePos;
                 if (dot(delta, delta) > maxPush * maxPush) break;
@@ -99,12 +97,13 @@ static float3 ddgiRelocateProbeOrigin(float3 probePos, float spacing,
                                                volume.SdfOrigins[0], volume.SdfOrigins[1], volume.SdfOrigins[2],
                                                volume.SdfExtents[0], volume.SdfExtents[1], volume.SdfExtents[2],
                                                volume.SdfCascadeCount);
-                // 2026-09-04 伪影1/GI冻结根因修复：越界哨兵（>=1e9，采样点
-                // 在级联覆盖外）恒大于任何真实 SDF 距离——旧逻辑把"最大距离"
-                // 当作最开阔候选，探针会被重定位到场外 → 所有射线从场外
-                // fallbackStride 空走 → 97% miss（ray-path 直方图实测）。
-                // 只接受覆盖内的真实距离作为重定位候选。
-                if (d < 1e9f && d > roundBestD) { roundBestD = d; roundBest = p; }
+                // Ignore out-of-coverage sentinels. Until an escape, maximize d.
+                bool nearerEscape = d > skin && st < escapeStep;
+                if (d < 1e9f && (nearerEscape || d > roundBestD)) {
+                    roundBestD = d;
+                    roundBest = p;
+                    if (d > skin) escapeStep = st;
+                }
                 if (d > skin) break;
             }
         }
@@ -285,7 +284,7 @@ kernel void ddgi_trace_sdf(
                                         volume.SdfOrigins[0], volume.SdfOrigins[1], volume.SdfOrigins[2],
                                         volume.SdfExtents[0], volume.SdfExtents[1], volume.SdfExtents[2],
                                         volume.SdfCascadeCount);
-    // T8.13 sync: relocate buried ray origins (multi-axis deepest-free-point,
+    // T8.13 sync: relocate buried ray origins (nearest valid escape,
     // same policy as DDGITraceSDF.comp::ddgiRelocateProbeOrigin).
     float3 relocatedPos = ddgiRelocateProbeOrigin(probePos, volume.ProbeSpacing, volume,
                                        sdf_cascade_0, sdf_cascade_1, sdf_cascade_2);

@@ -118,6 +118,26 @@ struct GPU {
     }
 };
 
+TestResult TestProbeRelocationGPU() {
+    GPU gpu;
+    float results[5][4]{};
+    const auto output=gpu.buffer(sizeof(results),BufferType::Raw,GPUMemoryUsage::Static);
+    gpu.pipeline(DDGI_RELOCATION_SPV,"main",{DescriptorType::StorageBuffer},{{output,0,sizeof(results)}});
+    const auto raw=gpu.run(output,sizeof(results),5);
+    std::memcpy(results,raw.data(),sizeof(results));
+    auto expect=[&](unsigned i,V position,float clearance,const char* message) {
+        const auto& r=results[i];
+        std::cout<<"relocation["<<i<<"] = "<<r[0]<<", "<<r[1]<<", "<<r[2]<<" d="<<r[3]<<"\n";
+        check(length(sub({r[0],r[1],r[2]},position))<1e-5 && std::abs(r[3]-clearance)<1e-5,message);
+    };
+    expect(0,{0,-0.9,0},1.0497f,"Initial escape along negative Y");
+    expect(1,{0,-0.6044,0},0.1994f,"A 4.4 mm shift must keep the nearer escape over a larger overshoot");
+    expect(2,{0,0,0.3},0.2f,"Stay local even when a farther room was visited first");
+    expect(3,{-0.3,0,0},0.4f,"Equal displacement favors greater clearance");
+    expect(4,{0,0.6,0},0.14f,"Without an escape retain the best in-coverage clearance");
+    return TestResult::Passed;
+}
+
 // Never let a failed sampler test reuse the other mode's depth reference.
 std::array<std::vector<Sample>,2> samplerResults;
 TestResult TestSamplerGPU(u32 mode) {
@@ -277,11 +297,12 @@ TestResult TestDepthGPU(u32 mode) {
 }
 int main() {
     auto suite=std::make_shared<TestSuite>("VulkanDDGIMeasuredSampling");
+    suite->AddTestCase(TestCase("ProbeRelocation_GPU",TestProbeRelocationGPU));
     for(u32 mode:{7u,8u}) {
         const auto name="Mode"+std::to_string(mode);
         suite->AddTestCase(TestCase(name+"_Sampler_GPU",[mode]{return TestSamplerGPU(mode);}));
         suite->AddTestCase(TestCase(name+"_ProductionDepth_GPU",[mode]{return TestDepthGPU(mode);}));
     }
     TestRunner::RegisterTestSuite(suite);const auto stats=TestRunner::RunAllSuites();
-    return stats.totalTests==4&&stats.passedTests==4&&stats.failedTests==0&&stats.skippedTests==0?0:1;
+    return stats.totalTests==5&&stats.passedTests==5&&stats.failedTests==0&&stats.skippedTests==0?0:1;
 }

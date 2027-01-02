@@ -402,10 +402,12 @@ float sampleBestSDF(vec3 pos) {
     return 1.0e10;
 }
 
+#include "ShaderLib/ProbeRelocation.glsl"
+
 // ----------------------------------------------------------------------------
 // Probe relocation (ray-origin only) — same policy as
 // DDGITraceRays.comp::ddgiRelocateProbeOrigin: push a buried ray origin out
-// along the local SDF gradient until it clears the hit-bias skin, capped at
+// to the nearest sample that clears the hit-bias skin, capped at
 // 0.95 × spacing. Without this, 3 m-grid probes sitting inside arcade
 // masonry bake wall-interior black and starve the second-floor GI.
 // outState（审计 §5.3-4 分类）: 1.0 = 本格自由 / 重定位成功（对原格位的独立
@@ -414,13 +416,6 @@ float sampleBestSDF(vec3 pos) {
 // ----------------------------------------------------------------------------
 vec3 ddgiRelocateProbeOrigin(vec3 probePos, float spacing, out float outState) {
     outState = 1.0;
-    // Classic DDGI relocation (multi-axis deepest-free-point). The old
-    // single-gradient push parked probes ON the nearest surface — useless for
-    // probes inside thick walls or the floor slab. This searches 6 axes + 8
-    // diagonals per round and keeps the candidate with the LARGEST SDF
-    // distance, i.e. actual free-air volume (corridor interiors, rooms).
-    // Free probes exit after a single read; buried probes pay ~3x14x6 reads,
-    // bounded and only for the buried minority.
     float voxel = volume.SdfVoxelSizes[0].x;
     float skin = max(voxel * 1.5, spacing * 0.05);
     // 2026-09-10 十五: 0.45×spacing (1.35 m) left probes buried in thick
@@ -431,44 +426,10 @@ vec3 ddgiRelocateProbeOrigin(vec3 probePos, float spacing, out float outState) {
     // dead probe (measured: entrance-probe exhausted rate + facing-wall
     // texels, this session).
     const float maxPush = spacing * 0.95;
-    float d0 = sampleBestSDF(probePos);
-    if (d0 > skin) return probePos;
-    vec3 best = probePos;
-    float bestD = d0;
-    vec3 dirs[14] = vec3[14](
-        vec3( 1.0, 0.0, 0.0), vec3(-1.0, 0.0, 0.0),
-        vec3( 0.0, 1.0, 0.0), vec3( 0.0,-1.0, 0.0),
-        vec3( 0.0, 0.0, 1.0), vec3( 0.0, 0.0,-1.0),
-        normalize(vec3( 1.0, 1.0, 1.0)), normalize(vec3(-1.0, 1.0, 1.0)),
-        normalize(vec3( 1.0,-1.0, 1.0)), normalize(vec3(-1.0,-1.0, 1.0)),
-        normalize(vec3( 1.0, 1.0,-1.0)), normalize(vec3(-1.0, 1.0,-1.0)),
-        normalize(vec3( 1.0,-1.0,-1.0)), normalize(vec3(-1.0,-1.0,-1.0)));
+    float bestD = sampleBestSDF(probePos);
+    if (bestD > skin) return probePos;
     const float stepLen = max(voxel, spacing * 0.1);
-    for (int round = 0; round < 3; ++round) {
-        vec3 roundBest = best;
-        float roundBestD = bestD;
-        for (int k = 0; k < 14; ++k) {
-            vec3 p = best;
-            // 10 steps × 0.3 m = 3 m search reach — must cover maxPush
-            // (0.95×spacing = 2.85 m); 6 steps (1.8 m) fell short of free air
-            // across the thick entrance masonry and the push cap never bound.
-            for (int st = 0; st < 10; ++st) {
-                p += dirs[k] * stepLen;
-                vec3 delta = p - probePos;
-                if (dot(delta, delta) > maxPush * maxPush) break;
-                float d = sampleBestSDF(p);
-                // 覆盖内守卫（对齐 Metal 孪生 2026-09-04 伪影1 修复）：越界
-                // 哨兵（≥1e9）恒大于真实距离，旧逻辑会把"最大距离"当最开阔
-                // 候选，探针被重定位到场外 → 全部射线从场外空走 → miss。
-                if (d < 1.0e9 && d > roundBestD) { roundBestD = d; roundBest = p; }
-                if (d > skin) break;
-            }
-        }
-        if (roundBestD <= bestD) break;
-        best = roundBest;
-        bestD = roundBestD;
-        if (bestD > skin) break;
-    }
+    vec3 best = ddgiSearchProbeEscape(probePos, skin, stepLen, maxPush, 10, bestD);
     // 2026-09-11 深埋回退：上面的多轴搜索封顶 0.95×spacing，更厚砌体里的
     // 探针（入口柱，每枚 28-30% exhausted 射线）永远摸不到自由空气。搜索
     // 26 个网格对齐的邻格中心（probePos 网格对齐，±spacing 即真实格心），

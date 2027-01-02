@@ -217,10 +217,12 @@ float3 ddgiRelocateProbeOrigin(float3 probePos, float spacing)
     {
         float3 roundBest = best;
         float roundBestD = bestD;
+        // Unit directions share a step length. Equal steps tie on clearance.
+        int escapeStep = 6;
         for (int k = 0; k < 14; k++)
         {
             float3 p = best;
-            for (int st = 0; st < 6; st++)
+            for (int st = 0; st < 6 && st <= escapeStep; st++)
             {
                 p += (_1858[k] * stepLen);
                 float3 delta = p - probePos;
@@ -230,10 +232,13 @@ float3 ddgiRelocateProbeOrigin(float3 probePos, float spacing)
                 }
                 float3 param_1 = p;
                 float d = sampleBestSDF(param_1);
-                if (d > roundBestD)
+                // Ignore out-of-coverage sentinels. Until an escape, maximize d.
+                bool nearerEscape = d > skin && st < escapeStep;
+                if (d < 1e9f && (nearerEscape || d > roundBestD))
                 {
                     roundBestD = d;
                     roundBest = p;
+                    if (d > skin) escapeStep = st;
                 }
                 if (d > skin)
                 {

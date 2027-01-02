@@ -4327,8 +4327,9 @@ if(ENABLE_VULKAN)
     set(DDGI_MEASURED_SHADER_DIR ${CMAKE_BINARY_DIR}/Tests/UnitTests/MeasuredVisibilityShaders)
     set(DDGI_MEASURED_LUMEN_DIR ${CMAKE_SOURCE_DIR}/Engine/Graphics/Vulkan/shaders/Lumen)
     set(DDGI_MEASURED_SAMPLER_SPV ${DDGI_MEASURED_SHADER_DIR}/DDGIMeasuredSampling.comp.spv)
+    set(DDGI_RELOCATION_SPV ${DDGI_MEASURED_SHADER_DIR}/DDGIProbeRelocation.comp.spv)
     set(DDGI_MEASURED_DEPTH_SPV ${DDGI_MEASURED_SHADER_DIR}/DDGIUpdateDepth.comp.spv)
-    add_custom_command(OUTPUT ${DDGI_MEASURED_SAMPLER_SPV} ${DDGI_MEASURED_DEPTH_SPV}
+    add_custom_command(OUTPUT ${DDGI_MEASURED_SAMPLER_SPV} ${DDGI_MEASURED_DEPTH_SPV} ${DDGI_RELOCATION_SPV}
         COMMAND ${CMAKE_COMMAND} -E make_directory ${DDGI_MEASURED_SHADER_DIR}
         COMMAND ${DDGI_MEASURED_GLSLANG} -V -I${DDGI_MEASURED_LUMEN_DIR}
             ${CMAKE_SOURCE_DIR}/EngineTest/shaders/Vulkan/DDGIMeasuredSampling.comp
@@ -4337,17 +4338,23 @@ if(ENABLE_VULKAN)
             -Dddgi_update_depth=main --source-entrypoint main -e ddgi_update_depth
             ${DDGI_MEASURED_LUMEN_DIR}/DDGIUpdateDepth.comp
             -o ${DDGI_MEASURED_DEPTH_SPV}
+        COMMAND ${DDGI_MEASURED_GLSLANG} -V -I${DDGI_MEASURED_LUMEN_DIR}
+            ${CMAKE_SOURCE_DIR}/EngineTest/shaders/Vulkan/DDGIProbeRelocation.comp
+            -o ${DDGI_RELOCATION_SPV}
         DEPENDS ${CMAKE_SOURCE_DIR}/EngineTest/shaders/Vulkan/DDGIMeasuredSampling.comp
+            ${CMAKE_SOURCE_DIR}/EngineTest/shaders/Vulkan/DDGIProbeRelocation.comp
+            ${DDGI_MEASURED_LUMEN_DIR}/ShaderLib/ProbeRelocation.glsl
             ${DDGI_MEASURED_LUMEN_DIR}/DDGIUpdateDepth.comp
             ${DDGI_MEASURED_LUMEN_DIR}/ShaderLib/ProbeSampleLib.glsl
         VERBATIM)
     add_custom_target(DDGIMeasuredVisibilityShaders
-        DEPENDS ${DDGI_MEASURED_SAMPLER_SPV} ${DDGI_MEASURED_DEPTH_SPV})
+        DEPENDS ${DDGI_MEASURED_SAMPLER_SPV} ${DDGI_MEASURED_DEPTH_SPV} ${DDGI_RELOCATION_SPV})
     add_executable(TestVulkanDDGIMeasuredSampling RHI/Core/TestVulkanDDGIMeasuredSampling.cpp)
     target_include_directories(TestVulkanDDGIMeasuredSampling PRIVATE
         ${CMAKE_SOURCE_DIR} ${CMAKE_SOURCE_DIR}/Engine ${CMAKE_SOURCE_DIR}/Engine/Common)
     target_link_libraries(TestVulkanDDGIMeasuredSampling PRIVATE Engine)
     target_compile_definitions(TestVulkanDDGIMeasuredSampling PRIVATE ENABLE_VULKAN=1
+        DDGI_RELOCATION_SPV="${DDGI_RELOCATION_SPV}"
         DDGI_MEASURED_SAMPLER_SPV="${DDGI_MEASURED_SAMPLER_SPV}"
         DDGI_MEASURED_DEPTH_SPV="${DDGI_MEASURED_DEPTH_SPV}")
     if(CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")

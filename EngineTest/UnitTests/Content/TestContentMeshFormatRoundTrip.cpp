@@ -9,7 +9,7 @@
 #include "TestFramework.h"
 #include "Content/ContentToEngine.h"
 #include "Graphics/Scene/RenderSceneSnapshot.h"
-#include "Graphics/Utilities/GeometryFirstHit.h"
+#include "Graphics/Utilities/GeometryBVHStore.h"
 #include "Common/CommonHeaders.h"
 #include <cmath>
 #include <cstring>
@@ -238,6 +238,46 @@ public:
             !nearMesh || nearMesh->lod_id != 0 || nearMesh->num_vertices != 8 ||
             !farMesh || farMesh->lod_id != 1 || farMesh->num_vertices != 3)
             return TestResult::Failed;
+        // The two lazy loads above seeded the cache. Two separate hierarchies
+        // now share the same pair of digests but have four distinct slots.
+        const auto third = content::create_resource(blob.data(), content::asset_type::mesh);
+        if (!id::is_valid(third)) return TestResult::Failed;
+        std::vector<id::id_type> batch(7);
+        batch[0] = meshes[0];
+        batch[1] = meshes[1];
+        content::get_submesh_gpu_ids(third, 2, batch.data() + 2);
+        batch[4] = batch[0];
+        batch[5] = id::invalid_id;
+        batch[6] = subs[1];
+        const auto pinned = content::get_rhi_mesh_blas(subs[1]);
+        const auto cache = graphics::ray_geometry::GeometryCacheDirectory();
+        if (graphics::ray_geometry::LoadCachedMeshBLAS(cache, 0) ||
+            graphics::ray_geometry::LoadCachedMeshBLAS(cache / "missing-cache", pinned->geometry_digest))
+            return TestResult::Failed;
+        // The coarse LOD need not have been built. A cache miss must stay lazy.
+        const auto farDigest = graphics::rhi::ComputeGeometryDigest(*farMesh);
+        const auto cachedFar = graphics::ray_geometry::LoadCachedMeshBLAS(cache, farDigest);
+        batch.push_back(meshes[2]);
+        content::preload_rhi_mesh_blas(batch);
+        graphics::rhi::RHIMeshAsset farCopy{};
+        if (!content::get_rhi_mesh_asset(meshes[2], farCopy) || (!cachedFar && farCopy.triangle_blas))
+            return TestResult::Failed;
+        for (u32 i = 0; i < 4; ++i) {
+            graphics::rhi::RHIMeshAsset copy{};
+            if (!content::get_rhi_mesh_asset(batch[i], copy)) return TestResult::Failed;
+            const auto loaded = content::get_rhi_mesh_blas(batch[i]);
+            if (!loaded || loaded->geometry_digest != content::get_rhi_mesh_blas(subs[i%2])->geometry_digest)
+                return TestResult::Failed;
+            // A read-only or disabled cache is legal. When the file exists
+            // the copied asset must already have held it before the lazy call.
+#if !defined(__EMSCRIPTEN__) || defined(__EMSCRIPTEN_PTHREADS__)
+            if (graphics::ray_geometry::LoadCachedMeshBLAS(
+                    graphics::ray_geometry::GeometryCacheDirectory(), loaded->geometry_digest) &&
+                copy.triangle_blas != loaded) return TestResult::Failed;
+#endif
+        }
+        if (content::get_rhi_mesh_blas(subs[1]) != pinned) return TestResult::Failed;
+        content::destroy_resource(third, content::asset_type::mesh);
         content::destroy_resource(other, content::asset_type::mesh);
         if (id::is_valid(content::get_rhi_mesh_id(levels[0].parts[1])) ||
             id::is_valid(content::get_rhi_mesh_id(farPart)) ||

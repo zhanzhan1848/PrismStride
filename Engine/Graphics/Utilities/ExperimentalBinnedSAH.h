@@ -1,6 +1,6 @@
 #pragma once
 
-// Offline experiment only. This does not change the engine's builder or cache.
+// Shared by the offline experiment and the in-memory environment scene.
 // Input bounds must conservatively enclose their primitives. Output indices
 // refer to the input array; callers must version any persisted result.
 #include <algorithm>
@@ -32,9 +32,13 @@ inline Bounds empty_bounds() {
     return {{inf, inf, inf}, {-inf, -inf, -inf}};
 }
 inline void include(Bounds& a, const Bounds& b) {
+    auto* lo = a.lo.data();
+    auto* hi = a.hi.data();
+    const auto* other_lo = b.lo.data();
+    const auto* other_hi = b.hi.data();
     for (int i = 0; i != 3; ++i) {
-        a.lo[i] = std::min(a.lo[i], b.lo[i]);
-        a.hi[i] = std::max(a.hi[i], b.hi[i]);
+        lo[i] = std::min(lo[i], other_lo[i]);
+        hi[i] = std::max(hi[i], other_hi[i]);
     }
 }
 inline double area(const Bounds& b) {
@@ -60,8 +64,23 @@ class Builder {
     }
     bool build(uint32_t node_index, uint32_t first, uint32_t count, uint32_t depth) {
         Bounds bound = empty_bounds();
-        for (uint32_t i = first; i < first + count; ++i)
-            include(bound, input_[tree_.primitives[i]]);
+        auto* ids = tree_.primitives.data() + first;
+        const Bounds* bounds = input_.data();
+        const double largest = std::numeric_limits<double>::max();
+        double lows[3]{largest, largest, largest};
+        double highs[3]{-largest, -largest, -largest};
+        for (uint32_t i = 0; i < count; ++i) {
+            const auto& p = bounds[ids[i]];
+            include(bound, p);
+            if (count <= 2) continue;
+            const float* lo = p.lo.data();
+            const float* hi = p.hi.data();
+            for (int axis = 0; axis < 3; ++axis) {
+                const double c = (double(lo[axis]) + hi[axis]) * 0.5;
+                lows[axis] = std::min(lows[axis], c);
+                highs[axis] = std::max(highs[axis], c);
+            }
+        }
         tree_.nodes[node_index].bounds = bound;
         if (count <= 2) {
             tree_.nodes[node_index].first = first;
@@ -73,34 +92,38 @@ class Builder {
         int best_axis = -1, best_split = 0;
         double best_low = 0, best_extent = 0;
         for (int axis = 0; axis != 3; ++axis) {
-            double low = std::numeric_limits<double>::max();
-            double high = -low;
-            for (uint32_t i = first; i < first + count; ++i) {
-                double c = center(input_[tree_.primitives[i]], axis);
-                low = std::min(low, c); high = std::max(high, c);
-            }
-            const double extent = high - low;
+            const double low = lows[axis];
+            const double extent = highs[axis] - low;
             if (!(extent > 0)) continue;
-            std::array<Bin, bins> b{};
-            for (uint32_t i = first; i < first + count; ++i) {
-                const auto& p = input_[tree_.primitives[i]];
+            Bin b[bins];
+            for (uint32_t i = 0; i < count; ++i) {
+                const auto& p = bounds[ids[i]];
                 auto& bin = b[bin_for(center(p, axis), low, extent)];
                 include(bin.bounds, p); ++bin.count;
             }
-            std::array<Bounds, bins> lb{}, rb{};
-            std::array<uint32_t, bins> lc{}, rc{};
-            Bounds l = empty_bounds(), r = empty_bounds();
-            uint32_t nl = 0, nr = 0;
-            for (int i = 0; i < bins; ++i) {
-                if (b[i].count) include(l, b[i].bounds);
-                nl += b[i].count; lb[i] = l; lc[i] = nl;
-                const int j = bins - 1 - i;
-                if (b[j].count) include(r, b[j].bounds);
-                nr += b[j].count; rb[j] = r; rc[j] = nr;
+            // Each empty bin repeats the preceding split. Keep the first
+            // (lowest) boundary and evaluate axes and ties in the old order.
+            Bounds suffix[bins];
+            uint32_t suffix_count[bins];
+            Bounds right = empty_bounds();
+            uint32_t nr = 0;
+            for (int i = bins - 1; i > 0; --i) {
+                if (!b[i].count) continue;
+                include(right, b[i].bounds);
+                nr += b[i].count;
+                suffix[i] = right;
+                suffix_count[i] = nr;
             }
+            Bounds left = empty_bounds();
+            uint32_t nl = 0;
             for (int i = 0; i < bins - 1; ++i) {
-                if (!lc[i] || !rc[i+1]) continue;
-                double cost = area(lb[i]) * lc[i] + area(rb[i+1]) * rc[i+1];
+                if (!b[i].count) continue;
+                include(left, b[i].bounds);
+                nl += b[i].count;
+                if (nl == count) break;
+                int next = i + 1;
+                while (!b[next].count) ++next;
+                const double cost = area(left) * nl + area(suffix[next]) * suffix_count[next];
                 if (cost < best) {
                     best = cost; best_axis = axis; best_split = i;
                     best_low = low; best_extent = extent;

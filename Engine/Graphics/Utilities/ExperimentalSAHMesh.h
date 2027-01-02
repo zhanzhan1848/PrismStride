@@ -9,7 +9,9 @@
 #include "ExperimentalBVHSelection.h"
 #include "ExperimentalBinnedSAH.h"
 #include "ExperimentalLBVH.h"
+#include <atomic>
 #include <bit>
+#include <future>
 #include <unordered_map>
 #include <vector>
 
@@ -98,15 +100,70 @@ inline bool BuildExperimentalBVHScene(std::span<const InstanceInput> inputs, Bvh
     out = {};
     if(failure)*failure="none";if(failed_mesh_digest)*failed_mesh_digest=0;
     if (inputs.empty()) {if(failure)*failure="empty scene";return false;}
-    std::unordered_map<const MeshBLAS*, std::shared_ptr<const MeshBLAS>> meshes;
+    // One job per distinct source, in first-instance order. Workers only
+    // read immutable input and write their own result. Do not publish a
+    // partially rebuilt scene or let completion order select the failure.
+    struct Job {
+        const MeshBLAS* source;
+        std::shared_ptr<const MeshBLAS> result{};
+        const char* error = "none";
+    };
+    std::unordered_map<const MeshBLAS*, size_t> indices;
+    std::vector<Job> jobs;
+    [[maybe_unused]] size_t triangles = 0;
+    for (const auto& input : inputs) {
+        if (!input.mesh) break;
+        if (indices.try_emplace(input.mesh.get(), jobs.size()).second) {
+            jobs.push_back({input.mesh.get()});
+            triangles += input.mesh->triangles.size();
+        }
+    }
+    auto rebuild = [&](size_t i) {
+        auto& job = jobs[i];
+        job.result = BuildExperimentalSAHMesh(*job.source, impl, &job.error);
+    };
+#if !defined(__EMSCRIPTEN__) || defined(__EMSCRIPTEN_PTHREADS__)
+    if (impl == BvhImpl::Sah12 && jobs.size() >= 4 && triangles >= 65536) {
+        // Limit simultaneous builder scratch to four meshes, including
+        // the caller. Finish all jobs before packing or touching the RHI.
+        std::atomic<size_t> cursor{};
+        auto run = [&] {
+            for (;;) {
+                const size_t i = cursor.fetch_add(1, std::memory_order_relaxed);
+                if (i >= jobs.size()) return;
+                rebuild(i);
+                if (!jobs[i].result) {
+                    // Earlier jobs are already claimed. Let them finish so
+                    // we can still report the first failure in input order.
+                    cursor.store(jobs.size(), std::memory_order_relaxed);
+                    return;
+                }
+            }
+        };
+        std::future<void> helpers[3];
+        for (auto& helper : helpers)
+            helper = std::async(std::launch::async | std::launch::deferred, run);
+        run();
+        for (auto& helper : helpers) helper.get();
+    } else
+#endif
+    {
+        for (size_t i = 0; i < jobs.size(); ++i) {
+            rebuild(i);
+            if (!jobs[i].result) break;
+        }
+    }
     std::vector<InstanceInput> rebuilt;
     rebuilt.reserve(inputs.size());
     for (const auto& input : inputs) {
         if (!input.mesh) {if(failure)*failure="missing mesh";return false;}
-        auto [it, fresh] = meshes.try_emplace(input.mesh.get());
-        if (fresh) it->second = BuildExperimentalSAHMesh(*input.mesh, impl, failure);
-        if (!it->second) {if(failed_mesh_digest)*failed_mesh_digest=input.mesh->geometry_digest;return false;}
-        rebuilt.push_back({it->second, input.world, input.instance_id});
+        const auto& job = jobs[indices.find(input.mesh.get())->second];
+        if (!job.result) {
+            if (failure) *failure = job.error;
+            if (failed_mesh_digest) *failed_mesh_digest = input.mesh->geometry_digest;
+            return false;
+        }
+        rebuilt.push_back({job.result, input.world, input.instance_id});
     }
     SceneBVH result;
     if (!result.Build(rebuilt)) {if(failure)*failure="scene transform or build rejected";return false;}

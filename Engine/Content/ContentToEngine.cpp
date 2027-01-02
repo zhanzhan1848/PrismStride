@@ -4,7 +4,10 @@
 #include "Graphics/Scene/WorldSurfaceMaterial.h"
 #include "Utilities/IOStream.h"
 #include <algorithm>
+#include <atomic>
 #include <cstring>
+#include <future>
+#include <unordered_set>
 #include <iostream>
 
 // RHI Headers
@@ -1519,6 +1522,57 @@ namespace prism::content
             return it->second.handle;
         }
         return graphics::rhi::handles::INVALID_RESOURCE;
+    }
+
+    void preload_rhi_mesh_blas(const std::vector<id::id_type>& meshes)
+    {
+#if !defined(__EMSCRIPTEN__) || defined(__EMSCRIPTEN_PTHREADS__)
+        if (meshes.size() < 4) return;
+        struct Request {
+            id::id_type id;
+            std::shared_ptr<const graphics::rhi::RHIMeshAsset> asset;
+        };
+        std::vector<Request> requests;
+        {
+            std::lock_guard lock{rhi_mesh_mutex};
+            std::unordered_set<id::id_type> seen;
+            for (const auto id : meshes) {
+                if (!rhi_mesh_assets.is_valid(id)) continue;
+                const auto& entry = rhi_mesh_assets[id];
+                if (!entry.blas && seen.insert(id).second)
+                    requests.push_back({id, entry.asset});
+            }
+        }
+        if (requests.size() < 4) return;
+        const auto dir = graphics::ray_geometry::GeometryCacheDirectory();
+        std::error_code ec;
+        if (!std::filesystem::is_directory(dir, ec)) return;
+
+        // Pin immutable inputs, never registry slots. Only cache reads run
+        // concurrently so misses cannot multiply builder scratch or race saves.
+        std::atomic<size_t> next{};
+        auto load = [&] {
+            for (;;) {
+                const auto i = next.fetch_add(1, std::memory_order_relaxed);
+                if (i >= requests.size()) return;
+                const auto& [id, asset] = requests[i];
+                const auto digest = graphics::rhi::ComputeGeometryDigest(*asset);
+                auto mesh = graphics::ray_geometry::LoadCachedMeshBLAS(dir, digest);
+                if (!mesh) continue;
+                std::lock_guard lock{rhi_mesh_mutex};
+                if (!rhi_mesh_assets.is_valid(id)) continue;
+                auto& entry = rhi_mesh_assets[id];
+                if (entry.asset == asset && !entry.blas) entry.blas = std::move(mesh);
+            }
+        };
+        std::future<void> helpers[3];
+        for (auto& worker : helpers)
+            worker = std::async(std::launch::async | std::launch::deferred, load);
+        load();
+        for (auto& worker : helpers) worker.get();
+#else
+        (void)meshes;
+#endif
     }
 
     std::shared_ptr<const graphics::ray_geometry::MeshBLAS> get_rhi_mesh_blas(id::id_type id, bool renderSah)

@@ -5526,6 +5526,7 @@ bool StandardRenderPipeline::UpdatePerFrame(RenderScene& scene, RenderView& view
                         using jobsystem::JobSystem;
                         const char* sah = std::getenv("PRIMAL_SC_SAH12");
                         const bool renderSah = build == GeometryBuild::Moving && sah && std::strcmp(sah, "1") == 0;
+                        std::vector<id::id_type> preloadIds;
                         if (build == GeometryBuild::Assemble && JobSystem::IsRunning() && JobSystem::GetWorkerCount()) {
                             std::vector<id::id_type> meshes;
                             meshes.reserve(instances.size());
@@ -5545,6 +5546,12 @@ bool StandardRenderPipeline::UpdatePerFrame(RenderScene& scene, RenderView& view
                                 });
                                 JobSystem::Wait(jobs);
                             }
+                        } else if (build != GeometryBuild::Assemble && instances.size() >= 4) {
+                            preloadIds.reserve(instances.size());
+                            for (const auto& item : instances)
+                                preloadIds.push_back(scene_snapshot_->GetSkinPose(item.entity_id)
+                                    ? id::invalid_id : item.ResolveRHIMeshId());
+                            prism::content::preload_rhi_mesh_blas(preloadIds);
                         }
                         // Gather in snapshot order. Missing or unscheduled loads take the normal path.
                         std::vector<ray_geometry::InstanceInput> geometryInstances;
@@ -5556,8 +5563,10 @@ bool StandardRenderPipeline::UpdatePerFrame(RenderScene& scene, RenderView& view
                             else if (id && instances[id-1].geometry_id == item.geometry_id &&
                                      geometryInstances.back().mesh && !geometryInstances.back().bind_mesh)
                                 geometryInstances.push_back({geometryInstances.back().mesh, item.world_matrix, id});
-                            else
-                                geometryInstances.push_back({prism::content::get_rhi_mesh_blas(item.ResolveRHIMeshId(), renderSah),item.world_matrix,id});
+                            else {
+                                const auto mesh = preloadIds.empty() ? item.ResolveRHIMeshId() : preloadIds[id];
+                                geometryInstances.push_back({prism::content::get_rhi_mesh_blas(mesh, renderSah),item.world_matrix,id});
+                            }
                         }
                         if (!surface_cache_pass_->SetGeometryScene(geometryInstances, build) &&
                             world_lights_enabled_ && !geometryInstances.empty())

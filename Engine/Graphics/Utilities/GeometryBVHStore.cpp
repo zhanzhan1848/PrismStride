@@ -355,6 +355,9 @@ std::shared_ptr<const MeshBLAS> LoadMeshBLAS(const std::filesystem::path& path,u
     for(const auto& t:scene.triangles){u32 id=std::bit_cast<u32>(t.a[3]);if(id>=ids.size()||ids[id])return {};ids[id]=1;mesh->triangles.push_back(t);}
     for(auto n:scene.bottom)mesh->nodes.push_back(n);return mesh;
 }
+std::shared_ptr<const MeshBLAS> LoadCachedMeshBLAS(const std::filesystem::path& directory,u64 digest) {
+    return digest ? LoadMeshBLAS(name(directory,digest,".blas"),digest) : nullptr;
+}
 std::shared_ptr<const MeshBLAS> LoadOrBuildMeshBLAS(const rhi::RHIMeshAsset& source,const std::filesystem::path& dir,bool* loaded,bool* persisted){
     if(loaded)*loaded=false;if(persisted)*persisted=false;const u64 digest=rhi::ComputeGeometryDigest(source);auto path=name(dir,digest,".blas");
     if(auto mesh=LoadMeshBLAS(path,digest)){if(loaded)*loaded=true;if(persisted)*persisted=true;return mesh;}

@@ -61,6 +61,13 @@ int main() {
     verify({});
     Bounds same{{0,0,0}, {1,1,1}};
     verify(std::vector<Bounds>(257, same));
+    // Only bins 0, 6 and 11 are populated. The two legal splits
+    // have equal area cost. Keep the first and stable order on both sides.
+    const auto point = [](float x) { return Bounds{{x,0,0},{x,1,1}}; };
+    Tree sparse;
+    CHECK(build_binned_sah({point(10),point(5),point(0)}, sparse));
+    CHECK(sparse.nodes.size() == 3 && sparse.nodes[1].count == 1);
+    CHECK((sparse.primitives == std::vector<uint32_t>{2,0,1}));
     std::mt19937 rng(20261028);
     std::uniform_real_distribution<float> position(-1000, 1000), size(0, 30);
     for (int test = 0; test != 80; ++test) {

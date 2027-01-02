@@ -77,6 +77,7 @@ std::shared_ptr<const MeshBLAS> LoadOrBuildMeshBLAS(const rhi::RHIMeshAsset&,
 // Optional running hashes are valid only for the prefix certified by the
 // corresponding SceneBVH refit. The bytes hashed match a cold build exactly.
 u64 SceneSourceDigest(std::span<const InstanceInput>, std::span<u64> prefixes = {}, size_t unchanged = 0);
+std::shared_ptr<const MeshBLAS> LoadCachedMeshBLAS(const std::filesystem::path& directory,u64 digest);
 bool SaveMeshBLAS(const std::filesystem::path&,const MeshBLAS&);
 std::shared_ptr<const MeshBLAS> LoadMeshBLAS(const std::filesystem::path&,u64 geometry_digest);
 bool SaveSceneBVH(const std::filesystem::path&,const SceneBVH&,u64 source_digest);

@@ -487,6 +487,48 @@ int main() {
           builtSAHScene.top.empty() && builtSAHScene.bottom.empty(),
           "experimental scene rejects incomplete geometry");
     {
+        // Force the parallel scene build, with one shared BLAS and four
+        // distinct sources. The order of completion must not affect any byte.
+        std::vector<ray_geometry::InstanceInput> inputs, serial;
+        for (u32 m = 0; m < 4; ++m) {
+            auto source = std::make_shared<ray_geometry::MeshBLAS>(*blas);
+            source->geometry_digest = 100 + m;
+            source->nodes[0].links[3] = 16384;
+            source->triangles.resize(16384);
+            for (u32 i = 0; i < 16384; ++i) {
+                source->triangles[i] = blas->triangles[0];
+                source->triangles[i].a[3] = std::bit_cast<float>(i);
+            }
+            auto transform = world;
+            math::set_elem(transform, 3, 0, float(m));
+            inputs.push_back({source, transform, m});
+            serial.push_back({ray_geometry::BuildExperimentalSAHMesh(*source), transform, m});
+        }
+        inputs.push_back({inputs[1].mesh, nearWorld, 9});
+        serial.push_back({serial[1].mesh, nearWorld, 9});
+        ray_geometry::SceneBVH reference, actual;
+        const auto same = [](const auto& a, const auto& b) {
+            return a.size() == b.size() && !a.empty() &&
+                   !std::memcmp(a.data(), b.data(), a.size() * sizeof(a.front()));
+        };
+        check(reference.Build(serial) && ray_geometry::BuildExperimentalSAHScene(inputs, actual) &&
+              actual.triangles.size() == 65536 && same(actual.top, reference.top) &&
+              same(actual.instances, reference.instances) && same(actual.bottom, reference.bottom) &&
+              same(actual.triangles, reference.triangles), "parallel scene matches ordered serial packing");
+        auto early = std::make_shared<ray_geometry::MeshBLAS>(*inputs[1].mesh);
+        auto late = std::make_shared<ray_geometry::MeshBLAS>(*inputs[3].mesh);
+        early->triangles.back().a[3] = std::bit_cast<float>(0u);
+        late->nodes[0].links[2] = UINT32_MAX;
+        inputs[1].mesh = early;
+        inputs[3].mesh = late;
+        const char* reason = nullptr;
+        u64 failed = 0;
+        check(!ray_geometry::BuildExperimentalSAHScene(inputs, actual, &reason, &failed) &&
+              failed == early->geometry_digest && reason && !std::strcmp(reason, "invalid original triangle identity") &&
+              actual.top.empty() && actual.bottom.empty() && actual.triangles.empty() && actual.instances.empty(),
+              "parallel failure reports the first invalid input and publishes no partial scene");
+    }
+    {
         rhi::RHIMeshAsset grid{}; std::vector<float> points; std::vector<u32> ids;
         for (u32 row=0;row<8;++row) for (u32 col=0;col<8;++col) {
             const float x=float(col)*2.f, y=float(row)*2.f;

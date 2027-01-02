@@ -503,6 +503,8 @@ void ConfigurePipelineFromPOD(const ai_asset_pipeline_params& p, Config& cfg) {
 
     cfg.enable_sdf = p.enable_sdf != 0;
     cfg.enable_card_bake = p.enable_card_bake != 0;
+    cfg.enable_cluster_dag = p.enable_cluster_dag != 0;
+    cfg.merge_dag_materials = p.enable_cluster_dag == 2;
     if (p.sdf_grid_resolution > 0) {
         cfg.sdf_params.resolution = p.sdf_grid_resolution;
     }
@@ -513,7 +515,7 @@ void ConfigurePipelineFromPOD(const ai_asset_pipeline_params& p, Config& cfg) {
 bool any_opt_in_module_on(const ai_asset_pipeline_params& p) {
     return p.enable_repair || p.enable_remesh || p.enable_subdivide ||
            p.enable_uvatlas || p.enable_derive || p.enable_collision ||
-           p.enable_sdf || p.enable_card_bake;
+           p.enable_sdf || p.enable_card_bake || p.enable_cluster_dag;
 }
 
 // Re-run pipeline::Run on the imported blob, replacing `p->out_data` with

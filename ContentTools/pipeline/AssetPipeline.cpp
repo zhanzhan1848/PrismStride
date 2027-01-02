@@ -62,13 +62,19 @@ void run_in_place_modules(ProcessableMesh& m,
 void build_packed_for_mesh(const ProcessableMesh& m,
                            u32 lod_id, f32 lod_threshold,
                            const Config& cfg,
-                           Result& out) {
+                           Result& out, const std::vector<u32>& slots = {}) {
     MeshletData md;
     if (cfg.enable_meshlet) {
         meshlet::Run(m, cfg.meshlet_params, md, out.warnings);
     }
 
     PackedMesh pm = BuildPackedMesh(m, md, lod_id, lod_threshold, out.warnings);
+
+    // Offline ClusterGroup DAG + 4-way BVH: emitted on LOD 0 only (lod_id == u32_invalid_id).
+    // Legacy discrete lower LODs do not duplicate the DAG payload.
+    if (cfg.enable_cluster_dag && lod_id == u32_invalid_id && !m.positions.empty()) {
+        cluster_dag::Run(m, cfg.cluster_dag_params, pm.cluster_dag, out.warnings, slots);
+    }
 
     // T4.2: card bake consumes the same occupancy grid SDF produces. Run
     // generate_sdf when either consumer wants it; persist the (heavy) SDF
@@ -218,6 +224,54 @@ void Run(ProcessableScene&& in, const Config& cfg, Result& out) {
                 std::signal(SIGABRT, prev_handler);
             }
         }
+    }
+
+    // Explicit single-static-object cook. Join only after topology-changing
+    // modules, preserving every vertex channel and the original material keys.
+    // Do not infer object identity from potentially duplicate submesh names.
+    if (cfg.merge_dag_materials) {
+        const auto reject = [&] {
+            out.warnings.push_back({Severity::Error, "pipeline.dag_materials",
+                "Expected one static LOD with compatible material parts", "pipeline"});
+        };
+        if (!cfg.enable_cluster_dag || out.scene.lods.size() != 1 || lod0.meshes.empty() ||
+            cfg.enable_lod) return reject();
+        ProcessableMesh joined;
+        const auto& first = lod0.meshes[0];
+        joined.name = first.name;
+        joined.material_idx = first.material_idx;
+        joined.uv_sets.resize(first.uv_sets.size());
+        std::vector<u32> slots;
+        const auto append = [](auto& target, const auto& source) {
+            for (const auto& v : source) target.push_back(v);
+        };
+        for (const auto& part : lod0.meshes) {
+            if (!validate_invariants(part) || part.indices.empty() || part.material_idx == u32_invalid_id ||
+                part.normals.empty() != first.normals.empty() || part.tangents.empty() != first.tangents.empty() ||
+                part.colors.empty() != first.colors.empty() || part.uv_sets.size() != first.uv_sets.size() ||
+                part.positions.size() > UINT32_MAX - joined.positions.size() ||
+                part.indices.size() > UINT32_MAX - joined.indices.size()) return reject();
+            for (size_t i = 0; i < part.uv_sets.size(); ++i) {
+                const auto& uv = part.uv_sets[i];
+                if (uv.purpose != first.uv_sets[i].purpose ||
+                    uv.coords.empty() != first.uv_sets[i].coords.empty()) return reject();
+                joined.uv_sets[i].purpose = uv.purpose;
+                append(joined.uv_sets[i].coords, uv.coords);
+            }
+            const u32 base = static_cast<u32>(joined.positions.size());
+            for (u32 index : part.indices) {
+                if (index >= part.positions.size()) return reject();
+                joined.indices.push_back(base + index);
+            }
+            slots.insert(slots.end(), part.indices.size()/3, part.material_idx);
+            append(joined.positions, part.positions);
+            append(joined.normals, part.normals);
+            append(joined.tangents, part.tangents);
+            append(joined.colors, part.colors);
+        }
+        build_packed_for_mesh(joined, u32_invalid_id,
+            lod0.screen_threshold > 0.f ? lod0.screen_threshold : 0.5f, cfg, out, slots);
+        return;
     }
 
     // ---- Phase 2: per-mesh LOD generation ------------------------------

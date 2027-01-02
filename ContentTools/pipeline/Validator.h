@@ -33,6 +33,19 @@ struct ValidationReport {
     // the total lightmap UV vertex count across them. Zero for legacy blobs.
     u32                         lightmap_uv_mesh_count{0};
     u32                         lightmap_uv_coord_count{0};
+
+    // Offline ClusterGroup DAG + 4-way BVH audit stats ("CDAG" section).
+    u32                         cluster_dag_mesh_count{0};
+    u32                         cluster_dag_node_count{0};
+    u32                         cluster_dag_group_count{0};
+    u32                         cluster_dag_cluster_count{0};
+    u32                         cluster_dag_max_depth{0};
+    u32                         cluster_dag_errors{0};
+    // Leaf-cluster vertex-slot audit: fixed 384 slots vs 5-bucket indirect draw.
+    u32                         cluster_dag_leaf_bucket_counts[5]{};
+    u64                         cluster_dag_leaf_actual_verts{0};
+    u64                         cluster_dag_leaf_fixed384_verts{0};
+    u64                         cluster_dag_leaf_bucketed_verts{0};
 };
 
 // Validate a scene_data.buffer. Returns true if no errors (warnings allowed).

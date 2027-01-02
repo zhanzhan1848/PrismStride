@@ -1,4 +1,5 @@
 #pragma once
+#include "ClusterDagTypes.h"
 #include "CommonHeaders.h"
 #include "RHITypes.h"
 // IWYU：本头直接使用 utl::vector——此前依赖其他 TU 的传递包含，
@@ -93,7 +94,7 @@ namespace prism::graphics::rhi
         void SetCookedElementsType(u32 type) {
             // The upper nibble describes UVs, cards, signed SDF and the
             // packed tangent basis. It is not part of the vertex layout.
-            elements_type = type & ~0xf0u;
+            elements_type = type & ~0x1f0u;
             has_tangent_frame = (type & 0x80u) != 0;
         }
         
@@ -128,6 +129,7 @@ namespace prism::graphics::rhi
         // T4.2 离线 card bake（blob "CDBK" 尾段，elements_type 0x20 旗标）。
         // 空 = 无烘焙数据，SurfaceCache CardGenerator 走 AABB fallback。
         RHICardBakeData card_bake;
+        RHIClusterDagData cluster_dag;
     };
 
     // [SC per-mesh 计划 P0 身份契约] 计算 geometry/layout 双摘要并写入

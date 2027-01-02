@@ -286,11 +286,14 @@ bool ReadNextPackedMesh(const u8*& cursor_in, const u8* end, PackedMeshView& out
         (out.elements_type & elements::elements_type::sdf_signed_flag) != 0;
     out.has_tangent_frame =
         (out.elements_type & elements::elements_type::tangent_frame_flag) != 0;
+    const bool has_cluster_dag =
+        (out.elements_type & elements::elements_type::cluster_dag_flag) != 0;
     out.elements_type = (elements::elements_type::type)
         (out.elements_type & ~(elements::elements_type::lightmap_uv_flag |
                                elements::elements_type::card_bake_flag |
                                elements::elements_type::sdf_signed_flag |
-                               elements::elements_type::tangent_frame_flag));
+                               elements::elements_type::tangent_frame_flag |
+                               elements::elements_type::cluster_dag_flag));
 
     // Buffers
     if (!c.read_bytes(out.position_buffer, (size_t)12 * out.num_vertices)) {
@@ -493,6 +496,106 @@ bool ReadNextPackedMesh(const u8*& cursor_in, const u8* end, PackedMeshView& out
         }
         out.card_bake_surfel_count = surfel_count;
         out.card_bake_surfels = reinterpret_cast<const card_bake::surfel*>(surfel_bytes);
+    }
+
+    // Offline ClusterGroup DAG + 4-way BVH ("CDAG" v1).
+    out.cluster_dag_version         = 0;
+    out.cluster_dag_flags           = 0;
+    out.cluster_dag_max_depth       = 0;
+    out.cluster_dag_geometry_digest = 0;
+    for (int k = 0; k < 3; ++k) {
+        out.cluster_dag_aabb_min[k] = 0.f;
+        out.cluster_dag_aabb_max[k] = 0.f;
+    }
+    for (u32 b = 0; b < cluster_dag::kTriBucketCount; ++b) {
+        out.cluster_dag_tri_buckets[b] = 0u;
+    }
+    out.cluster_dag_node_count     = 0;
+    out.cluster_dag_nodes          = nullptr;
+    out.cluster_dag_group_count    = 0;
+    out.cluster_dag_groups         = nullptr;
+    out.cluster_dag_cluster_count  = 0;
+    out.cluster_dag_clusters       = nullptr;
+    out.cluster_dag_vertex_count   = 0;
+    out.cluster_dag_vertices       = nullptr;
+    out.cluster_dag_triangle_bytes = 0;
+    out.cluster_dag_triangles      = nullptr;
+    if (has_cluster_dag) {
+        if (!c.expect_magic(cluster_dag::kClusterDagMagic)) {
+            errors.emplace_back(ErrorReport{Severity::Error, "blob_read.missing_cdag",
+                "blob_read: cluster_dag_flag set but CDAG magic missing", "blob_read"});
+            return false;
+        }
+        u32 version = 0, section_bytes = 0;
+        if (!c.read_u32(version) || !c.read_u32(section_bytes)) {
+            errors.emplace_back(ErrorReport{Severity::Error, "blob_read.truncated_cdag_header",
+                "blob_read: truncated at CDAG version/size", "blob_read"});
+            return false;
+        }
+        const u8* payload_start = c.p;
+        if (section_bytes > static_cast<size_t>(end - payload_start)) {
+            errors.emplace_back(ErrorReport{Severity::Error, "blob_read.truncated_cdag_payload",
+                "blob_read: CDAG section_byte_size exceeds remaining buffer", "blob_read"});
+            return false;
+        }
+        const u8* payload_end = payload_start + section_bytes;
+
+        if (version != cluster_dag::kClusterDagVersion) {
+            out.cluster_dag_version = version;
+            c.p = payload_end;
+        } else {
+            u32 flags = 0, max_depth = 0;
+            u32 node_count = 0, group_count = 0, cluster_count = 0;
+            u32 vert_count = 0, tri_bytes = 0;
+            const u8* digest_ptr = nullptr;
+            const u8* aabb_ptr   = nullptr;
+            const u8* bucket_ptr = nullptr;
+            if (!c.read_u32(flags) || !c.read_u32(max_depth) ||
+                !c.read_u32(node_count) || !c.read_u32(group_count) ||
+                !c.read_u32(cluster_count) || !c.read_u32(vert_count) ||
+                !c.read_u32(tri_bytes) ||
+                !c.read_bytes(digest_ptr, sizeof(u64)) ||
+                !c.read_bytes(aabb_ptr, sizeof(f32) * 6) ||
+                !c.read_bytes(bucket_ptr, sizeof(u32) * cluster_dag::kTriBucketCount)) {
+                errors.emplace_back(ErrorReport{Severity::Error, "blob_read.truncated_cdag_counts",
+                    "blob_read: truncated at CDAG counts/meta", "blob_read"});
+                return false;
+            }
+            const u8* nodes_ptr = nullptr;
+            const u8* groups_ptr = nullptr;
+            const u8* clusters_ptr = nullptr;
+            const u8* verts_ptr = nullptr;
+            const u8* tris_ptr = nullptr;
+            if ((node_count > 0 && !c.read_bytes(nodes_ptr, (size_t)node_count * sizeof(cluster_dag::PackedHierarchyNode))) ||
+                (group_count > 0 && !c.read_bytes(groups_ptr, (size_t)group_count * sizeof(cluster_dag::ClusterGroupWire))) ||
+                (cluster_count > 0 && !c.read_bytes(clusters_ptr, (size_t)cluster_count * sizeof(cluster_dag::DagClusterWire))) ||
+                (vert_count > 0 && !c.read_bytes(verts_ptr, (size_t)vert_count * sizeof(u32))) ||
+                (tri_bytes > 0 && !c.read_bytes(tris_ptr, (size_t)tri_bytes * sizeof(u8))) ||
+                c.p != payload_end) {
+                errors.emplace_back(ErrorReport{Severity::Error, "blob_read.bad_cdag_body",
+                    "blob_read: CDAG array lengths mismatch section_byte_size", "blob_read"});
+                return false;
+            }
+
+            out.cluster_dag_version = version;
+            out.cluster_dag_flags   = flags;
+            out.cluster_dag_max_depth = max_depth;
+            std::memcpy(&out.cluster_dag_geometry_digest, digest_ptr, sizeof(u64));
+            std::memcpy(out.cluster_dag_aabb_min, aabb_ptr, sizeof(f32) * 3);
+            std::memcpy(out.cluster_dag_aabb_max, aabb_ptr + sizeof(f32) * 3, sizeof(f32) * 3);
+            std::memcpy(out.cluster_dag_tri_buckets, bucket_ptr,
+                        sizeof(u32) * cluster_dag::kTriBucketCount);
+            out.cluster_dag_node_count     = node_count;
+            out.cluster_dag_nodes          = reinterpret_cast<const cluster_dag::PackedHierarchyNode*>(nodes_ptr);
+            out.cluster_dag_group_count    = group_count;
+            out.cluster_dag_groups         = reinterpret_cast<const cluster_dag::ClusterGroupWire*>(groups_ptr);
+            out.cluster_dag_cluster_count  = cluster_count;
+            out.cluster_dag_clusters       = reinterpret_cast<const cluster_dag::DagClusterWire*>(clusters_ptr);
+            out.cluster_dag_vertex_count   = vert_count;
+            out.cluster_dag_vertices       = reinterpret_cast<const u32*>(verts_ptr);
+            out.cluster_dag_triangle_bytes = tri_bytes;
+            out.cluster_dag_triangles      = tris_ptr;
+        }
     }
 
     cursor_in = c.p;

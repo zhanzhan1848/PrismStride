@@ -12,7 +12,7 @@
 // must keep the buffer alive for the view's lifetime.
 
 #include "ToolsCommon.h"
-#include "../Engine/Utilities/IOStream.h"
+#include "../../Engine/Utilities/IOStream.h"
 #include "Geometry.h"
 #include "common/PipelineTypes.h"
 #include "common/ErrorReport.h"
@@ -62,6 +62,26 @@ struct PackedMeshView {
     // signed distance (pack_float<16>(dist + max_dim, 0, 2*max_dim)).
     bool                        sdf_signed{false};
     bool                        has_tangent_frame{false};
+
+    // Offline ClusterGroup DAG + 4-way BVH (elements_type::cluster_dag_flag).
+    // Zero-copy pointers into the source buffer; zero/null when absent.
+    u32                                      cluster_dag_version{0};
+    u32                                      cluster_dag_flags{0};
+    u32                                      cluster_dag_max_depth{0};
+    u64                                      cluster_dag_geometry_digest{0};
+    f32                                      cluster_dag_aabb_min[3]{0.f, 0.f, 0.f};
+    f32                                      cluster_dag_aabb_max[3]{0.f, 0.f, 0.f};
+    u32                                      cluster_dag_tri_buckets[cluster_dag::kTriBucketCount]{};
+    u32                                      cluster_dag_node_count{0};
+    const cluster_dag::PackedHierarchyNode*  cluster_dag_nodes{nullptr};
+    u32                                      cluster_dag_group_count{0};
+    const cluster_dag::ClusterGroupWire*     cluster_dag_groups{nullptr};
+    u32                                      cluster_dag_cluster_count{0};
+    const cluster_dag::DagClusterWire*       cluster_dag_clusters{nullptr};
+    u32                                      cluster_dag_vertex_count{0};
+    const u32*                               cluster_dag_vertices{nullptr};
+    u32                                      cluster_dag_triangle_bytes{0};
+    const u8*                                cluster_dag_triangles{nullptr};
 
     // SDF data is shallow-copied; reader does NOT walk into sdf.data/voxels/
     // vector_field arrays because Phase 1 validation doesn't need them.

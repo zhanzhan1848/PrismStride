@@ -31,6 +31,7 @@
 #include "modules/uvatlas/UvAtlas.h"
 #include "modules/lod/Lod.h"
 #include "modules/meshlet/Meshlet.h"
+#include "modules/cluster_dag/ClusterDag.h"
 #include "modules/collision/Collision.h"
 
 namespace prism::tools::pipeline {
@@ -60,6 +61,10 @@ struct Config {
     // the (heavy) SDF payload is NOT persisted into pm.sdf; only the tiny
     // card section ships.
     bool                    enable_card_bake{false};
+    // Offline ClusterGroup DAG + 4-way BVH ("CDAG" trailing section, LOD 0 only).
+    // Default false so existing cooks remain byte-identical.
+    bool                    enable_cluster_dag{false};
+    bool                    merge_dag_materials{false};
 
     // Minimum vertex count for LOD generation per mesh. Meshes with fewer
     // vertices are too simple to benefit from LOD (simplifying a 50-vertex
@@ -75,6 +80,7 @@ struct Config {
     uvatlas::Params         uvatlas_params;
     lod::Params             lod_params;
     meshlet::Params         meshlet_params;
+    cluster_dag::Params     cluster_dag_params;
     collision::Params       collision_params;
     sdf::Params             sdf_params;
 };

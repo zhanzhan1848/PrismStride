@@ -226,6 +226,19 @@ size_t GetPackedMeshSize(const PackedMesh& pm) {
         size += sizeof(u32) + pm.card_bake.cards.size() * sizeof(card_bake::card);
         size += sizeof(u32) + pm.card_bake.surfels.size() * sizeof(card_bake::surfel);
     }
+    // Offline ClusterGroup DAG + 4-way BVH section (only when present).
+    if (!pm.cluster_dag.empty()) {
+        size += sizeof(u32) * 3;                          // magic + version + section_byte_size
+        size += sizeof(u32) * 7;                          // flags, max_depth, 5 counts
+        size += sizeof(u64);                              // geometry_digest
+        size += sizeof(f32) * 6;                          // mesh_aabb_min[3] + mesh_aabb_max[3]
+        size += sizeof(u32) * cluster_dag::kTriBucketCount; // tri_bucket_counts[5]
+        size += pm.cluster_dag.nodes.size() * sizeof(cluster_dag::PackedHierarchyNode);
+        size += pm.cluster_dag.groups.size() * sizeof(cluster_dag::ClusterGroupWire);
+        size += pm.cluster_dag.clusters.size() * sizeof(cluster_dag::DagClusterWire);
+        size += pm.cluster_dag.cluster_vertices.size() * sizeof(u32);
+        size += pm.cluster_dag.cluster_triangles.size() * sizeof(u8);
+    }
     return size;
 }
 
@@ -244,10 +257,13 @@ void Serialize(const PackedMesh& pm, utl::blob_stream_writer& blob) {
     // packed (metadata only — no extra section). pm.elements_type itself
     // stays canonical.
     const u32 blob_elements_type = (u32)pm.elements_type |
+        // Preserve the pre-CDAG writer byte-for-byte on the legacy path.
+        (!pm.cluster_dag.empty() && pm.elements_type == elements_type::static_normal_texture ? (u32)elements_type::tangent_frame_flag : 0u) |
         (pm.lightmap_uvs.empty() ? 0u : (u32)elements::elements_type::lightmap_uv_flag) |
         (pm.card_bake.cards.empty() ? 0u : (u32)elements::elements_type::card_bake_flag) |
         ((pm.sdf.data.empty() || !pm.sdf.signed_encoding) ? 0u
-            : (u32)elements::elements_type::sdf_signed_flag);
+            : (u32)elements::elements_type::sdf_signed_flag) |
+        (pm.cluster_dag.empty() ? 0u : (u32)elements::elements_type::cluster_dag_flag);
     blob.write(blob_elements_type);
     const u32 num_vertices = (u32)(pm.position_buffer.size() / 12);
     blob.write(num_vertices);
@@ -339,6 +355,59 @@ void Serialize(const PackedMesh& pm, utl::blob_stream_writer& blob) {
         if (!pm.card_bake.surfels.empty()) {
             blob.write((const u8*)pm.card_bake.surfels.data(),
                        pm.card_bake.surfels.size() * sizeof(card_bake::surfel));
+        }
+    }
+
+    // Offline ClusterGroup DAG + 4-way BVH: written only when present, so
+    // meshes with enable_cluster_dag=false serialize byte-identically.
+    if (!pm.cluster_dag.empty()) {
+        const auto& dag = pm.cluster_dag;
+        const size_t payload_bytes =
+            sizeof(u32) * 7 +
+            sizeof(u64) +
+            sizeof(f32) * 6 +
+            sizeof(u32) * cluster_dag::kTriBucketCount +
+            dag.nodes.size() * sizeof(cluster_dag::PackedHierarchyNode) +
+            dag.groups.size() * sizeof(cluster_dag::ClusterGroupWire) +
+            dag.clusters.size() * sizeof(cluster_dag::DagClusterWire) +
+            dag.cluster_vertices.size() * sizeof(u32) +
+            dag.cluster_triangles.size() * sizeof(u8);
+
+        blob.write(cluster_dag::kClusterDagMagic);
+        blob.write(cluster_dag::kClusterDagVersion);
+        blob.write((u32)payload_bytes);
+        blob.write(dag.flags);
+        blob.write(dag.max_depth);
+        blob.write((u32)dag.nodes.size());
+        blob.write((u32)dag.groups.size());
+        blob.write((u32)dag.clusters.size());
+        blob.write((u32)dag.cluster_vertices.size());
+        blob.write((u32)dag.cluster_triangles.size());
+        blob.write(dag.geometry_digest);
+        blob.write((const u8*)dag.mesh_aabb_min, sizeof(f32) * 3);
+        blob.write((const u8*)dag.mesh_aabb_max, sizeof(f32) * 3);
+        blob.write((const u8*)dag.tri_bucket_counts,
+                   sizeof(u32) * cluster_dag::kTriBucketCount);
+
+        if (!dag.nodes.empty()) {
+            blob.write((const u8*)dag.nodes.data(),
+                       dag.nodes.size() * sizeof(cluster_dag::PackedHierarchyNode));
+        }
+        if (!dag.groups.empty()) {
+            blob.write((const u8*)dag.groups.data(),
+                       dag.groups.size() * sizeof(cluster_dag::ClusterGroupWire));
+        }
+        if (!dag.clusters.empty()) {
+            blob.write((const u8*)dag.clusters.data(),
+                       dag.clusters.size() * sizeof(cluster_dag::DagClusterWire));
+        }
+        if (!dag.cluster_vertices.empty()) {
+            blob.write((const u8*)dag.cluster_vertices.data(),
+                       dag.cluster_vertices.size() * sizeof(u32));
+        }
+        if (!dag.cluster_triangles.empty()) {
+            blob.write((const u8*)dag.cluster_triangles.data(),
+                       dag.cluster_triangles.size() * sizeof(u8));
         }
     }
 }

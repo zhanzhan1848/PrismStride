@@ -3,7 +3,7 @@
 #include "meshoptimizer.h"
 
 #include <algorithm>
-#include <cfloat>
+#include <cassert>
 #include <cmath>
 #include <cstring>
 #include <map>
@@ -20,6 +20,7 @@ struct LodBounds {
 
 struct BuildCluster {
     u32              material_slot{};
+    u32              vertex_count{0};
     std::vector<u32> indices;        // triangle list referencing mesh positions
     int              refined{-1};    // finer group id, or -1 for original leaf geometry
     bool             sloppy{false};  // produced by sloppy fallback
@@ -118,6 +119,7 @@ std::vector<BuildCluster> clusterize_triangles(const Params& params,
                 &raw_triangles[ml.triangle_offset],
                 ml.triangle_count, ml.vertex_count);
         }
+        out[i].vertex_count = ml.vertex_count;
         out[i].indices.resize(static_cast<size_t>(ml.triangle_count) * 3u);
         for (size_t j = 0; j < out[i].indices.size(); ++j) {
             out[i].indices[j] = raw_vertices[ml.vertex_offset + raw_triangles[ml.triangle_offset + j]];
@@ -407,6 +409,7 @@ u32 emit_group(const ProcessableMesh& mesh,
                                 (is_terminal ? kClusterFlagTerminal : 0u) |
                                 (src.sloppy ? kClusterFlagSloppyFallback : 0u) |
                                 ((bucket << kClusterTriBucketShift) & kClusterTriBucketMask);
+        ++out.tri_bucket_counts[bucket];
         wire.bounds_center[0] = mb.center[0];
         wire.bounds_center[1] = mb.center[1];
         wire.bounds_center[2] = mb.center[2];
@@ -451,11 +454,17 @@ f32 ComputeProjectedError(const f32 center[3], f32 radius, f32 error,
     return (error / denom) * (proj_y * 0.5f);
 }
 
+f32 ComputeOrthoProjectedError(f32 error, f32 world_units_per_texel) noexcept {
+    if (error >= FLT_MAX * 0.5f) return FLT_MAX;
+    if (error <= 0.f) return 0.f;
+    const f32 denom = world_units_per_texel > 1e-7f ? world_units_per_texel : 1e-7f;
+    return error / denom;
+}
+
 bool Run(const ProcessableMesh& m, const Params& params,
          ClusterDagData& out,
          utl::vector<ErrorReport>& errors,
-         const std::vector<u32>& triangle_slots,
-         std::span<const u32> ordered_meshlet_sizes) {
+         const std::vector<u32>& triangle_slots) {
     out = ClusterDagData{};
 
     if (m.positions.empty() || m.indices.size() < 3u) {
@@ -533,25 +542,7 @@ bool Run(const ProcessableMesh& m, const Params& params,
     // Step 1: initial leaf clusterization.
     std::vector<BuildCluster> pool;
     std::vector<u32> seam_vertices;
-    if (!ordered_meshlet_sizes.empty()) {
-        if (multi || clean_indices.size() != m.indices.size()) return false;
-        size_t pos = 0;
-        for (size_t start = 0; start < ordered_meshlet_sizes.size(); start += 3) {
-            size_t count = 0;
-            for (size_t i = start; i < std::min(start + 3, ordered_meshlet_sizes.size()); ++i) {
-                const u32 n = ordered_meshlet_sizes[i];
-                if (!n || n > 21) return false;
-                count += 3 * n;
-            }
-            if (count > params.max_vertices || count > 3ull * params.max_triangles ||
-                count > clean_indices.size() - pos) return false;
-            auto& leaf = pool.emplace_back();
-            leaf.indices.assign(clean_indices.begin() + pos, clean_indices.begin() + pos + count);
-            leaf.material_slot = static_cast<u32>(start);
-            pos += count;
-        }
-        if (pos != clean_indices.size()) return false;
-    } else if (!multi) {
+    if (!multi) {
         pool = clusterize_triangles(params, m, clean_indices.data(), clean_indices.size());
         for (auto& c : pool) c.material_slot = m.material_idx == u32_invalid_id ? 0u : m.material_idx;
     } else {
@@ -660,7 +651,7 @@ bool Run(const ProcessableMesh& m, const Params& params,
             }
 
             for (auto& pc : parent_clusters) {
-                pc.material_slot = ordered_meshlet_sizes.empty() ? pool[grp.front()].material_slot : kInvalidRef;
+                pc.material_slot = pool[grp.front()].material_slot;
                 pc.refined    = static_cast<int>(refined_group_id);
                 pc.sloppy     = used_sloppy;
                 pc.lod_bounds = group_bounds;  // inherit conservative monotonic bounds
@@ -686,6 +677,44 @@ bool Run(const ProcessableMesh& m, const Params& params,
     }
 
     out.max_depth = depth;
+    out.flags = kDagBuildFlagGroupPages | (params.cluster_spatial ? kDagBuildFlagSpatial : 0u) |
+                (params.simplify_regularize ? kDagBuildFlagRegularize : 0u);
+
+    // Compute authoritative mesh local AABB + FNV-1a64 geometry digest so
+    // runtime culling, BLAS, and CardBake can reuse offline bounds/versions.
+    {
+        f32 lo[3] = { FLT_MAX,  FLT_MAX,  FLT_MAX};
+        f32 hi[3] = {-FLT_MAX, -FLT_MAX, -FLT_MAX};
+        for (const auto& p : m.positions) {
+            if (p.x < lo[0]) lo[0] = p.x;
+            if (p.y < lo[1]) lo[1] = p.y;
+            if (p.z < lo[2]) lo[2] = p.z;
+            if (p.x > hi[0]) hi[0] = p.x;
+            if (p.y > hi[1]) hi[1] = p.y;
+            if (p.z > hi[2]) hi[2] = p.z;
+        }
+        for (int k = 0; k < 3; ++k) {
+            out.mesh_aabb_min[k] = lo[k];
+            out.mesh_aabb_max[k] = hi[k];
+        }
+
+        auto fnv1a = [](const void* data, size_t bytes, u64 h) -> u64 {
+            const u8* p = static_cast<const u8*>(data);
+            for (size_t i = 0; i < bytes; ++i) {
+                h ^= static_cast<u64>(p[i]);
+                h *= 1099511628211ull;
+            }
+            return h;
+        };
+        u64 h = 14695981039346656037ull;
+        const u32 idx_count = static_cast<u32>(clean_indices.size());
+        h = fnv1a(&nv, sizeof(u32), h);
+        h = fnv1a(&idx_count, sizeof(u32), h);
+        h = fnv1a(m.positions.data(), m.positions.size() * sizeof(math::v3), h);
+        h = fnv1a(clean_indices.data(), clean_indices.size() * sizeof(u32), h);
+        out.geometry_digest = h;
+    }
+
     if (!Build4WayBvh(out, m, params.max_leaf_clusters_per_slot)) {
         ErrorReport r{Severity::Error, "cluster_dag.bvh_failed",
                       "cluster_dag: failed to build 4-way BVH", "cluster_dag"};

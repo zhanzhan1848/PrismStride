@@ -119,6 +119,10 @@ public struct AIAssetPipelineSettings
     // EnableSdf: the SDF payload is not persisted when only this is set.
     public byte EnableCardBake;
 
+    // -- Offline ClusterGroup DAG + 4-way BVH ("CDAG" trailing section) --
+    // Uses trailing alignment padding byte; ExpectedSizeBytes remains 216.
+    public byte EnableClusterDag;
+
     /// <summary>
     /// Asserts <see cref="Marshal.SizeOf{T}"/> matches the C++ struct size.
     /// A mismatch means the C# mirror has drifted from the C++ POD and

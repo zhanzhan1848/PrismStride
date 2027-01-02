@@ -82,6 +82,22 @@ private:
     size_t offset_;
 };
 
+// Consume a length-delimited optional section even if its contents are invalid,
+// so the next mesh starts at the same offset as in the hierarchy pre-scan.
+void ReadClusterDag(BlobReader& reader, rhi::RHIClusterDagData& dag, u32 vertices) {
+    const auto* cursor = static_cast<const u8*>(reader.GetCurrentPtr());
+    if (reader.Remaining() >= 12) {
+        const auto bytes = ReadPackedValue<u32>(cursor + 8);
+        if (bytes <= reader.Remaining() - 12) {
+            reader.Skip(12 + static_cast<size_t>(bytes));
+            if (rhi::ParseClusterDagSection(cursor, static_cast<const u8*>(reader.GetCurrentPtr()),
+                                            &dag, {}, 0, vertices) && dag.HasDag()) return;
+        }
+    }
+    dag = {};
+    PRIMAL_LOG_STREAM(Warn, "Scene") << "Invalid CDAG, using meshlets";
+}
+
 // Helper for alignment
 // inline u32 align_up(u32 s, u32 a) { return (s + a - 1) & ~(a - 1); }
 
@@ -608,6 +624,8 @@ utl::vector<SceneDataMeshInfo> SceneDataAdapter::LoadRenderItemData(rhi::RHIDevi
              const bool hasCardBake = (elementsType & 0x20) != 0;
              // T4.3: bit 0x40 = SDF data is signed-distance packed.
              const bool hasSdfSigned = (elementsType & 0x40) != 0;
+             // Offline ClusterGroup DAG + 4-way BVH ("CDAG" v1) section.
+             const bool hasClusterDag = (elementsType & rhi::kClusterDagFlag) != 0;
              (void)primitiveTopology;
 
              
@@ -861,6 +879,8 @@ utl::vector<SceneDataMeshInfo> SceneDataAdapter::LoadRenderItemData(rhi::RHIDevi
                      meshAsset.card_bake.surfels.clear();
                  }
              }
+
+             if (hasClusterDag) ReadClusterDag(reader, meshAsset.cluster_dag, vertexCount);
 
              // Pipeline format LOD filtering: the pipeline model contains
              // multiple LODs per mesh (lodId 0xFFFFFFFF=LOD0, 1=LOD1, etc).
@@ -1433,6 +1453,8 @@ ImportedResources SceneDataAdapter::ImportResources(const void* data, u32 size) 
             const bool hasLightmapUV = (elementsType & 0x10) != 0;
             // T4.2: bit 0x20 flags the card bake ("CDBK") section.
             const bool hasCardBake = (elementsType & 0x20) != 0;
+            // T4.3: bit 0x40 = SDF data signed-distance encoding.
+            const bool hasClusterDag = (elementsType & rhi::kClusterDagFlag) != 0;
 
             u32 positionSize = 12 * vertexCount;
             u32 elementBufferSize = elementSize * vertexCount;
@@ -1599,6 +1621,8 @@ ImportedResources SceneDataAdapter::ImportResources(const void* data, u32 size) 
                 }
             }
 
+            if (hasClusterDag) ReadClusterDag(reader, meshAsset.cluster_dag, vertexCount);
+
             id::id_type meshId = content::register_mesh_asset(meshAsset);
 
             ImportedResources::MeshEntry entry;
@@ -1762,6 +1786,7 @@ utl::vector<SceneDataMeshInfo> SceneDataAdapter::LoadPipelineFormat(
             // does not parse SDF sections — masked off for canonical type only.
             const bool hasSdfSigned = (elemType & 0x40) != 0;
             (void)hasSdfSigned;
+            const bool hasClusterDag = (elemType & rhi::kClusterDagFlag) != 0;
             u32 vertCount = readU32();
             u32 idxSize = readU32();
             u32 idxCount = readU32();
@@ -1900,6 +1925,9 @@ utl::vector<SceneDataMeshInfo> SceneDataAdapter::LoadPipelineFormat(
                 }
             }
 
+            rhi::RHIClusterDagData parsedClusterDag;
+            if (hasClusterDag) ReadClusterDag(reader, parsedClusterDag, vertCount);
+
             if (baseLodOnly && lodId != 0 && lodId != u32_invalid_id) continue;
             // --- Create RenderMesh (same as old parser) ---
             // Interleave position + element data into TARGET_VERTEX_STRIDE.
@@ -1932,6 +1960,7 @@ utl::vector<SceneDataMeshInfo> SceneDataAdapter::LoadPipelineFormat(
             meshAsset.SetCookedElementsType(elemType);
             meshAsset.card_bake.cards = std::move(bakedCards);
             meshAsset.card_bake.surfels = std::move(bakedSurfels);
+            meshAsset.cluster_dag = std::move(parsedClusterDag);
             meshAsset.position_buffer.resize(posSize);
             memcpy(meshAsset.position_buffer.data(), posPtr, posSize);
             meshAsset.element_buffer.resize(elemBufSize);

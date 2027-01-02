@@ -250,8 +250,10 @@ int run_pipeline(int argc, char* argv[]) {
                      "[--repair] [--remesh] [--subdivide] [--uvatlas] "
                      "[--uvatlas-lightmap] "
                      "[--repair-normal-signs] [--no-lod] [--no-meshlet] [--collision] "
-                     "[--lod-ratio <f>] [--gi-data]\n"
+                     "[--lod-ratio <f>] [--gi-data] [--cluster-dag]\n"
                      "  --gi-data: bake per-mesh signed SDF and surface cards for world-space GI\n"
+                     "  --cluster-dag-materials: join compatible parts of one static object into one CDAG (no discrete LODs)\n"
+                     "  --cluster-dag: build offline ClusterGroup DAG + 4-way BVH ('CDAG' section)\n"
                      "  Input formats: .fbx .obj .gltf .glb (glTF 2.0, plain — no Draco)\n"
                      "  Subdivide:    --subdivide-levels N (default 1)\n"
                      "                --subdivide-scheme loop|catmull (default loop)\n"
@@ -313,6 +315,11 @@ int run_pipeline(int argc, char* argv[]) {
             params.enable_sdf = 1;
             params.enable_card_bake = 1;
         }
+        else if (arg == "--cluster-dag-materials") {
+            params.enable_cluster_dag = 2;
+            params.enable_lod = 0;
+        }
+        else if (arg == "--cluster-dag") { if (!params.enable_cluster_dag) params.enable_cluster_dag = 1; }
         else if (arg == "--derive")     params.enable_derive = 1;
         else if (arg == "--no-auto-derive") params.auto_derive_after_subdivide = 0;
         else if (arg == "--lod-ratio" && i + 1 < argc) {
@@ -391,7 +398,7 @@ int run_pipeline(int argc, char* argv[]) {
         std::cerr << "ProcessAIAsset produced empty result.\n";
         return 1;
     }
-    if (!write_file(output_file, data)) {
+    if ((params.enable_cluster_dag == 2 && params.validation_errors) || !write_file(output_file, data)) {
         std::free(data.buffer);
         return 1;
     }
@@ -427,6 +434,34 @@ int run_validate(int argc, char* argv[]) {
     // A9 Lightmap UV sidecar (0/0 for legacy blobs).
     std::cout << "Lightmap meshes:  " << report.lightmap_uv_mesh_count << "\n";
     std::cout << "Lightmap UVs:     " << report.lightmap_uv_coord_count << "\n";
+    // Offline ClusterGroup DAG + 4-way BVH audit stats.
+    if (report.cluster_dag_mesh_count > 0) {
+        std::cout << "ClusterDAG meshes:" << report.cluster_dag_mesh_count << "\n";
+        std::cout << "  BVH 4-way nodes:" << report.cluster_dag_node_count << "\n";
+        std::cout << "  Cluster groups: " << report.cluster_dag_group_count << "\n";
+        std::cout << "  DAG clusters:   " << report.cluster_dag_cluster_count << "\n";
+        std::cout << "  Max DAG depth:  " << report.cluster_dag_max_depth << "\n";
+        std::cout << "  Leaf tri buckets (<=8/16/32/64/128): "
+                  << report.cluster_dag_leaf_bucket_counts[0] << "/"
+                  << report.cluster_dag_leaf_bucket_counts[1] << "/"
+                  << report.cluster_dag_leaf_bucket_counts[2] << "/"
+                  << report.cluster_dag_leaf_bucket_counts[3] << "/"
+                  << report.cluster_dag_leaf_bucket_counts[4] << "\n";
+        if (report.cluster_dag_leaf_fixed384_verts > 0) {
+            const double util_fixed = 100.0 * (double)report.cluster_dag_leaf_actual_verts /
+                                      (double)report.cluster_dag_leaf_fixed384_verts;
+            const double util_bkt   = 100.0 * (double)report.cluster_dag_leaf_actual_verts /
+                                      (double)report.cluster_dag_leaf_bucketed_verts;
+            const double saved_pct  = 100.0 * (1.0 - (double)report.cluster_dag_leaf_bucketed_verts /
+                                      (double)report.cluster_dag_leaf_fixed384_verts);
+            std::cout << "  VS slot audit:  actual=" << report.cluster_dag_leaf_actual_verts
+                      << " fixed384=" << report.cluster_dag_leaf_fixed384_verts
+                      << " (" << util_fixed << "% util) -> bucketed="
+                      << report.cluster_dag_leaf_bucketed_verts
+                      << " (" << util_bkt << "% util, -" << saved_pct << "% VS slots)\n";
+        }
+        std::cout << "  DAG errors:     " << report.cluster_dag_errors << "\n";
+    }
     std::cout << "Total errors:     " << report.total_errors << "\n";
     std::cout << "Total warnings:   " << report.total_warnings << "\n";
 

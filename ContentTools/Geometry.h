@@ -67,6 +67,7 @@ namespace prism::tools {
 				// Metadata only. Packed signs use bit 0 for handedness,
 				// bit 1 for normal Z and bit 2 for tangent Z.
 				tangent_frame_flag				= 0x80,
+				cluster_dag_flag = 0x100u,
 			};
 		};
 

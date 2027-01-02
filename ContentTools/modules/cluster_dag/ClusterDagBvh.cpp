@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <cfloat>
 #include <cmath>
+#include <cstring>
 #include <queue>
 #include <vector>
 
@@ -399,7 +400,7 @@ bool Build4WayBvh(ClusterDagData& dag, const ProcessableMesh& mesh,
     return true;
 }
 
-// CPU simulation of adaptive fanout (workgroup_size = 64, fanout = 4,
+// CPU simulation of UE 5.9 Adaptive Fanout (workgroup_size = 64, fanout = 4,
 // max_levels_per_dispatch = 3, default thread_budget = 6144 -> 96 groups).
 void Traverse4WayBvhAdaptive(const ClusterDagData& dag,
                              const f32 cam_pos[3], f32 proj_y, f32 z_near,
@@ -443,7 +444,7 @@ void Traverse4WayBvhAdaptive(const ClusterDagData& dag,
         ++dispatches;
         const u32 frontier_n = static_cast<u32>(frontier.size());
 
-        // Adaptive fanout depth selection (fanout=4, max 3 levels/dispatch):
+        // Adaptive fanout depth selection (mirrors UE 5.9: fanout=4, max 3 levels/dispatch):
         //   threads_per_node = thread_budget / frontier_n
         //   >= 64 -> descend 3 levels (4^3 = 64 threads/node)
         //   >= 16 -> descend 2 levels (4^2 = 16 threads/node)
@@ -474,6 +475,87 @@ void Traverse4WayBvhAdaptive(const ClusterDagData& dag,
                         ch.lod_center, ch.lod_radius, ch.max_parent_lod_error,
                         cam_pos, proj_y, z_near);
                     if (max_err <= error_threshold) continue;
+
+                    if (IsLeafChildRef(ch.child_ref)) {
+                        eval_leaf(ChildRefIndex(ch.child_ref), LeafChildRefCount(ch.child_ref));
+                    } else {
+                        sub_next.push_back(ChildRefIndex(ch.child_ref));
+                    }
+                }
+            }
+            sub_cur.swap(sub_next);
+        }
+
+        next_frontier = std::move(sub_cur);
+        frontier.swap(next_frontier);
+    }
+
+    if (out_dispatches) *out_dispatches = dispatches;
+    if (out_nodes_visited) *out_nodes_visited = nodes_visited;
+}
+
+void Traverse4WayBvhOrtho(const ClusterDagData& dag,
+                          f32 world_units_per_texel,
+                          f32 texel_error_threshold,
+                          u32 thread_budget,
+                          utl::vector<u32>& out_clusters,
+                          u32* out_dispatches,
+                          u32* out_nodes_visited) {
+    out_clusters.clear();
+    if (out_dispatches) *out_dispatches = 0u;
+    if (out_nodes_visited) *out_nodes_visited = 0u;
+    if (dag.nodes.empty()) return;
+
+    std::vector<u32> frontier;
+    std::vector<u32> next_frontier;
+    frontier.push_back(0u);
+
+    u32 dispatches = 0u;
+    u32 nodes_visited = 0u;
+
+    auto eval_leaf = [&](u32 first_cluster, u32 count) {
+        for (u32 ci = first_cluster; ci < first_cluster + count; ++ci) {
+            const DagClusterWire& c = dag.clusters[ci];
+            const ClusterGroupWire& self_g = dag.groups[c.group_id];
+            const f32 parent_err = ComputeOrthoProjectedError(
+                self_g.simplified_error, world_units_per_texel);
+            if (parent_err <= texel_error_threshold) continue;
+            if (c.refined_group_id != kInvalidRef) {
+                const ClusterGroupWire& ref_g = dag.groups[c.refined_group_id];
+                const f32 self_err = ComputeOrthoProjectedError(
+                    ref_g.simplified_error, world_units_per_texel);
+                if (self_err > texel_error_threshold) continue;
+            }
+            out_clusters.push_back(ci);
+        }
+    };
+
+    while (!frontier.empty()) {
+        ++dispatches;
+        const u32 frontier_n = static_cast<u32>(frontier.size());
+        u32 levels_this_dispatch = 1u;
+        if (thread_budget > 0u) {
+            const u32 tpn = thread_budget / frontier_n;
+            if (tpn >= 64u)      levels_this_dispatch = 3u;
+            else if (tpn >= 16u) levels_this_dispatch = 2u;
+        }
+
+        std::vector<u32> sub_cur = std::move(frontier);
+        frontier.clear();
+        std::vector<u32> sub_next;
+
+        for (u32 step = 0; step < levels_this_dispatch && !sub_cur.empty(); ++step) {
+            sub_next.clear();
+            for (u32 node_idx : sub_cur) {
+                ++nodes_visited;
+                const PackedHierarchyNode& node = dag.nodes[node_idx];
+                for (u32 k = 0; k < kHierarchyFanout; ++k) {
+                    const PackedHierarchyChild& ch = node.children[k];
+                    if (IsEmptyChildRef(ch.child_ref)) continue;
+
+                    const f32 max_err = ComputeOrthoProjectedError(
+                        ch.max_parent_lod_error, world_units_per_texel);
+                    if (max_err <= texel_error_threshold) continue;
 
                     if (IsLeafChildRef(ch.child_ref)) {
                         eval_leaf(ChildRefIndex(ch.child_ref), LeafChildRefCount(ch.child_ref));

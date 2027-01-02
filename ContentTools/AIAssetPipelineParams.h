@@ -110,6 +110,9 @@ struct ai_asset_pipeline_params
     // but the heavy SDF payload is NOT persisted — only the tiny card
     // section ships. 0 = off; callers opt in.
     u8                          enable_card_bake;
+    // Offline ClusterGroup DAG + 4-way BVH ("CDAG" trailing section, LOD 0 only).
+    // Fits into trailing alignment padding (struct stays 216 bytes, synced with C# mirror).
+    u8                          enable_cluster_dag; // 1 per part, 2 single static multi-material DAG
 };
 
 static_assert(sizeof(ai_asset_pipeline_params) == 216,

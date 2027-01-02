@@ -214,6 +214,13 @@ namespace prism::content
                     return false;
             }
 
+            // Preserve the bounded envelope even for an unknown version or bad
+            // magic. The engine can then discard the optional data independently.
+            constexpr std::uint32_t cluster_dag_flag = 0x100u;
+            if (element_type & cluster_dag_flag) {
+                std::uint32_t bytes{};
+                if (!input.skip(8) || !input.read_u32(bytes) || !input.skip(bytes)) return false;
+            }
             record.end = input.offset;
             return true;
         }
@@ -545,6 +552,10 @@ namespace prism::content
                         set_error(error, "invalid lightmap uv sidecar");
                         return false;
                     }
+                }
+                if (element_type & 0x100u) {
+                    std::uint32_t bytes{};
+                    if (!input.skip(8) || !input.read_u32(bytes) || !input.skip(bytes)) return false;
                 }
             }
         }

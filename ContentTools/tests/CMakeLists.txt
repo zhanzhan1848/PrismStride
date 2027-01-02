@@ -638,3 +638,16 @@ if((APPLE AND FBX_SDK_FOUND) OR WIN32)
             ENVIRONMENT "DYLD_LIBRARY_PATH=${FSKEL_FBX_DIR}:$<TARGET_FILE_DIR:ContentTools>")
     endif()
 endif()
+
+add_executable(TestClusterDag TestClusterDag.cpp)
+target_include_directories(TestClusterDag PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/.. ${CMAKE_SOURCE_DIR}/Engine
+    ${CMAKE_SOURCE_DIR}/Engine/Common ${CMAKE_SOURCE_DIR}/third_party/meshoptimizer/src)
+target_compile_features(TestClusterDag PRIVATE cxx_std_20)
+target_link_libraries(TestClusterDag PRIVATE ContentTools contenttools_pipeline Engine)
+add_test(NAME TestClusterDag COMMAND TestClusterDag)
+set_target_properties(TestClusterDag PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/Tests/ContentTools)
+if(APPLE AND FBX_LIB_DEBUG)
+    set_tests_properties(TestClusterDag TestSceneBlobReader TestSceneBlobWriter PROPERTIES
+        ENVIRONMENT "DYLD_LIBRARY_PATH=$<TARGET_FILE_DIR:ContentTools>:${ASSET_PIPELINE_FBX_DIR}")
+endif()

@@ -3,7 +3,7 @@
 // Offline ClusterGroup DAG + 4-way BVH builder (meshoptimizer v1.0).
 //
 // Produces a crack-free hierarchical Cluster LOD DAG and a 4-way BVH
-// (PackedHierarchyNode) explicitly laid out for adaptive fanout
+// (PackedHierarchyNode) explicitly laid out for UE 5.9-style Adaptive Fanout
 // GPU traversal (workgroup_size = 64, fanout = 4, max_levels_per_dispatch = 3).
 //
 // All wire/GPU structs below use explicit fixed-width POD arrays (no platform
@@ -12,11 +12,13 @@
 #include "common/ProcessableMesh.h"
 #include "common/ErrorReport.h"
 
+#include <cfloat>
 #include <vector>
-#include <span>
 
 namespace prism::tools::cluster_dag {
 
+constexpr u32 kClusterDagMagic           = 0x47414443u;  // "CDAG"
+constexpr u32 kClusterDagVersion         = 1u;
 constexpr u32 kHierarchyFanout           = 4u;
 constexpr u32 kInvalidRef                = 0xFFFFFFFFu;
 constexpr u32 kMaxLeafClustersPerSlot    = 127u;         // 7-bit leaf count
@@ -26,10 +28,11 @@ constexpr u32 kClusterFlagTerminal       = 1u << 1;
 constexpr u32 kClusterFlagSloppyFallback = 1u << 2;
 
 // Precomputed triangle-count draw buckets to eliminate fixed 384-vertex-slot
-// waste.
+// waste (Bistro M6 finding: 23.19 ms -> 3.75 ms potential).
 // Stored in DagClusterWire::flags bits [10:8].
 constexpr u32 kTriBucketCount            = 5u;
 constexpr u32 kTriBucketMaxTris[kTriBucketCount]  = { 8u, 16u, 32u, 64u, 128u };
+constexpr u32 kTriBucketMaxVerts[kTriBucketCount] = { 24u, 48u, 96u, 192u, 384u };
 constexpr u32 kClusterTriBucketShift     = 8u;
 constexpr u32 kClusterTriBucketMask      = 0x7u << kClusterTriBucketShift;
 
@@ -45,6 +48,11 @@ inline constexpr u32 DecodeClusterTriBucket(u32 flags) noexcept {
     const u32 b = (flags & kClusterTriBucketMask) >> kClusterTriBucketShift;
     return b < kTriBucketCount ? b : (kTriBucketCount - 1u);
 }
+
+constexpr u32 kDagBuildFlagSpatial       = 1u << 0;
+constexpr u32 kDagBuildFlagRegularize    = 1u << 1;
+constexpr u32 kDagBuildFlagRtProfile     = 1u << 2;
+constexpr u32 kDagBuildFlagGroupPages    = 1u << 3; // v1 extension, no wire size change
 
 // Bit packing for PackedHierarchyChild::child_ref:
 //   bit 31      : is_leaf (1 = leaf cluster range, 0 = internal node index)
@@ -114,7 +122,7 @@ struct DagClusterWire {
 
     u32 group_id;          // 16..19  Owning ClusterGroupWire index (G_self)
     u32 refined_group_id;  // 20..23  Finer source group (G_refined), or kInvalidRef for leaves
-    u32 material_slot;     // 24..27  Material index or PDG1 leaf anchor
+    u32 material_slot;     // 24..27  Submesh material index (Phase 2 multi-material ready)
     u32 flags;             // 28..31  kClusterFlag*
 
     f32 bounds_center[3];  // 32..43  Tight geometric bounding sphere center (culling)
@@ -129,8 +137,16 @@ struct DagClusterWire {
 static_assert(sizeof(DagClusterWire) == 80, "DagClusterWire wire size drift");
 
 // Complete offline ClusterGroup DAG + 4-way BVH payload for one mesh.
+// Carries authoritative geometry_digest + mesh local AABB + triangle-bucket
+// histogram so runtime culling, shadow cascades, BLAS, and CardBake share one
+// source of truth instead of rebuilding duplicate bounds/digests.
 struct ClusterDagData {
+    u32                                 flags{0};
     u32                                 max_depth{0};
+    u64                                 geometry_digest{0};
+    f32                                 mesh_aabb_min[3]{0.f, 0.f, 0.f};
+    f32                                 mesh_aabb_max[3]{0.f, 0.f, 0.f};
+    u32                                 tri_bucket_counts[kTriBucketCount]{};
     utl::vector<PackedHierarchyNode>    nodes;
     utl::vector<ClusterGroupWire>       groups;
     utl::vector<DagClusterWire>         clusters;
@@ -178,17 +194,16 @@ struct Params {
 f32 ComputeProjectedError(const f32 center[3], f32 radius, f32 error,
                           const f32 cam_pos[3], f32 proj_y, f32 z_near) noexcept;
 
+// Orthographic projection error (in shadow texels) for directional CSM cascades:
+// world_units_per_texel = cascade_world_extent / shadow_map_resolution.
+f32 ComputeOrthoProjectedError(f32 error, f32 world_units_per_texel) noexcept;
+
 // Build the ClusterGroup DAG and 4-way BVH for `m`.
 // Returns false with Warning/Error in `errors` on empty or invalid input.
-// For a single-material Player sidecar, ordered_meshlet_sizes holds triangle
-// counts in MSHL order. The sidecar repurposes material_slot as its stable
-// draw anchor. All parent slots use kInvalidRef. Non-sidecar callers still use the
-// original material fields.
 bool Run(const ProcessableMesh& m, const Params& params,
          ClusterDagData& out,
          utl::vector<ErrorReport>& errors,
-         const std::vector<u32>& triangle_slots = {},
-         std::span<const u32> ordered_meshlet_sizes = {});
+         const std::vector<u32>& triangle_slots = {});
 
 // Build (or rebuild) `dag.nodes` as a BFS-ordered 4-way BVH over `dag.groups`
 // and `dag.clusters`. Called automatically by Run().
@@ -201,7 +216,7 @@ void ExtractDagCutLinear(const ClusterDagData& dag,
                          f32 error_threshold,
                          utl::vector<u32>& out_clusters);
 
-// CPU simulation of adaptive fanout 4-way BVH traversal
+// CPU simulation of UE 5.9 Adaptive Fanout 4-way BVH traversal
 // (workgroup_size = 64, fanout = 4, max_levels_per_dispatch = 3).
 // Must produce the exact same cluster set as ExtractDagCutLinear.
 void Traverse4WayBvhAdaptive(const ClusterDagData& dag,
@@ -211,5 +226,15 @@ void Traverse4WayBvhAdaptive(const ClusterDagData& dag,
                              utl::vector<u32>& out_clusters,
                              u32* out_dispatches = nullptr,
                              u32* out_nodes_visited = nullptr);
+
+// Orthographic (CSM shadow cascade) 4-way BVH traversal selecting per-cascade
+// clusters and LOD independently by shadow texel error threshold.
+void Traverse4WayBvhOrtho(const ClusterDagData& dag,
+                          f32 world_units_per_texel,
+                          f32 texel_error_threshold,
+                          u32 thread_budget,
+                          utl::vector<u32>& out_clusters,
+                          u32* out_dispatches = nullptr,
+                          u32* out_nodes_visited = nullptr);
 
 }  // namespace prism::tools::cluster_dag

@@ -147,6 +147,7 @@ add_subdirectory(modules/subdivide)
 add_subdirectory(modules/uvatlas)
 add_subdirectory(modules/lod)
 add_subdirectory(modules/meshlet)
+add_subdirectory(modules/cluster_dag)
 add_subdirectory(modules/collision)
 add_subdirectory(modules/derive_attributes)
 
@@ -163,6 +164,7 @@ target_link_libraries(${PROJECT_NAME} PRIVATE
     contenttools_uvatlas
     contenttools_lod
     contenttools_meshlet
+    contenttools_cluster_dag
     contenttools_collision
     contenttools_derive
     contenttools_pipeline

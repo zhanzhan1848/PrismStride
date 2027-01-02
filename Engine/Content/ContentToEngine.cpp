@@ -220,6 +220,18 @@ namespace prism::content
 		// the SDF data array decodes as (unorm*2*max_dim - max_dim).
 		constexpr u32 sdf_signed_flag{ 0x40 };
 
+		// Offline ClusterGroup DAG + 4-way BVH trailing section ("CDAG" v1):
+		//   u32 magic 0x47414443 | u32 version | u32 section_byte_size | payload
+		// Runtime skips cleanly until GPU DAG traversal is wired (Phase 2).
+		constexpr u32 cluster_dag_flag{ graphics::rhi::kClusterDagFlag };
+
+		void skip_cluster_dag_section(utl::blob_stream_reader& blob)
+		{
+			blob.skip(2 * sizeof(u32));
+			const u32 section_byte_size{ blob.read<u32>() };
+			blob.skip(section_byte_size);
+		}
+
 		void skip_lightmap_uv_section(utl::blob_stream_reader& blob)
 		{
 			const u32 magic{ blob.read<u32>() };
@@ -301,6 +313,12 @@ namespace prism::content
 			{
 				skip_card_bake_section(blob);
 			}
+
+			// Offline ClusterGroup DAG + 4-way BVH section, only when flagged.
+			if (elem_type & cluster_dag_flag)
+			{
+				skip_cluster_dag_section(blob);
+			}
 		}
 
 		void parse_mesh_to_asset(utl::blob_stream_reader& blob, graphics::rhi::RHIMeshAsset& asset)
@@ -321,6 +339,7 @@ namespace prism::content
 			asset.SetCookedElementsType(raw_elem_type);
 			const bool has_lightmap_uvs{ (raw_elem_type & lightmap_uv_flag) != 0 };
 			const bool has_card_bake{ (raw_elem_type & card_bake_flag) != 0 };
+			const bool has_cluster_dag{ (raw_elem_type & cluster_dag_flag) != 0 };
 			asset.sdf.signed_encoding = (raw_elem_type & sdf_signed_flag) ? u8(1) : u8(0);
 			asset.num_vertices = blob.read<u32>();
 			asset.index_size = blob.read<u32>();
@@ -497,6 +516,17 @@ namespace prism::content
 
 				// [SC per-mesh 计划 P0 身份契约]：解析期固定几何/布局双摘要。
 				graphics::rhi::ComputeCardBakeDigests(asset);
+			}
+
+			if (has_cluster_dag)
+			{
+				const u8* cursor = blob.position();
+				skip_cluster_dag_section(blob);
+				if (!graphics::rhi::ParseClusterDagSection(cursor, blob.position(), &asset.cluster_dag,
+					{}, 0, asset.num_vertices)) {
+					asset.cluster_dag = {};
+					PRIMAL_LOG_STREAM(Warn, "Content") << "Invalid CDAG, using meshlets";
+				}
 			}
 		}
 

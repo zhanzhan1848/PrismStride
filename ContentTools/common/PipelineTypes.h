@@ -12,6 +12,7 @@
 #include "ToolsCommon.h"
 #include "Geometry.h"  // mesh::meshlet / mesh::sdf_data / elements::elements_type
 #include "CardBake.h"  // card_bake::data (T4.2 离线卡片烘焙)
+#include "modules/cluster_dag/ClusterDag.h"
 
 namespace prism::tools {
 
@@ -65,6 +66,10 @@ struct PackedMesh {
     // T4.2 offline card bake: serialized as a trailing "CDBK" section
     // (elements_type card_bake_flag). Empty = section not written.
     card_bake::data                 card_bake;
+
+    // Offline ClusterGroup DAG + 4-way BVH: serialized as a trailing "CDAG"
+    // section (elements_type cluster_dag_flag). Empty = section not written.
+    cluster_dag::ClusterDagData     cluster_dag;
 };
 
 }  // namespace prism::tools

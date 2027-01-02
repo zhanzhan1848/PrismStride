@@ -39,6 +39,7 @@ target_link_libraries(contenttools_pipeline PUBLIC
     contenttools_uvatlas
     contenttools_lod
     contenttools_meshlet
+    contenttools_cluster_dag
     contenttools_collision
 )
 

@@ -1,3 +1,4 @@
+#include "Graphics/Utilities/CPUStallAudit.h"
 #include "GlobalSDF.h"
 #include "../RHI/Core/RHIDevice.h"
 #include "../RHI/Core/RHICommand.h"
@@ -1430,7 +1431,10 @@ void GlobalSDF::DispatchVoxelization(rhi::RHICommandBuffer* cmd, u32 cascade_ind
     // Determine frame index for triple-buffered resources
     auto& bindings = cascade_bindings_[cascade_index];
     auto& slot = bindings.frame[frame_slot % kFrameSlots];
-    const auto dispatch = UploadVoxelTiles(slot, cascade, input);
+    const auto dispatch = [&] {
+        cpu_stall_audit::Scope timing("render.sdf_build_tiles");
+        return UploadVoxelTiles(slot, cascade, input);
+    }();
     const auto tileBuffer = dispatch.axis ? slot.tiles : vox_resources_.meshlet_buffer;
     const auto pairBuffer = dispatch.pairs == PairMode::Off ? unused_pairs_ : bindings.nearest_pairs;
     bindings.meshlet_revision = 0;

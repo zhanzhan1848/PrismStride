@@ -21,6 +21,7 @@
  *   - Zero validation errors across all 3 tests
  */
 
+#include "Graphics/Utilities/CPUStallAudit.h"
 #include "../../TestFramework.h"
 #include "Engine/Common/CoreLogStream.h"
 #include "Utils/ImageCompare.h"
@@ -1198,8 +1199,29 @@ static TestResult TestGPUCullingPageDraw(RHIPlatform platform, DrawFixture mode 
 
     // Match StandardRenderPipeline's full-rebind order. Without this map,
     // the first cull uses fallback bounds and skips the Stage5 dispatch.
+    namespace audit = prism::graphics::cpu_stall_audit;
+    audit::RunGuard timing(1);
     TEST_ASSERT(gpuDraw.TryUpdateGeometryData(snap, true) && gpuDraw.GetCullingMeshletCount(snap) > 0,
                 "Current meshlets and cluster map required before HZB culling");
+
+    if (audit::Flag("PRIMAL_TEST_GEO_AUDIT")) {
+        TEST_ASSERT(!audit::state.overflow, "Timing records overflowed");
+        if (audit::Timing()) {
+            for (const char* stage : {"fast_path", "destroy_old", "asset_lock", "cpu_pack",
+                                      "create_buffers", "upload_static", "dag_upload", "replace_instances"}) {
+                bool found = false;
+                for (u32 i = 0; i < audit::state.count; ++i) {
+                    const auto& r = audit::state.records[i];
+                    if (std::string("draw_geo.") + stage == r.name)
+                        found = r.ms >= 0 && (std::strcmp(stage, "asset_lock") || r.calls);
+                }
+                TEST_ASSERT(found, stage);
+            }
+        } else {
+            TEST_ASSERT(!audit::state.count, "Disabled timing produced records");
+        }
+    }
+    timing.Finish();
 
     // 8. Execute: snapshot upload → cull → draw.
     CommandBufferHandle cmd = fx.base->CreateCommandBuffer(CommandQueueType::Graphics);

@@ -1291,6 +1291,11 @@ if(ENABLE_VULKAN)
     target_compile_definitions(TestVulkanNaniteSmoke PRIVATE ENABLE_VULKAN=1)
     add_test(NAME TestVulkanNaniteSmoke COMMAND TestVulkanNaniteSmoke)
     add_test(NAME TestVulkanNaniteInstances COMMAND TestVulkanNaniteSmoke --vulkan-instances)
+    foreach(audit IN ITEMS 0 1)
+        add_test(NAME TestGeometryTiming${audit} COMMAND TestVulkanNaniteSmoke --vulkan-instances)
+        set_tests_properties(TestGeometryTiming${audit} PROPERTIES
+            ENVIRONMENT "PRIMAL_SHADER_ROOT=${CMAKE_SOURCE_DIR};PRIMAL_TEST_GEO_AUDIT=1;PRIMAL_CPU_STALL_AUDIT=${audit}")
+    endforeach()
     add_test(NAME TestNaniteBatchDrawVulkan COMMAND TestVulkanNaniteSmoke --vulkan-batches)
     set_tests_properties(TestVulkanNaniteInstances TestNaniteBatchDrawVulkan PROPERTIES
         ENVIRONMENT "PRIMAL_SHADER_ROOT=${CMAKE_SOURCE_DIR}")

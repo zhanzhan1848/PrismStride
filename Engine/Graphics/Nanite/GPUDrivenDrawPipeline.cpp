@@ -1,3 +1,5 @@
+#include "Graphics/Utilities/CPUStallAudit.h"
+#include <optional>
 #include "ClusterDagStreaming.h"
 #include "Graphics/MaterialInstance.h"
 #include "GPUDrivenDrawPipeline.h"
@@ -3256,6 +3258,8 @@ bool GPUDrivenDrawPipeline::TryUpdateGeometryData(const RenderSceneSnapshot& sce
         return true;
     };
     const auto& instanceData = scene_snapshot.GetInstanceData();
+    std::optional<cpu_stall_audit::Scope> phase;
+    phase.emplace("draw_geo.fast_path");
     if (total_meshlet_count_ > 0) {
         if (instanceData.empty()) { DestroyGlobalGeometryBuffers(); return true; }
         if (GetCullingMeshletCount(scene_snapshot)) {
@@ -3286,7 +3290,11 @@ bool GPUDrivenDrawPipeline::TryUpdateGeometryData(const RenderSceneSnapshot& sce
         PRIMAL_LOG_STREAM(Info, "Render")
             << "[NaniteGeo] geometry set changed — rebuilding global buffers (instances="
             << instanceData.size() << ")" << std::endl;
-        DestroyGlobalGeometryBuffers();
+    }
+    {
+        phase.emplace("draw_geo.destroy_old");
+        if (total_meshlet_count_) DestroyGlobalGeometryBuffers();
+        phase.reset();
     }
     geometry_signature_ = MergedGeometrySignature(scene_snapshot);
 
@@ -3330,10 +3338,57 @@ bool GPUDrivenDrawPipeline::TryUpdateGeometryData(const RenderSceneSnapshot& sce
     u32 maxDagDepth = 0;
     u32 maxBvhHeight = 0;
 
+    // Acquire each source once, including independent ranges for deforming
+    // instances. Do not reserve the full payload of file-backed streaming pages.
+    std::unordered_map<u64, std::shared_ptr<const rhi::RHIMeshAsset>> uniqueMeshes;
+    u64 positionCount = 0, meshletCount = 0, vertexCount = 0, triangleBytes = 0;
+    for (const auto& instance : instanceData) {
+        if (!instance.cluster_count) continue;
+        const u64 key = MergedGeometryKey(instance);
+        auto [it, first] = uniqueMeshes.try_emplace(key);
+        if (!first) continue;
+        {
+            cpu_stall_audit::Scope lock("draw_geo.asset_lock", cpu_stall_audit::Group::Adjacent);
+            it->second = content::acquire_rhi_mesh_asset(content::get_rhi_mesh_id(instance.geometry_id));
+        }
+        if (!it->second) return failUpload();
+        const auto& mesh = *it->second;
+        const auto& dag = mesh.cluster_dag;
+        const bool useDag = !(key >> 32) && dag.HasDag();
+        if (!(wantStream && compactPositions && useDag && dag.page_source) && !leasePrefix)
+            positionCount += mesh.vertex_pages ? mesh.vertex_pages->VertexCount() :
+                mesh.position_buffer.size() / sizeof(PackedV3);
+        if (useDag) {
+            meshletCount += dag.clusters.size();
+            if (!wantStream && dag.page_source) {
+                vertexCount += dag.page_source->VertexCount();
+                triangleBytes += dag.page_source->TriangleBytes();
+            } else {
+                vertexCount += dag.cluster_vertices.size();
+                triangleBytes += dag.cluster_triangles.size();
+            }
+        } else {
+            meshletCount += instance.cluster_count;
+            vertexCount += mesh.meshlet_vertices.size();
+            triangleBytes += mesh.meshlet_triangles.size();
+        }
+    }
+    phase.emplace("draw_geo.cpu_pack");
+    if (positionCount > std::min<u64>(UINT32_MAX, SIZE_MAX / sizeof(VertexElement)) ||
+        meshletCount > std::min<u64>(UINT32_MAX, SIZE_MAX / sizeof(rhi::RHIMeshlet)) ||
+        vertexCount > std::min<u64>(UINT32_MAX, SIZE_MAX / sizeof(u32)) ||
+        triangleBytes > UINT32_MAX - 3u) return failUpload();
+    mergedPositions.reserve(static_cast<std::size_t>(positionCount));
+    mergedElements.reserve(static_cast<std::size_t>(positionCount));
+    mergedMeshlets.reserve(static_cast<std::size_t>(meshletCount));
+    mergedDagClusterMeta.reserve(static_cast<std::size_t>(meshletCount));
+    mergedVertices.reserve(static_cast<std::size_t>(vertexCount));
+    mergedTriangles.reserve(static_cast<std::size_t>(triangleBytes));
+
     auto appendGeometry = [&](const InstanceData& instance, u64 key) -> MergedGeometrySpan {
         const auto geometry = instance.geometry_id;
         const bool deform = (key >> 32) != 0;
-        auto lease = content::acquire_rhi_mesh_asset(content::get_rhi_mesh_id(geometry));
+        auto lease = std::move(uniqueMeshes.find(key)->second);
         if (!lease) return {};
         const bool legacySigns = LegacyNormalSignsEnabled(device_);
         if (lease->vertex_pages && (deform || !wantStream || !compactPositions || legacySigns ||
@@ -3605,6 +3660,7 @@ bool GPUDrivenDrawPipeline::TryUpdateGeometryData(const RenderSceneSnapshot& sce
     const u32 totalPositions = pinned.count ? pinned.count : static_cast<u32>(mergedPositions.size());
     const u32 totalElements = pinned.count ? pinned.count : static_cast<u32>(mergedElements.size());
     if (!streamDag) {
+    phase.emplace("draw_geo.create_buffers");
     // R19（2026-11-16，run 43887484324）：本函数创建的全部全局 buffer 的
     // bindFlags 补显式 ResourceUsage::UnorderedAccess 位。D3D12 端 R16 reroute
     // 据此把宿主可见堆（Dynamic→UPLOAD）改道 DEFAULT+ALLOW_UNORDERED_ACCESS
@@ -3661,13 +3717,16 @@ bool GPUDrivenDrawPipeline::TryUpdateGeometryData(const RenderSceneSnapshot& sce
                                     u64(source.size()) * sizeof(*source.data()), desc.size,
                                     desc.usage != rhi::GPUMemoryUsage::Static);
     };
+    phase.emplace("draw_geo.upload_dynamic");
     if (!upload(global_meshlet_buffer_, mergedMeshlets, meshletDesc) ||
         !upload(global_meshlet_vertices_buffer_, mergedVertices, meshletVerticesDesc) ||
-        !upload(global_meshlet_triangles_buffer_, mergedTriangles, meshletTrianglesDesc) ||
-        !upload(global_vertex_buffer_, mergedPositions, positionDesc) ||
+        !upload(global_meshlet_triangles_buffer_, mergedTriangles, meshletTrianglesDesc)) return failUpload();
+    if (deviceLocalGeometry) phase.emplace("draw_geo.upload_static");
+    if (!upload(global_vertex_buffer_, mergedPositions, positionDesc) ||
         !upload(global_element_buffer_, mergedElements, elementDesc)) return failUpload();
 
     }
+    phase.emplace("draw_geo.dag_upload");
     cpu_meshlet_cache_ = std::move(mergedMeshlets);
     if (streamDag) {
         dag_stream_ = std::make_unique<DagGeometryStream>();
@@ -3879,7 +3938,9 @@ bool GPUDrivenDrawPipeline::TryUpdateGeometryData(const RenderSceneSnapshot& sce
                   << " bytes=" << dagDesc.size << std::endl;
     }
 
+    phase.emplace("draw_geo.replace_instances");
     if (!ReplaceMergedInstances(scene_snapshot)) return failUpload();
+    phase.reset();
     merged_geometry_valid_ = true;
     cluster_map_entry_count_ = totalClusters;
     ++meshlet_revision_;

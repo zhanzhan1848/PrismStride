@@ -552,11 +552,11 @@ public:
             !GetCullingMeshletCount(snapshot) || cpu_meshlet_cache_.size() != total_meshlet_count_) return {};
         for (const auto& range : skinned_vertex_ranges_)
             if (!snapshot.GetSkinPose(range.entity)) return {};
-        return {cpu_meshlet_cache_.data(), cpu_meshlet_cache_.size()};
+        return {cpu_meshlet_cache_.data(), static_cast<std::size_t>(cpu_meshlet_cache_.size())};
     }
     std::span<const u32> GetClusterMeshletIndices() const {
         if (!cpu_cluster_meshlets_valid_) return {};
-        return {cpu_cluster_meshlets_.data(), cpu_cluster_meshlets_.size()};
+        return {cpu_cluster_meshlets_.data(), static_cast<std::size_t>(cpu_cluster_meshlets_.size())};
     }
     rhi::ResourceHandle GetGlobalInstanceDataBuffer() const { return global_instance_data_buffer_; }
     void RemoveSurfaceBakeMaterialSource(const MaterialInstance* source);

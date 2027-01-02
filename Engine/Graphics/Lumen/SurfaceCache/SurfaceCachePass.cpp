@@ -392,10 +392,12 @@ bool SurfaceCachePass::PrepareSurfacePages(const RenderSceneSnapshot& scene, u32
     const auto include = [&](const InstanceData& inst) {
         const auto c = inst.bounds_center;
         const auto r = inst.bounds_radius;
-        for (u32 axis = 0; axis < 3; ++axis) {
-            surface_motion_.lo[axis] = std::min(surface_motion_.lo[axis], c[axis] - r);
-            surface_motion_.hi[axis] = std::max(surface_motion_.hi[axis], c[axis] + r);
-        }
+        surface_motion_.lo.x = std::min(surface_motion_.lo.x, c.x - r);
+        surface_motion_.lo.y = std::min(surface_motion_.lo.y, c.y - r);
+        surface_motion_.lo.z = std::min(surface_motion_.lo.z, c.z - r);
+        surface_motion_.hi.x = std::max(surface_motion_.hi.x, c.x + r);
+        surface_motion_.hi.y = std::max(surface_motion_.hi.y, c.y + r);
+        surface_motion_.hi.z = std::max(surface_motion_.hi.z, c.z + r);
     };
     if (local) {
         surface_motion_.lo = old.front().bounds_center;

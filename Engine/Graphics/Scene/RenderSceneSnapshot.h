@@ -125,7 +125,7 @@ public:
     std::span<const InstanceData> PreviousTransforms(const std::array<u64, 4>& pose) const {
         if (!motion_upload_ || !last_update_was_partial_ || full_copy_pending_ ||
             changed_instances_.empty() || pose != previous_pose_) return {};
-        return {previous_transforms_.data(), previous_transforms_.size()};
+        return {previous_transforms_.data(), static_cast<std::size_t>(previous_transforms_.size())};
     }
     void ResolveUpload(bool submitted);
     

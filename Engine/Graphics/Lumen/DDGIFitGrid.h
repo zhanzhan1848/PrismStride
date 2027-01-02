@@ -135,7 +135,7 @@ inline float DDGIAdaptiveSpacingFromBounds(math::v3 lo, math::v3 hi, float min_s
     float max_spacing, u32 max_total_probes, float margin = 0.f, u32 min_count = 4, u32 max_count = 64)
 {
     float lower = std::max(0.5f, min_spacing);
-    float upper = std::max(lower, max_spacing);
+    const float upper = std::max(lower, max_spacing);
     const auto fits = [&](float spacing) {
         const auto g = DDGIFitGridFromBounds(lo,hi,spacing,margin,min_count,max_count);
         return u64(g.count_x)*g.count_y*g.count_z <= max_total_probes &&
@@ -144,12 +144,13 @@ inline float DDGIAdaptiveSpacingFromBounds(math::v3 lo, math::v3 hi, float min_s
     };
     if (fits(lower)) return lower;
     if (!fits(upper)) return upper;
+    float feasible = upper;
     for (int i = 0; i < 32; ++i) {
-        const float mid = lower + (upper-lower)*0.5f;
-        if (fits(mid)) upper = mid;
+        const float mid = lower + (feasible-lower)*0.5f;
+        if (fits(mid)) feasible = mid;
         else lower = mid;
     }
-    return std::min(max_spacing, std::ceil(upper*4.f)*0.25f);
+    return std::min(upper, std::ceil(feasible*4.f)*0.25f);
 }
 
 } // namespace prism::graphics::lumen

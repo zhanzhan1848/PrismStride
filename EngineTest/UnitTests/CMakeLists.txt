@@ -1752,6 +1752,9 @@ endif()
 
 add_executable(TestPlacementSdfDiscovery Graphics/TestPlacementSdfDiscovery.cpp)
 add_test(NAME UnitPlacementSdfDiscovery COMMAND TestPlacementSdfDiscovery)
+set_target_properties(TestPlacementSdfDiscovery PROPERTIES
+    RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/Tests/UnitTests
+)
 target_include_directories(TestPlacementSdfDiscovery PRIVATE ${CMAKE_SOURCE_DIR} ${CMAKE_SOURCE_DIR}/Engine ${CMAKE_SOURCE_DIR}/Engine/Common)
 
 # 创建 PRT Baker 测试

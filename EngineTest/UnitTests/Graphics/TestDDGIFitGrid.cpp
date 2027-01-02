@@ -136,6 +136,8 @@ namespace prism::test
             TEST_ASSERT(size.x < 10 || g.count_x*g.count_y*g.count_z == 882, "Reference grid budget");
         }
         const math::v3 large{500,80,500};
+        TEST_ASSERT(DDGIAdaptiveSpacingFromBounds({}, large, 3, 2, 4096) == 3,
+                    "A reversed spacing interval must respect the requested minimum");
         const float spacing = DDGIAdaptiveSpacingFromBounds({}, large, 3, 64, 4096);
         auto g = DDGIFitGridFromBounds({}, large, spacing);
         TEST_ASSERT(spacing > 3 && spacing <= 64 && g.count_x*g.count_y*g.count_z <= 4096 &&

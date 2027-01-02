@@ -2264,7 +2264,7 @@ static void ApplyGIOverrides(RenderPipelineSettings& settings) {
 void StandardRenderPipeline::InvalidatePlacementField() {
     ddgi_fit_has_latched_ = false;
     // The owning texture is retired by ShutdownLumenPasses after the submission drain.
-    if (ddgi_placement_field_ || settings_.lumen.ddgi_fit_to_bounds)
+    if (ddgi_placement_field_ || (ddgi_pass_ && settings_.lumen.ddgi_fit_to_bounds))
         settings_dirty_ = true;
 }
 
@@ -2290,7 +2290,6 @@ void StandardRenderPipeline::UpdateStaticProbeFit(const RenderScene& scene) {
     if (ddgi_fit_has_latched_ && ddgi_fit_scene_generation_ == scene.SceneIdentity() &&
         ddgi_fit_layout_revision_ == layout) return;
     const auto instances = scene_snapshot_->ActiveInstances();
-    const auto& extents = scene_snapshot_->GetInstanceLocalExtents();
     std::unordered_set<id::id_type> allowed(static_entity_ids_.begin(), static_entity_ids_.end());
     std::vector<lumen::DDGIStaticInstanceBoundsInput> inputs;
     inputs.reserve(instances.size());
@@ -2304,8 +2303,9 @@ void StandardRenderPipeline::UpdateStaticProbeFit(const RenderScene& scene) {
             game_entity::entity entity{eid};
             if (entity.Has<component::RigidBody>() && entity.Get<component::RigidBody>().mode() != 0) continue;
         }
-        inputs.push_back({inst.world_matrix, inst.bounds_center, inst.bounds_radius,
-                          i < extents.size() ? extents[i] : math::v3{-1,-1,-1}});
+        lumen::DDGIStaticInstanceBoundsInput input{inst.world_matrix, {}, inst.bounds_radius};
+        if (scene_snapshot_->GetInstanceGeometryBounds(i, input.bounds_center, input.local_extents))
+            inputs.push_back(input);
     }
     const auto result = lumen::DDGIComputeQuantizedStaticBounds(inputs);
     ddgi_fit_scene_generation_ = scene.SceneIdentity();
@@ -2327,7 +2327,7 @@ void StandardRenderPipeline::UpdateStaticProbeFit(const RenderScene& scene) {
     config.ddgi_fit_bounds_max = ddgi_fit_latched_max_ = hi;
     ddgi_fit_latched_spacing_ = spacing;
     ddgi_fit_has_latched_ = true;
-    settings_dirty_ = true;
+    if (!ddgi_waiting_for_snapshot_) settings_dirty_ = true;
 }
 
 void StandardRenderPipeline::SetLumenConfig(const lumen::LumenConfig& config) {
@@ -3141,12 +3141,13 @@ bool StandardRenderPipeline::ApplyConfigChanges() {
 // Subsystem Init / Shutdown
 // ============================================================================
 
-bool StandardRenderPipeline::WorldGIReady() const {
+bool StandardRenderPipeline::WorldGIReady(bool allowPendingFit) const {
     return world_lights_enabled_ && !editor_mode_ && nanite::GPUDrivenDrawPipeline::Get().IsInitialized() &&
            (!world_bounce_requested_ || world_bounce_reference_.IsEnabled()) &&
            deferred_module_ && deferred_module_->GetPipeline() != handles::INVALID_PIPELINE &&
            surface_cache_pass_ && surface_cache_pass_->HasWorldLightPipeline() &&
-           ddgi_pass_ && ddgi_pass_->IsInitialized() && gi_gather_module_ && gi_gather_module_->IsInitialized() &&
+           ((ddgi_pass_ && ddgi_pass_->IsInitialized()) || (allowPendingFit && ddgi_waiting_for_snapshot_)) &&
+           gi_gather_module_ && gi_gather_module_->IsInitialized() &&
            sc_ddgi_module_ && sc_ddgi_module_->IsInitialized() && fusion_module_ && fusion_module_->IsInitialized();
 }
 
@@ -4420,7 +4421,7 @@ bool StandardRenderPipeline::BakeSceneLightmaps(const baking::LightmapBakeSettin
 // Lumen Pass Init / Shutdown
 // ============================================================================
 
-void StandardRenderPipeline::InitializeLumenPasses() {
+void StandardRenderPipeline::InitializeDDGIVolumes() {
     if (!device_) return;
     const auto& config = settings_.lumen;
 
@@ -4443,25 +4444,7 @@ void StandardRenderPipeline::InitializeLumenPasses() {
     const u32 nearCountX = ddgiFit ? fitGrid.count_x : config.ddgi_probe_count_x;
     const u32 nearCountY = ddgiFit ? fitGrid.count_y : config.ddgi_probe_count_y;
     const u32 nearCountZ = ddgiFit ? fitGrid.count_z : config.ddgi_probe_count_z;
-    gi_base_probe_budget_ = nearCountX * nearCountY * nearCountZ;
-    gi_base_page_budget_ = config.surface_cache_capture_budget;
-    gi_governor_ = {};   // reset to full quality on (re)initialization
-
-    // T4.5/C5: platform capability ceiling — the profile clamps GI budgets so
-    // no dispatch exceeds per-thread read limits regardless of config.
-    gi_profile_ = lumen::GIPlatformProfile::Detect(device_);
-    if (gi_base_probe_budget_ > gi_profile_.max_probes_per_frame)
-        gi_base_probe_budget_ = gi_profile_.max_probes_per_frame;
-    if (gi_base_page_budget_ > gi_profile_.page_budget)
-        gi_base_page_budget_ = gi_profile_.page_budget;
-
-    // T4.6.5 part 33: Lumen suite (DDGI/SSAO/SSGI/SurfaceCache) is deferred on
-    // Vulkan — needs SPIR-V ports + non-overlapping descriptor bindings per
-    // memory vulkan-rhi-t46-subsystems-probe-findings.md. Silently skip the
-    // init call rather than let Initialize() return false + print alarming
-    // "init failed" log. The bypassProd flag in ForwardRenderer already keeps
-    // production code paths off Vulkan; Lumen modules remain nullptr here.
-    const bool isVulkan = (device_->GetPlatform() == rhi::RHIPlatform::Vulkan);
+    gi_base_probe_budget_ = std::min(nearCountX * nearCountY * nearCountZ, gi_profile_.max_probes_per_frame);
 
     // DDGI — T5.5 multi-volume runtime (cap 4, config-driven).
     if (settings_.quality.enable_ddgi) {
@@ -4683,6 +4666,21 @@ void StandardRenderPipeline::InitializeLumenPasses() {
             std::abort();
         }
     }
+}
+
+void StandardRenderPipeline::InitializeLumenPasses() {
+    if (!device_) return;
+    const auto& config = settings_.lumen;
+    gi_profile_ = lumen::GIPlatformProfile::Detect(device_);
+    gi_base_page_budget_ = std::min(config.surface_cache_capture_budget, gi_profile_.page_budget);
+    gi_governor_ = {};
+
+    // A host registers its meshes after pipeline creation. Only the auto-fit
+    // volume depends on the first snapshot. All other passes can start now.
+    ddgi_waiting_for_snapshot_ = settings_.quality.enable_ddgi && scene_snapshot_ &&
+        config.ddgi_fit_to_bounds && config.ddgi_fit_bounds_auto && !ddgi_fit_has_latched_ &&
+        !has_offline_sdf_ && config.volume_overrides.empty();
+    if (!ddgi_waiting_for_snapshot_) InitializeDDGIVolumes();
 
     // ========================================================================
     // [WRC] World Space Radiance Cache（设计文档 §4 Stream A）。
@@ -5278,6 +5276,22 @@ bool StandardRenderPipeline::UpdatePerFrame(RenderScene& scene, RenderView& view
                     sc_material_signatures_.push_back(geometry.GetSurfaceBakeMaterialDigest(inst.material_id));
             }
             scene_snapshot_->ClearFullRebuildFlag();
+            UpdateStaticProbeFit(scene);
+            // The editor can submit an empty forward view before publishing
+            // the Play proxies. Wait for the first populated snapshot.
+            if (ddgi_waiting_for_snapshot_ && !scene_snapshot_->HasPendingGeometry() &&
+                !scene_snapshot_->ActiveInstances().empty()) {
+                // No earlier volume exists to drain. Publish it before card
+                // registration and before this frame records any GI dispatch.
+                InitializeDDGIVolumes();
+                if (!ddgi_pass_) {
+                    scene_snapshot_->MarkFullRebuild();
+                    return false;
+                }
+                ddgi_waiting_for_snapshot_ = false;
+                ApplyGIaxes(settings_.lumen.axes, ddgi_volumes_, ddgi_volume_count_,
+                            surface_cache_pass_, screen_probe_pass_);
+            }
 
             // Phase 1 (Lumen architecture): register real mesh bounds with
             // the Surface Cache CardGenerator. Each scene instance gets its
@@ -5655,8 +5669,6 @@ bool StandardRenderPipeline::UpdatePerFrame(RenderScene& scene, RenderView& view
         }            }
         }
     }
-
-    UpdateStaticProbeFit(scene);
 
     // T4.3: per-mesh detail-SDF slot selection (first slice of detail
     // tracing, PRIMAL_DDGI_DETAIL_SDF=1). Up to 4 instances whose per-mesh

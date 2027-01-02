@@ -86,6 +86,16 @@ void UpdateInstanceTransformAndBounds(InstanceData& instance,
 }
 } // anonymous namespace
 
+bool RenderSceneSnapshot::GetInstanceGeometryBounds(u32 index, math::v3& worldCenter, math::v3& localExtent) const {
+    if (index >= active_instance_count_) return false;
+    const auto& instance = instance_data_cpu_[index];
+    const auto bounds = nanite::NaniteResourceManager::Get().GetVertexBounds(instance.geometry_id, GeometryRevision(index));
+    if (!bounds) return false;
+    worldCenter = rhi::math::TransformPoint(instance.world_matrix, bounds->center);
+    localExtent = bounds->extent;
+    return true;
+}
+
 bool RenderSceneSnapshot::Initialize(rhi::RHIDeviceBase* device,
                                      u32 initial_instance_capacity,
                                      u32 initial_cluster_capacity) {

@@ -105,6 +105,14 @@ NaniteResourceManager::GetOrCreateGeometryView(id::id_type geometry_id) {
                         resource->revision_, resource->local_bounds_};
 }
 
+std::optional<NaniteRuntimeResource::LocalBounds>
+NaniteResourceManager::GetVertexBounds(id::id_type geometry_id, u64 revision) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    const auto it = resources_.find(geometry_id);
+    if (!revision || it == resources_.end() || it->second->revision_ != revision) return std::nullopt;
+    return it->second->vertex_bounds_;
+}
+
 NaniteRuntimeResource* NaniteResourceManager::GetOrCreateResourceLocked(id::id_type geometry_id) {
     if (!device_) {
         PRIMAL_LOG_STREAM(Error, "Render") << "[NaniteResourceManager] Resource manager not initialized";
@@ -133,7 +141,7 @@ NaniteRuntimeResource* NaniteResourceManager::GetOrCreateResourceLocked(id::id_t
 }
 
 namespace {
-rhi::AABB ComputeLocalBounds(const rhi::RHIMeshAsset& asset, const rhi::RHIGpuMesh* mesh) {
+rhi::AABB ComputeLocalBounds(const rhi::AABB& vertices, const rhi::RHIGpuMesh* mesh) {
     // GPU bounds come from the SDF header, which is zero for unbaked assets.
     if (mesh) {
         const f32* lo = mesh->GetBoundsMin();
@@ -146,8 +154,12 @@ rhi::AABB ComputeLocalBounds(const rhi::RHIMeshAsset& asset, const rhi::RHIGpuMe
         if (valid) return {math::v3{lo[0], lo[1], lo[2]}, math::v3{hi[0], hi[1], hi[2]}};
     }
 
-    // CPU-only hosts and meshes without baked bounds use the packed positions
-    // already loaded for this resource. Zero extent on one axis is valid.
+    return vertices;
+}
+
+// Compute once per resolved asset, even when the GPU mesh has an SDF volume.
+// Planar meshes may have a zero extent along one axis.
+rhi::AABB ComputeVertexBounds(const rhi::RHIMeshAsset& asset) {
     rhi::AABB box;
     constexpr u64 stride = 3 * sizeof(f32);
     if (u64(asset.num_vertices) * stride > asset.position_buffer.size()) return {};
@@ -183,7 +195,10 @@ void NaniteResourceManager::ResolveGeometryLocked(NaniteRuntimeResource& resourc
     }
 
     auto* mesh = content::get_rhi_gpu_mesh(meshId);
-    const auto box = ComputeLocalBounds(asset, mesh);
+    const auto vertices = ComputeVertexBounds(asset);
+    if (vertices.IsValid())
+        resource.vertex_bounds_ = NaniteRuntimeResource::LocalBounds{vertices.Center(), vertices.Size() * 0.5f};
+    const auto box = ComputeLocalBounds(vertices, mesh);
     if (!box.IsValid()) return;
     resource.local_bounds_ = {box.Center(), box.Size() * 0.5f};
     resource.cluster_data = {count, count};

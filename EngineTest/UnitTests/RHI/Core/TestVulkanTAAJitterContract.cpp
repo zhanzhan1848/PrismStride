@@ -206,6 +206,8 @@ void registerTests(){auto suite=std::make_shared<TestSuite>("VulkanTAAJitterCont
     auto j = prism::graphics::utils::GetJitterOffset(119,s.w,s.h);
     auto p = prism::graphics::utils::GetJitterOffset(118,s.w,s.h);
     check(offsets[0]==(p.x-j.x)*0.5f && offsets[1]==(j.y-p.y)*0.5f, "Configured history UV delta");
+    s.frame("SwitchToLegacy",120,0,true);
+    check(s.f.vk->GetLastWaitIdleResult() == VK_SUCCESS, "Switching live TAA variants must drain prior work");
     PostProcess::ShutdownTAAPass(*s.f.base);
     return TestResult::Passed;
  }));

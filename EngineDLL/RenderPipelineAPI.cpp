@@ -1677,7 +1677,7 @@ u32 PipelineRenderFrameInternal(u64 target_handle, u32 camera_id_in, u32 surface
 // so forward_renderer_ exists for PipelineRegisterMeshEntity. Returns 1 on
 // success (including the "already created" case), 0 on failure.
 static u32 CreateOwnedPipeline(u64 device_handle, bool world_gi, bool editor_world_lights = false) {
-    if (g_owned_pipeline) return !world_gi || g_owned_pipeline->WorldGIReady();
+    if (g_owned_pipeline) return !world_gi || g_owned_pipeline->WorldGIReady(/*allowPendingFit=*/true);
     if (device_handle == 0) return 0;
     auto* device = reinterpret_cast<rhi::RHIDeviceBase*>(device_handle);
     if (!device) return 0;
@@ -1726,7 +1726,7 @@ static u32 CreateOwnedPipeline(u64 device_handle, bool world_gi, bool editor_wor
         pipeline->SetEditorMode(false);
     }
     pipeline->SetLumenConfig(config);
-    if (world_gi && !pipeline->WorldGIReady()) {
+    if (world_gi && !pipeline->WorldGIReady(/*allowPendingFit=*/true)) {
         PRIMAL_LOG_STREAM(Error, "Render") << "[WorldLights] Vulkan world GI modules failed to initialize";
         delete pipeline;
         return 0;

@@ -285,14 +285,17 @@ const TAAPassData& AddTAAPass(RenderGraph& graph, RGResourceHandle inputHDR,
     const bool resolve = platform == RHIPlatform::Vulkan &&
         lumen::ConfigFlag("PRIMAL_TAA_RESOLVE_JITTER", config.compensate_resolve_jitter);
     const bool transport = resolve || lumen::UseSurfaceTransport(platform);
-    if (s_TransportShader != transport) {
+    // Both variants share descriptor pools and history textures. Retain the old
+    // generation and bypass TAA if the device cannot confirm completion.
+    if (s_TransportShader != transport &&
+        (s_Pipeline == handles::INVALID_PIPELINE || graph.GetDevice().WaitIdleConfirmed())) {
         if (s_Pipeline != handles::INVALID_PIPELINE) ShutdownTAAPass(graph.GetDevice());
         s_TransportShader = transport;
     }
     u32 fi = frameIndex % MAX_FRAMES;
     s_SetIndex[fi] = 0;
 
-    if (!EnsurePipeline(graph.GetDevice(), width, height)) {
+    if (s_TransportShader != transport || !EnsurePipeline(graph.GetDevice(), width, height)) {
         ResetTAAHistory();
         return graph.AddPass<TAAPassData>("TAAUnavailable",RGPassType::Compute,RGPassCategory::PostProcess,
             [inputHDR](TAAPassData& data,RenderGraphBuilder& builder) {

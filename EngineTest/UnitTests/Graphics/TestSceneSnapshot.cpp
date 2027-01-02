@@ -11,6 +11,7 @@
 #include "Engine/Graphics/Nanite/GPUDrivenDrawPipeline.h"
 #include "Engine/Graphics/Utils/ShaderRegistry.h"
 #include "Engine/Graphics/Lumen/DDGI/LumenDDGIPassIO.h"
+#include "Engine/Graphics/Lumen/DDGIFitGrid.h"
 #include "Engine/Graphics/Nanite/NaniteResourceManager.h"
 #include "Engine/Content/ContentToEngine.h"
 #include "Engine/Graphics/RHI/Core/RHIDevice.h"
@@ -695,6 +696,77 @@ namespace {
                   << duration.count() << " microseconds" << std::endl;
         snapshot.Shutdown();
         return TestResult::Passed;
+    }
+
+    TestResult TestSnapshot_TightStaticProbeBounds() {
+        // Exercise the actual GPU-mesh path with the direct queue-write backend.
+        struct UploadDevice : MockRHIDevice {
+            rhi::RHIPlatform GetPlatform() const override { return rhi::RHIPlatform::Dawn; }
+            bool UpdateBufferData(rhi::ResourceHandle h, const void* src, u64 n, u64 offset) override {
+                auto& dst = bufferStorage_.at(static_cast<u64>(h));
+                if (offset + n > dst.size()) return false;
+                std::memcpy(dst.data() + offset, src, n);
+                return true;
+            }
+        } device;
+        namespace content = primal::content;
+        auto& manager = nanite::NaniteResourceManager::Get();
+        RenderSceneSnapshot snapshot;
+        TEST_ASSERT(manager.Initialize(&device) && snapshot.Initialize(&device, 16, 16), "Initialize scene");
+        const auto registration = rhi::g_deviceManager.RegisterDevice(&device);
+        rhi::RHIMeshAsset asset{};
+        constexpr f32 positions[]{-19.21f,-1.26f,-11.83f, 18.00f,14.29f,11.05f, 2.f,0.f,0.f};
+        constexpr u16 indices[]{0,1,2};
+        constexpr f32 paddedMin[]{-27,-9,-20}, paddedMax[]{27,23,19};
+        std::memcpy(asset.sdf.bounds_min, paddedMin, sizeof paddedMin);
+        std::memcpy(asset.sdf.bounds_max, paddedMax, sizeof paddedMax);
+        asset.num_vertices = asset.num_indices = 3;
+        asset.index_size = sizeof(u16);
+        asset.position_buffer.resize(sizeof positions);
+        asset.index_buffer.resize(sizeof indices);
+        std::memcpy(asset.position_buffer.data(), positions, sizeof positions);
+        std::memcpy(asset.index_buffer.data(), indices, sizeof indices);
+        const auto geometry = content::register_mesh_asset(asset);
+        auto entity = create_one_game_entity();
+        primal::cluster::init_info info{};
+        info.geometry_content_id = geometry;
+        const auto cluster = primal::cluster::create(info, entity);
+        RenderScene scene;
+        auto proxy = CreateTestProxy(static_cast<u32>(entity.get_id()), static_cast<u32>(cluster), 0);
+        scene.AddProxy(proxy);
+        const auto verify = [&]() {
+            TEST_ASSERT(snapshot.Rebind(scene) && !snapshot.HasPendingGeometry(), "Resolve padded GPU mesh");
+            auto fit = [&]() {
+                const auto& inst = snapshot.ActiveInstances()[0];
+                lumen::DDGIStaticInstanceBoundsInput input{inst.world_matrix, {}, inst.bounds_radius};
+                input.excluded = !snapshot.GetInstanceGeometryBounds(0, input.bounds_center, input.local_extents);
+                return lumen::DDGIComputeQuantizedStaticBounds({&input, 1});
+            };
+            const auto b = fit();
+            const auto grid = lumen::DDGIFitGridFromBounds(b.quantized_min, b.quantized_max, 3);
+            TEST_ASSERT(snapshot.GetInstanceLocalExtents()[0].x == 27 &&
+                        snapshot.ActiveInstances()[0].bounds_center.y == 7, "Preserve padded shadow and culling bounds");
+            TEST_ASSERT(b.valid && grid.origin.x == -20 && grid.origin.y == -2 && grid.origin.z == -12 &&
+                        grid.count_x == 14 && grid.count_y == 7 && grid.count_z == 9 &&
+                        grid.count_x * grid.count_y * grid.count_z == 882, "DDGI must fit tight geometry, not SDF padding");
+            proxy.transform = primal::math::make_m4x4({0,2,0,0}, {-3,0,0,0}, {0,0,4,0}, {500,-240,1000,1});
+            scene.UpdateProxy(proxy.entityId, proxy);
+            TEST_ASSERT(snapshot.Rebind(scene), "Rebind affine instance");
+            const auto moved = fit();
+            TEST_ASSERT(std::abs(moved.raw_min.x - (500-3*14.29f)) < 1e-4f &&
+                        std::abs(moved.raw_max.y - (-240+2*18.f)) < 1e-4f &&
+                        std::abs(moved.raw_min.z - (1000-4*11.83f)) < 1e-4f,
+                        "Transform the off-origin vertex center and project the half-extents");
+            return TestResult::Passed;
+        };
+        const auto result = verify();
+        snapshot.Shutdown();
+        primal::cluster::remove(cluster);
+        primal::game_entity::remove(entity.get_id());
+        manager.Shutdown();
+        content::destroy_resource(geometry, content::asset_type::mesh);
+        rhi::g_deviceManager.UnregisterDevice(registration);
+        return result;
     }
 
     TestResult TestSnapshot_LateGeometryRebind() {
@@ -1724,6 +1796,7 @@ int main() {
     suite.AddTestCase(TestCase("Snapshot_PartialUpdate_WithDirtyEntities", []() {
         return TestSnapshot_PartialUpdate_WithDirtyEntities();
     }));
+    suite.AddTestCase(TestCase("Snapshot_TightStaticProbeBounds", TestSnapshot_TightStaticProbeBounds));
     suite.AddTestCase(TestCase("Snapshot_LateGeometryRebind", TestSnapshot_LateGeometryRebind));
     suite.AddTestCase(TestCase("Snapshot_PartialUpdate_PreservesCleanInstances", []() {
         return TestSnapshot_PartialUpdate_PreservesCleanInstances();

@@ -157,6 +157,10 @@ public:
     // so shadow cascade fitting can project the exact affine box along lightDir.
     const utl::vector<math::v3>& GetInstanceLocalExtents() const { return instance_local_extents_cpu_; }
 
+    // Tight vertex box for static probe placement. The center is transformed
+    // once here, while the local half-extents are projected by abs(M) at fit time.
+    bool GetInstanceGeometryBounds(u32 index, math::v3& worldCenter, math::v3& localExtent) const;
+
     // Upload staging data to GPU buffers (requires command buffer for GPU->GPU copy)
     bool UploadToGPUBuffers(rhi::RHICommandBuffer* cmd_buffer);
 

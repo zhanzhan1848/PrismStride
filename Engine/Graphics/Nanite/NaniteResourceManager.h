@@ -57,7 +57,8 @@ private:
     // A one-cluster placeholder is indistinguishable by count from a real
     // single meshlet. Only a successful asset lookup resolves the mapping.
     id::id_type resolved_mesh_id_{ id::invalid_id };
-    LocalBounds local_bounds_{};
+    LocalBounds local_bounds_{}; // Existing culling, shadow and SDF volume bounds.
+    std::optional<LocalBounds> vertex_bounds_;
     u64 revision_{};
     
     NaniteRuntimeResource(id::id_type geometry_id);
@@ -89,6 +90,8 @@ public:
         NaniteRuntimeResource::LocalBounds local_bounds;
     };
     std::optional<GeometryView> GetOrCreateGeometryView(id::id_type geometry_id);
+    // Only the resolved revision used by the snapshot is eligible. Never triggers mesh upload.
+    std::optional<NaniteRuntimeResource::LocalBounds> GetVertexBounds(id::id_type geometry_id, u64 revision);
     u64 ResourceEpoch() const { return resource_epoch_.load(std::memory_order_acquire); }
 
     void DestroyResource(NaniteRuntimeResource* resource);

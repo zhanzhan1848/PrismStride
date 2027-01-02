@@ -81,7 +81,8 @@ class StandardRenderPipeline : public RenderPipeline {
 public:
     StandardRenderPipeline() = default;
     explicit StandardRenderPipeline(bool product_world_gi, bool editor_world_lights = false);
-    bool WorldGIReady() const;
+    // Hosts can create a pipeline before their first scene is loaded.
+    bool WorldGIReady(bool allowPendingFit = false) const;
     // Native parity fixture only. Keep world shadow, deferred, SC, DDGI and
     // bounce selection on the same existing initialization policy.
     bool ForceLegacyLightingForTest() {
@@ -747,6 +748,7 @@ public:
 private:
     void InitializeSubsystems();
     void InitializeLumenPasses();
+    void InitializeDDGIVolumes();
     void ShutdownSubsystems();
     void ShutdownLumenPasses();
 
@@ -1048,6 +1050,7 @@ private:
     math::v3 ddgi_fit_latched_min_{}, ddgi_fit_latched_max_{};
     float ddgi_fit_latched_spacing_{};
     bool ddgi_fit_has_latched_{};
+    bool ddgi_waiting_for_snapshot_{};
     std::string scene_asset_dir_, scene_asset_name_, ddgi_placement_override_;
     std::shared_ptr<nanite::OfflineSDFMerger> ddgi_placement_field_;
     // P1（reaudit §4.1/4.2）: SPGI trace 诊断模式（诊断重建保留）+ 雾阴影开关

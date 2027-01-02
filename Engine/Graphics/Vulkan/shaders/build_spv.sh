@@ -126,7 +126,7 @@ freshness_candidates_for_spv() {
         ShadowMerge.spv)
             printf '%s\n' "$DEST_DIR/ShadowMerge.comp"
             ;;
-        Nanite/ShadowDepthMasked.spv|Nanite/ShadowDepthOrdered63.spv|Nanite/ShadowDepthMaskedOrdered63.spv)
+        Nanite/ShadowDepthMasked.spv)
             printf '%s\n' "$ENGINE_DAWN_DIR/Nanite/ShadowDepth.wgsl" "$DEST_DIR/Nanite/WorldSurfaceMaterial.wgsl" "$DEST_DIR/Nanite/build_world_surface.py"
             return
             ;;
@@ -450,6 +450,7 @@ fi
 # Nanite subdir (T4.4.1+) — WGSL shaders in Dawn/shaders/Nanite/, output to Vulkan/shaders/Nanite/
 NANITE_SHADERS=(
     HZBCopy                      # HZB base mip copy (compute, depth-tex read)
+    HZBMaxMip
     HZBMip                       # HZB mip reduction (compute, color-tex read)
     EditorTextureCopy            # Player material atlas layer copy (vertex and fragment)
     ShadowBlit                   # D32 → R32 depth blit (compute, depth-tex read)

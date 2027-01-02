@@ -81,6 +81,56 @@ kernel void generate_hzb_mip_level_basic(
 }
 
 // ============================================================================
+// Stage B1: Conservative MAX-Depth HZB Reduction (Odd-Dimension Safe)
+// ============================================================================
+// Standard-Z (0 = near, 1 = far): stores farthest depth across the covered
+// source footprint. When src_dim = 2 * dst_dim + 1 (odd), dst pixel i covers
+// source pixels [2i, 2i + 2], so we sample the 3rd column/row/corner too.
+kernel void generate_hzb_max_mip_level(
+    texture2d<float, access::read> source_depth [[texture(0)]],
+    texture2d<float, access::write> target_depth [[texture(1)]],
+    uint3 global_id [[thread_position_in_grid]])
+{
+    uint2 target_pos = global_id.xy;
+    uint target_width = target_depth.get_width();
+    uint target_height = target_depth.get_height();
+    if (target_pos.x >= target_width || target_pos.y >= target_height) {
+        return;
+    }
+
+    uint source_width = source_depth.get_width();
+    uint source_height = source_depth.get_height();
+    uint2 src_max = uint2(source_width > 0 ? source_width - 1 : 0,
+                          source_height > 0 ? source_height - 1 : 0);
+    uint2 src_base = target_pos * 2;
+
+    float d00 = source_depth.read(min(src_base,               src_max)).r;
+    float d10 = source_depth.read(min(src_base + uint2(1, 0), src_max)).r;
+    float d01 = source_depth.read(min(src_base + uint2(0, 1), src_max)).r;
+    float d11 = source_depth.read(min(src_base + uint2(1, 1), src_max)).r;
+    float max_depth = max(max(d00, d10), max(d01, d11));
+
+    bool extra_x = source_width > target_width * 2;
+    bool extra_y = source_height > target_height * 2;
+    if (extra_x) {
+        float d20 = source_depth.read(min(src_base + uint2(2, 0), src_max)).r;
+        float d21 = source_depth.read(min(src_base + uint2(2, 1), src_max)).r;
+        max_depth = max(max_depth, max(d20, d21));
+    }
+    if (extra_y) {
+        float d02 = source_depth.read(min(src_base + uint2(0, 2), src_max)).r;
+        float d12 = source_depth.read(min(src_base + uint2(1, 2), src_max)).r;
+        max_depth = max(max_depth, max(d02, d12));
+    }
+    if (extra_x && extra_y) {
+        float d22 = source_depth.read(min(src_base + uint2(2, 2), src_max)).r;
+        max_depth = max(max_depth, d22);
+    }
+
+    target_depth.write(max_depth, target_pos);
+}
+
+// ============================================================================
 // HZB Generation - Full Mip Chain
 // ============================================================================
 

@@ -6,11 +6,7 @@
 #include "../Dawn/ShaderLoader.h"
 #include "../Utils/ShaderRegistry.h"
 #include <algorithm>
-#include <chrono>
 #include <cmath>
-#include <cstdlib>
-#include <cstring>
-#include <filesystem>
 #include <fstream>
 #include <iostream>
 #include <sstream>
@@ -21,7 +17,7 @@ HZBSystem::~HZBSystem() {
     Shutdown();
 }
 
-bool HZBSystem::Initialize(rhi::RHIDeviceBase* device, const Config& config, Reduction reduction) {
+bool HZBSystem::Initialize(rhi::RHIDeviceBase* device, const Config& config) {
     if (initialized_) {
         PRIMAL_LOG_STREAM(Error, "Render") << "[HZBSystem] Already initialized" << std::endl;
         return false;
@@ -29,12 +25,12 @@ bool HZBSystem::Initialize(rhi::RHIDeviceBase* device, const Config& config, Red
 
     if (!device || !config.max_width || !config.max_height || !config.min_mip_size)
         return false;
-    if (reduction == Reduction::Farthest &&
-        (device->GetPlatform() != rhi::RHIPlatform::Vulkan || !config.generate_on_gpu)) return false;
-    reduction_ = reduction;
     history_valid_ = false;
+    max_history_valid_ = false;
     device_ = device;
     config_ = config;
+    const char* maxHzbEnv = std::getenv("PRIMAL_MAX_HZB");
+    max_hzb_enabled_ = !(maxHzbEnv && maxHzbEnv[0] == '0');
 
     // P0.1:池槽位必须初始化为 INVALID(-1)而非 0——0 是全局 UBO set 的
     // 合法句柄,零初始化会让懒创建检查失效、把采样描述符写进 UBO set。
@@ -42,6 +38,9 @@ bool HZBSystem::Initialize(rhi::RHIDeviceBase* device, const Config& config, Red
         copy_set_pool_[f] = rhi::handles::INVALID_DESCRIPTOR_SET;
         for (u32 m = 0; m < kMipPoolPerFrame; ++m) {
             mip_set_pool_[f][m] = rhi::handles::INVALID_DESCRIPTOR_SET;
+        }
+        for (u32 m = 0; m < kMaxMipPoolPerFrame; ++m) {
+            max_mip_set_pool_[f][m] = rhi::handles::INVALID_DESCRIPTOR_SET;
         }
     }
 
@@ -66,6 +65,7 @@ bool HZBSystem::Initialize(rhi::RHIDeviceBase* device, const Config& config, Red
 
 void HZBSystem::Shutdown() {
     history_valid_ = false;
+    max_history_valid_ = false;
     if (!device_) return;
 
     // Pipeline shutdown drains submitted work before releasing these owners.
@@ -82,13 +82,20 @@ void HZBSystem::Shutdown() {
     for (auto& frame : mip_set_pool_)
         for (auto& set : frame)
             release(set, rhi::handles::INVALID_DESCRIPTOR_SET, &Device::DestroyDescriptorSet);
+    for (auto& frame : max_mip_set_pool_)
+        for (auto& set : frame)
+            release(set, rhi::handles::INVALID_DESCRIPTOR_SET, &Device::DestroyDescriptorSet);
     mip_views_.Reset(*device_);
+    max_mip_views_.Reset(*device_);
     release(hzb_texture_, rhi::handles::INVALID_RESOURCE, &Device::DestroyTexture);
+    release(max_hzb_texture_, rhi::handles::INVALID_RESOURCE, &Device::DestroyTexture);
     release(hzb_sampler_, rhi::handles::INVALID_SAMPLER, &Device::DestroySampler);
     release(hzb_copy_pipeline_, rhi::handles::INVALID_PIPELINE, &Device::DestroyPipeline);
     release(hzb_downsample_pipeline_, rhi::handles::INVALID_PIPELINE, &Device::DestroyPipeline);
+    release(hzb_max_downsample_pipeline_, rhi::handles::INVALID_PIPELINE, &Device::DestroyPipeline);
     release(copy_shader_, rhi::handles::INVALID_SHADER, &Device::DestroyShader);
     release(mip_shader_, rhi::handles::INVALID_SHADER, &Device::DestroyShader);
+    release(max_mip_shader_, rhi::handles::INVALID_SHADER, &Device::DestroyShader);
     release(hzb_copy_pipeline_layout_, rhi::handles::INVALID_PIPELINE_LAYOUT, &Device::DestroyPipelineLayout);
     release(hzb_pipeline_layout_, rhi::handles::INVALID_PIPELINE_LAYOUT, &Device::DestroyPipelineLayout);
     release(hzb_copy_descriptor_layout_, rhi::handles::INVALID_DESCRIPTOR_SET_LAYOUT, &Device::DestroyDescriptorSetLayout);
@@ -97,6 +104,9 @@ void HZBSystem::Shutdown() {
     last_result_ = {};
     last_depth_texture_ = rhi::handles::INVALID_RESOURCE;
     mip_levels_ = 0;
+    max_mip_levels_ = 0;
+    max_hzb_width_ = 0;
+    max_hzb_height_ = 0;
     initialized_ = false;
     device_ = nullptr;
 }
@@ -106,9 +116,7 @@ bool HZBSystem::CreateHZBResources() {
 
     // Calculate number of mip levels
     u32 max_dim = std::max(config_.max_width, config_.max_height);
-    // The farthest-depth pyramid includes the final mip. With min_mip_size
-    // 1 this guarantees one bounded lookup even for a full-screen footprint.
-    mip_levels_ = reduction_ == Reduction::Farthest ? 1u : 0u;
+    mip_levels_ = 0;
     while (max_dim > config_.min_mip_size) {
         max_dim /= 2;
         mip_levels_++;
@@ -117,6 +125,33 @@ bool HZBSystem::CreateHZBResources() {
     mip_levels_ = std::max(1u, mip_levels_);
     if (mip_levels_ > HZBMipViews::kCapacity || !CreateHZBTexture()) {
         return false;
+    }
+
+    // Stage B1: Conservative MAX-HZB pyramid (half-res mip 0 down to <= 4 px)
+    // kept separate from MIN-HZB so ScreenProbeTraceHZB / SSGI / SSR keep
+    // reading exact nearest-depth MIN mips.
+    if (max_hzb_enabled_) {
+        max_hzb_width_ = std::max(1u, config_.max_width >> 1);
+        max_hzb_height_ = std::max(1u, config_.max_height >> 1);
+        u32 dim = std::max(max_hzb_width_, max_hzb_height_);
+        max_mip_levels_ = 1u;
+        while (dim > 2u && max_mip_levels_ < HZBMipViews::kCapacity) {
+            dim >>= 1;
+            ++max_mip_levels_;
+        }
+        rhi::TextureDesc maxDesc{};
+        maxDesc.size = { max_hzb_width_, max_hzb_height_, 1 };
+        maxDesc.format = rhi::DataFormat::R32_Float;
+        maxDesc.type = rhi::TextureType::Texture2D;
+        maxDesc.mipLevels = max_mip_levels_;
+        maxDesc.name = "Nanite.MaxHZB";
+        maxDesc.usage = rhi::TextureUsage::ShaderResource | rhi::TextureUsage::UnorderedAccess | rhi::TextureUsage::CopySource;
+        max_hzb_texture_ = device_->CreateTexture(maxDesc);
+        if (max_hzb_texture_ == rhi::handles::INVALID_RESOURCE) {
+            PRIMAL_LOG_STREAM(Warn, "Render") << "[HZBSystem] Failed to create conservative MAX-HZB texture; falling back to MIN-HZB" << std::endl;
+            max_mip_levels_ = 0;
+            max_hzb_enabled_ = false;
+        }
     }
 
 //    std::cout << "[HZBSystem] HZB resources created successfully" << std::endl;
@@ -129,6 +164,7 @@ bool HZBSystem::CreateHZBTexture() {
     hzbDesc.format = rhi::DataFormat::R32_Float;  // Color format for compute shader write access
     hzbDesc.type = rhi::TextureType::Texture2D;
     hzbDesc.mipLevels = mip_levels_;
+    hzbDesc.name = "Nanite.MinHZB";
     hzbDesc.usage = rhi::TextureUsage::ShaderResource | rhi::TextureUsage::UnorderedAccess | rhi::TextureUsage::CopySource;
 
     hzb_texture_ = device_->CreateTexture(hzbDesc);
@@ -230,7 +266,7 @@ bool HZBSystem::CreateHZBComputePipeline() {
 
         // Shader loader: Dawn loads WGSL text (null-terminated for WGPU_STRLEN);
         // Vulkan loads SPIR-V binary (no null terminator, multiple of 4 bytes).
-        auto loadShader = [platform, farthest = reduction_ == Reduction::Farthest](const char* name) -> std::vector<u8> {
+        auto loadShader = [platform](const char* name) -> std::vector<u8> {
 #ifdef __EMSCRIPTEN__
             std::string fullName = std::string("Nanite/") + name;
             std::string src = dawn::LoadWGSL(fullName.c_str());
@@ -239,17 +275,11 @@ bool HZBSystem::CreateHZBComputePipeline() {
             bytecode.push_back(0);
             return bytecode;
 #else
+            // T4.6.5 part 35.3: try CWD-relative first, then worktree source root.
             const std::string relPath = utils::ShaderRegistry::GetNaniteShaderPath(platform, name);
             std::vector<std::string> candidates;
-            // An optional Player pyramid must use the same deployment as
-            // the test that consumes it, including the odd-tail convention.
-            const char* root = farthest ? std::getenv("PRIMAL_SHADER_ROOT") : nullptr;
-            if (root && *root) {
-                candidates.push_back((std::filesystem::path(root) / relPath).string());
-            } else {
-                candidates.push_back(relPath);
-                candidates.push_back(utils::ShaderRegistry::ResolveShaderPath(relPath));
-            }
+            candidates.push_back(relPath);
+            candidates.push_back(utils::ShaderRegistry::ResolveShaderPath(relPath));
 
             std::ifstream file;
             std::string openedPath;
@@ -263,7 +293,7 @@ bool HZBSystem::CreateHZBComputePipeline() {
             if (!file.is_open()) {
                 PRIMAL_LOG_STREAM(Error, "Render") << "[HZBSystem] Failed to open shader: " << name
                           << "\n  tried: " << candidates[0]
-                          << (candidates.size() > 1 ? "\n  tried: " + candidates[1] : "") << std::endl;
+                          << "\n  tried: " << candidates[1] << std::endl;
                 return {};
             }
             std::streamsize size = file.tellg();
@@ -287,14 +317,13 @@ bool HZBSystem::CreateHZBComputePipeline() {
             PRIMAL_LOG_STREAM(Error, "Render") << "[HZBSystem] Failed to load HZBCopy shader" << std::endl;
             return false;
         }
-        const char* mipName = reduction_ == Reduction::Farthest ? "StaticOccluderMax" : "HZBMip";
-        std::vector<u8> mipSrc = loadShader(mipName);
+        std::vector<u8> mipSrc = loadShader("HZBMip");
         if (mipSrc.empty()) {
-            PRIMAL_LOG_STREAM(Error, "Render") << "[HZBSystem] Failed to load " << mipName << std::endl;
+            PRIMAL_LOG_STREAM(Error, "Render") << "[HZBSystem] Failed to load HZBMip shader" << std::endl;
             return false;
         }
         PRIMAL_LOG_STREAM(Info, "Render") << "[HZB] Loaded shaders: HZBCopy=" << copySrc.size()
-                  << " " << mipName << "=" << mipSrc.size() << std::endl;
+                  << " HZBMip=" << mipSrc.size() << std::endl;
 
         copy_shader_ = device_->CreateShader(
             copySrc.data(), copySrc.size(), rhi::ShaderStage::Compute, "copy_depth_to_hzb_mip0");
@@ -333,6 +362,27 @@ bool HZBSystem::CreateHZBComputePipeline() {
         if (hzb_downsample_pipeline_ == rhi::handles::INVALID_PIPELINE) {
             PRIMAL_LOG_STREAM(Error, "Render") << "[HZBSystem] Failed to create HZB mip pipeline" << std::endl;
             return false;
+        }
+
+        // Stage B1: Optional conservative MAX-HZB downsample pipeline.
+        // If unavailable (e.g., isolated mock fixture), degrade cleanly to MIN-HZB.
+        if (max_hzb_enabled_ && max_hzb_texture_ != rhi::handles::INVALID_RESOURCE) {
+            std::vector<u8> maxMipSrc = loadShader("HZBMaxMip");
+            if (!maxMipSrc.empty()) {
+                max_mip_shader_ = device_->CreateShader(
+                    maxMipSrc.data(), maxMipSrc.size(), rhi::ShaderStage::Compute, "generate_hzb_max_mip_level");
+                if (max_mip_shader_ != rhi::handles::INVALID_SHADER) {
+                    rhi::ComputePipelineDesc maxPipeDesc{};
+                    maxPipeDesc.layout = hzb_pipeline_layout_;
+                    maxPipeDesc.threadGroupSize = {16, 16, 1};
+                    maxPipeDesc.computeShader = max_mip_shader_;
+                    hzb_max_downsample_pipeline_ = device_->CreateComputePipeline(maxPipeDesc);
+                }
+            }
+            if (hzb_max_downsample_pipeline_ == rhi::handles::INVALID_PIPELINE) {
+                PRIMAL_LOG_STREAM(Warn, "Render") << "[HZBSystem] Conservative MAX-HZB shader unavailable; falling back to MIN-HZB" << std::endl;
+                max_hzb_enabled_ = false;
+            }
         }
 
         return true;
@@ -434,6 +484,23 @@ bool HZBSystem::CreateHZBComputePipeline() {
         return false;
     }
 
+    if (max_hzb_enabled_ && max_hzb_texture_ != rhi::handles::INVALID_RESOURCE) {
+        max_mip_shader_ = device_->CreateShader(
+            shaderCode.data(),
+            shaderCode.size(),
+            rhi::ShaderStage::Compute,
+            "generate_hzb_max_mip_level"
+        );
+        if (max_mip_shader_ != rhi::handles::INVALID_SHADER) {
+            pipelineDesc.computeShader = max_mip_shader_;
+            hzb_max_downsample_pipeline_ = device_->CreateComputePipeline(pipelineDesc);
+        }
+        if (hzb_max_downsample_pipeline_ == rhi::handles::INVALID_PIPELINE) {
+            PRIMAL_LOG_STREAM(Warn, "Render") << "[HZBSystem] Metal conservative MAX-HZB pipeline unavailable; falling back to MIN-HZB" << std::endl;
+            max_hzb_enabled_ = false;
+        }
+    }
+
 //    std::cout << "[HZBSystem] ✅ HZB compute pipeline created successfully" << std::endl;
 //    std::cout << "[HZBSystem] ========== HZB Compute Pipeline Creation Complete ==========" << std::endl;
     return true;
@@ -449,8 +516,10 @@ bool HZBSystem::CanCull(const OcclusionSource& source) const {
 
 HZBSystem::BuildResult HZBSystem::BuildHZB(rhi::ResourceHandle depth_texture,
                                           rhi::RHICommandBuffer* cmd_buffer,
-                                          u32 frame_slot, std::optional<OcclusionSource> source) {
+                                          u32 frame_slot,
+                                          std::optional<OcclusionSource> source, u32 build_in_frame) {
     history_valid_ = false;
+    max_history_valid_ = false;
     if (!initialized_) {
         PRIMAL_LOG_STREAM(Error, "Render") << "[HZBSystem] Not initialized" << std::endl;
         return {};
@@ -467,7 +536,8 @@ HZBSystem::BuildResult HZBSystem::BuildHZB(rhi::ResourceHandle depth_texture,
 
     if (config_.generate_on_gpu && cmd_buffer &&
         depth_texture != rhi::handles::INVALID_RESOURCE) {
-        history_valid_ = GenerateHZBOnGPU(cmd_buffer, depth_texture, frame_slot);
+        const u32 pool_slot = (frame_slot % 3u) + (build_in_frame % kMipPoolBuildsPerFrame) * 3u;
+        history_valid_ = GenerateHZBOnGPU(cmd_buffer, depth_texture, pool_slot);
     }
     if (!history_valid_) {
         // No CPU implementation writes this texture. Do not publish a handle.
@@ -695,24 +765,109 @@ bool HZBSystem::GenerateHZBOnGPU(rhi::RHICommandBuffer* cmd_buffer, rhi::Resourc
     // but this caused per-mip layout tracking conflicts with InsertBarrier.
     // The descriptors that were GENERAL are no longer bound after build completes.
 
+    // Stage B1: Build conservative MAX-HZB pyramid (half-res mip 0 from
+    // hzb_texture_ mip 0, then successive conservative MAX downsamples).
+    if (max_hzb_enabled_ &&
+        max_hzb_texture_ != rhi::handles::INVALID_RESOURCE &&
+        hzb_max_downsample_pipeline_ != rhi::handles::INVALID_PIPELINE &&
+        max_mip_levels_ > 0 &&
+        max_mip_views_.Ensure(*device_, max_hzb_texture_, max_mip_levels_)) {
+        bool setsOk = true;
+        for (u32 m = 0; m < max_mip_levels_; ++m) {
+            if (!ensureSet(max_mip_set_pool_[slot][m], hzb_descriptor_layout_)) {
+                setsOk = false;
+                break;
+            }
+        }
+        if (setsOk) {
+            for (u32 m = 0; m < max_mip_levels_; ++m) {
+                const auto sourceView = (m == 0) ? mip_views_[0] : max_mip_views_[m - 1];
+                const auto targetView = max_mip_views_[m];
+                const auto iterSet = max_mip_set_pool_[slot][m];
+
+                rhi::DescriptorImageInfo sourceInfo{};
+                sourceInfo.imageView = sourceView;
+                sourceInfo.imageLayout = rhi::ResourceState::ShaderResource;
+                sourceInfo.sampler = rhi::handles::INVALID_SAMPLER;
+                rhi::DescriptorImageInfo targetInfo{};
+                targetInfo.imageView = targetView;
+                targetInfo.imageLayout = rhi::ResourceState::UnorderedAccess;
+                targetInfo.sampler = rhi::handles::INVALID_SAMPLER;
+
+                rhi::WriteDescriptorSet maxWrites[2]{};
+                maxWrites[0].dstSet = iterSet;
+                maxWrites[0].dstBinding = 0;
+                maxWrites[0].descriptorCount = 1;
+                maxWrites[0].descriptorType = rhi::DescriptorType::SampledImage;
+                maxWrites[0].imageInfo = &sourceInfo;
+                maxWrites[1].dstSet = iterSet;
+                maxWrites[1].dstBinding = 1;
+                maxWrites[1].descriptorCount = 1;
+                maxWrites[1].descriptorType = rhi::DescriptorType::StorageImage;
+                maxWrites[1].imageInfo = &targetInfo;
+                device_->UpdateDescriptorSets(2, maxWrites);
+
+                emitImageBarrier(max_hzb_texture_, m,
+                                 rhi::ResourceState::Unknown, rhi::ResourceState::UnorderedAccess);
+
+                cmd_buffer->BindComputePipeline(hzb_max_downsample_pipeline_);
+                const rhi::DescriptorSetHandle maxSets[] = { iterSet };
+                cmd_buffer->BindDescriptorSets(
+                    rhi::PipelineBindPoint::Compute,
+                    hzb_pipeline_layout_,
+                    0, 1, maxSets,
+                    0, nullptr
+                );
+
+                const u32 targetW = std::max(max_hzb_width_ >> m, 1u);
+                const u32 targetH = std::max(max_hzb_height_ >> m, 1u);
+                cmd_buffer->Dispatch((targetW + 15u) / 16u, (targetH + 15u) / 16u, 1u);
+                cmd_buffer->MemoryBarrier(
+                    rhi::PipelineStage::ComputeShader,
+                    rhi::PipelineStage::ComputeShader,
+                    rhi::AccessFlag::ShaderWrite,
+                    rhi::AccessFlag::ShaderRead
+                );
+
+                emitImageBarrier(max_hzb_texture_, m,
+                                 rhi::ResourceState::UnorderedAccess, rhi::ResourceState::ShaderResource);
+            }
+            max_history_valid_ = true;
+        }
+    }
+
     return true;
 }
 
 bool HZBSystem::Resize(u32 width, u32 height) {
-    const auto previous = hzb_texture_;
+    if (!initialized_ || !width || !height) return false;
+    const auto previous = hzb_texture_, previousMax = max_hzb_texture_;
     const auto config = config_;
-    const auto levels = mip_levels_;
+    const auto levels = mip_levels_, maxLevels = max_mip_levels_;
+    const auto maxWidth = max_hzb_width_, maxHeight = max_hzb_height_;
+    const bool needMax = HasMaxHZB();
     config_.max_width = width;
     config_.max_height = height;
-    if (!CreateHZBResources()) {
+    hzb_texture_ = max_hzb_texture_ = rhi::handles::INVALID_RESOURCE;
+    if (!CreateHZBResources() || (needMax && !HasMaxHZB())) {
+        if (hzb_texture_ != rhi::handles::INVALID_RESOURCE) device_->DestroyTexture(hzb_texture_);
         hzb_texture_ = previous;
+        max_hzb_texture_ = previousMax;
         config_ = config;
         mip_levels_ = levels;
+        max_mip_levels_ = maxLevels;
+        max_hzb_width_ = maxWidth;
+        max_hzb_height_ = maxHeight;
+        max_hzb_enabled_ = needMax;
         return false;
     }
-    history_valid_ = false;
     mip_views_.Reset(*device_);
+    max_mip_views_.Reset(*device_);
     device_->DestroyTexture(previous);
+    if (previousMax != rhi::handles::INVALID_RESOURCE) device_->DestroyTexture(previousMax);
+    InvalidateHistory();
+    occlusion_source_.reset();
+    last_result_ = {};
     return true;
 }
 
@@ -729,7 +884,7 @@ bool HZBSystem::UpdateConfig(const Config& new_config) {
         auto* device = device_;
         if (!device->WaitIdleConfirmed()) return false;
         Shutdown();
-        return Initialize(device, new_config, reduction_);
+        return Initialize(device, new_config);
     }
 
     config_ = new_config;

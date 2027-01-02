@@ -9,7 +9,7 @@ ROOT = Path(__file__).resolve().parents[1]
 VK = ROOT / 'Engine/Graphics/Vulkan/shaders'
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(VK / 'Nanite'))
-from build_world_surface import surface_fragment, masked_shadow, ordered_shadow, build_masked_visibility
+from build_world_surface import surface_fragment, masked_shadow, build_masked_visibility
 from build_builtin_scene_shaders import build_vulkan_multilight
 from build_surface_transport_spv import build_surface_transport
 from build_vulkan_tangent_frame_spv import HELPER as unpack_tangent, replace_once
@@ -165,41 +165,15 @@ def player_culling(source, width):
         return source
     if width != 256:
         raise ValueError('Unsupported stable compaction width')
-    # Each invocation scans one contiguous slice. Keep the divisor and the
-    # stable entry point in sync without resizing other stages or backends.
-    source = replace_once(source, '@workgroup_size(64, 1, 1)\nfn stage6_compact_stable',
-                          f'@workgroup_size({width}, 1, 1)\nfn stage6_compact_stable')
-    return replace_once(source, 'let width = (total + 63u) / 64u;',
-                        f'let width = (total + {width - 1}u) / {width}u;')
-
-
-def static_culling(source, helper):
-    # Append just the Player Stage 4 constants. The first word reuses the
-    # original tail padding so other modules retain the common prefix.
-    source = replace_once(source, '// Matches C++ CullingConstants (284 bytes rounded to 288).',
-                          '// Player static MAX depth variant (304 bytes).')
-    source = replace_once(source, '    clip_guard_y: f32,', '''    clip_guard_y: f32,
-    static_hzb_levels: u32,
-    static_hzb_jitter: vec2<f32>,
-    static_hzb_size: vec2<u32>,''')
-    anchor = '                }\n                cluster_world_center = world_center_4.xyz;'
-    # Keep the side-plane test's force-pass and verified-sphere guards. The
-    # CPU marks only qualified static rows. Keep all large prepass seeds.
-    return replace_once(source, anchor, '''                    if (uniforms.static_hzb_levels != 0u && (inst.culling_flags & 1u) != 0u && r <= 2.0 &&
-                        static_occluded(clip, rows, r, error, dw)) {
-                        continue;
-                    }
-''' + anchor) + '\n' + helper
-
-
-def ordered_vertex(source):
-    # A plain ID (including an entire batch that fell back to 384) is segment 0.
-    source = replace_once(source, '@builtin(vertex_index) vertex_id: u32,',
-                          '@builtin(vertex_index) segment_vertex: u32,')
-    return replace_once(source, 'let global_meshlet_index = compact_cluster_ids[instance_id * 2u + 1u];',
-                        '''let encoded = compact_cluster_ids[instance_id * 2u + 1u];
-    let global_meshlet_index = encoded & 0x00ffffffu;
-    let vertex_id = segment_vertex + (encoded >> 24u) * 63u;''')
+    # Keep the inter-workgroup scan at 256 blocks. Only the number of
+    # lanes per block and the corresponding scratch stride change.
+    start = source.index('@compute @workgroup_size(64, 1, 1)\nfn stage6_compact_stable')
+    end = source.index('@compute', start + 1)
+    scan = source[start:end].replace('workgroup_size(64,', 'workgroup_size(256,')
+    scan = scan.replace('(wg_len + 63u) / 64u', '(wg_len + 255u) / 256u')
+    scan = scan.replace('(total + 63u) / 64u', '(total + 255u) / 256u')
+    scan = scan.replace('wg * 320u', 'wg * 1280u').replace('l < 64u', 'l < 256u')
+    return source[:start] + scan + source[end:]
 
 
 def main():
@@ -222,9 +196,7 @@ def main():
     surface.write_text(surface_fragment(base), encoding='utf-8')
     shaded = out / 'Nanite/GPUDrivenDrawWorldShaded.frag.wgsl'
     shaded_surface = out / 'Nanite/GPUDrivenDrawWorldSurfaceShaded.frag.wgsl'
-    ordered = out / 'Nanite/GPUDrivenDrawWorldOrdered63.vert.wgsl'
     normal_view = shaded_fragment(base)
-    ordered.write_text(ordered_vertex(normal_view), encoding='utf-8')
     shaded.write_text(normal_view, encoding='utf-8')
     surface_view = surface_fragment(normal_view)
     shaded_surface.write_text(surface_view, encoding='utf-8')
@@ -240,18 +212,12 @@ def main():
     culling = (nanite / 'GPUCullingPipeline.wgsl').read_text(encoding='utf-8')
     cull64 = player_culling(culling, 64)
     cull256 = player_culling(culling, 256)
-    occlusion = (nanite / 'StaticOcclusion.wgsl').read_text(encoding='utf-8')
     shadow = (nanite / 'ShadowDepth.wgsl').read_text(encoding='utf-8')
-    segments = ordered_shadow(shadow)
     for name, source in (('GPUDrivenDrawWorldOpaque.frag', opaque_fragment(normal_view, False)),
                          ('GPUDrivenDrawWorldSurfaceOpaque.frag', opaque_fragment(surface_view, True)),
                          ('GPUCullingPipeline64', cull64),
                          ('GPUCullingPipeline256', cull256),
-                         ('GPUCullingPipelineHZB64', static_culling(cull64, occlusion)),
-                         ('GPUCullingPipelineHZB256', static_culling(cull256, occlusion)),
-                         ('ShadowDepthMasked', masked_shadow(shadow)),
-                         ('ShadowDepthOrdered63', segments),
-                         ('ShadowDepthMaskedOrdered63', masked_shadow(segments))):
+                         ('ShadowDepthMasked', masked_shadow(shadow))):
         variant = out / 'Nanite' / (name + '.wgsl')
         variant.write_text(source, encoding='utf-8')
         subprocess.run([args.naga, variant, variant.with_suffix('.spv')], check=True)
@@ -263,11 +229,9 @@ def main():
     for source, name in ((wgsl, 'GPUDrivenDrawWorld.frag.spv'),
                          (surface, 'GPUDrivenDrawWorldSurface.frag.spv'),
                          (shaded, 'GPUDrivenDrawWorldShaded.frag.spv'),
-                         (ordered, 'GPUDrivenDrawWorldOrdered63.vert.spv'),
                          (shaded_surface, 'GPUDrivenDrawWorldSurfaceShaded.frag.spv'),
                          (VK / 'Nanite/EditorTextureCopy.wgsl', 'EditorTextureCopy.spv'),
-                         (nanite / 'StaticOccluderDepth.wgsl', 'StaticOccluderDepth.spv'),
-                         (nanite / 'StaticOccluderMax.wgsl', 'StaticOccluderMax.spv'),
+                         (nanite / 'HZBMaxMip.wgsl', 'HZBMaxMip.spv'),
                          (nanite / 'ShadowCulling.wgsl', 'ShadowCulling.spv'),
                          (nanite / 'ShadowDepth.wgsl', 'ShadowDepth.spv'),
                          (nanite / 'ShadowBlit.wgsl', 'ShadowBlit.spv'),

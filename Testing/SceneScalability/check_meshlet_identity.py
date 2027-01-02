@@ -112,12 +112,12 @@ def verify(root, count, draw):
     return markers
 
 
-def render(player, backend, world, root, env):
+def render(player, backend, world, root, env, frames_expected=1):
     log = root / 'player.log'
     with log.open('wb') as stream:
         run = subprocess.run([player, '--backend', backend, '--debug', '--world', world,
                               '--world-gi', '--offscreen', '--width', str(SIZE[0]), '--height', str(SIZE[1]),
-                              '--fixed', '--dryrun', '1', '--record', root / 'final', '--record-frames', '1',
+                              '--fixed', '--dryrun', str(frames_expected), '--record', root / 'final', '--record-frames', str(frames_expected),
                               '--clock-trace', root / 'clock.csv', '--save-dir', root / 'slots'],
                              env=env, stdout=stream, stderr=subprocess.STDOUT, timeout=90)
     text = log.read_text(errors='replace')
@@ -126,7 +126,7 @@ def render(player, backend, world, root, env):
             not re.search(r'\[D3D12:validation\].*severity=(ERROR|CORRUPTION)', text),
             f'Player failure ({run.returncode}), see {log}')
     frames = list(csv.DictReader((root / 'clock.csv').read_text().splitlines()))
-    require(len(frames) == 1 and frames[0]['render_ok'] == '1', f'Missing single rendered frame, see {log}')
+    require(len(frames) == frames_expected and all(f['render_ok'] == '1' for f in frames), f'Missing rendered frame, see {log}')
     return text
 
 

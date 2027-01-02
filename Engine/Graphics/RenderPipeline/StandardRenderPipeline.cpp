@@ -5878,7 +5878,7 @@ bool StandardRenderPipeline::UpdatePerFrame(RenderScene& scene, RenderView& view
         // requested shadow or reflection pass to make a scene fit.
         const bool geometryBatches = culling_pipeline_->NeedsBatches(*scene_snapshot_);
         if (geometryBatches || gpuDraw.NeedsMaterialBatches() ||
-            (AllowOrderedSegments() && culling_pipeline_->PreferMixedStatic(*scene_snapshot_))) {
+            (culling_pipeline_->PreferMixedStatic(*scene_snapshot_))) {
             batch_main_view_ = (!geometryBatches || gpuDraw.IsBatchingEnabled()) && !editor_mode_ &&
                 settings_.quality.IsPassEnabled(RenderPassID::DeferredLighting) &&
                 (!settings_.quality.IsPassEnabled(RenderPassID::Shadow) || shadow_module_) &&
@@ -5902,8 +5902,7 @@ bool StandardRenderPipeline::UpdatePerFrame(RenderScene& scene, RenderView& view
                 return false;
             }
             using Preparation = nanite::GPUCullingPipeline::BatchPreparation;
-            const auto candidateVP = view.GetProjectionMatrix() * candidateView;
-            const auto result = culling_pipeline_->PrepareBatches(*scene_snapshot_, slot, world_light_records_, &candidateVP);
+            const auto result = culling_pipeline_->PrepareBatches(*scene_snapshot_, slot, world_light_records_);
             if (result == Preparation::MapFailed) retry_reason_ = RetryReason::BatchMap;
             if (result != Preparation::Ready) return false;
 
@@ -5914,7 +5913,7 @@ bool StandardRenderPipeline::UpdatePerFrame(RenderScene& scene, RenderView& view
             // A change of texture bindings alone needs neither early geometry
             // recording nor extra shadow passes. Keep the normal culling pass.
             if (geometryBatches && command && product_world_gi_ && lightingGraph && !borrowed_light_slots_ &&
-                !gpuDraw.HasMergedSkinning() && !culling_pipeline_->HasStaticOccluders() &&
+                !gpuDraw.HasMergedSkinning() &&
                 (platform == RHIPlatform::Metal || platform == RHIPlatform::Vulkan)) {
                 const bool external = command->cmd != nullptr;
                 if (!external && !BeginMainCommand(*command)) return false;
@@ -5923,7 +5922,7 @@ bool StandardRenderPipeline::UpdatePerFrame(RenderScene& scene, RenderView& view
                     !std::getenv("TAA_OFF") && !(external && std::getenv("PRIMAL_LEGACY_POST")));
                 const auto jitter = gpuDraw.RasterJitterNDC(static_cast<u32>(frameCount_), jitter_sample_offset_);
                 if (!culling_pipeline_->ExecuteBatched(command->cmd, *scene_snapshot_, candidateView,
-                                                       view.GetProjectionMatrix(), slot, jitter, AllowOrderedSegments())) {
+                                                       view.GetProjectionMatrix(), slot, jitter)) {
                     scene_snapshot_->ResolveUpload(false);
                     retry_reason_ = RetryReason::BatchRecording;
                     return false;
@@ -6880,32 +6879,6 @@ bool StandardRenderPipeline::BuildRenderGraph(ResourceHandle backBuffer, u32 cbI
 
     // Pass 1a: HZB + Culling
     if (!batchesRecorded && culling_pipeline_ && scene_snapshot_ && gpuDraw.IsInitialized()) {
-        // The depth, MAX pyramid and descriptor sets are private to this
-        // command and physical frame slot. The producer implements its D32
-        // and per-mip transitions, as in BuildMainHZB. Keep the three side
-        // effects in record order, and measure both producers separately.
-        if (batch_main_view_ && AllowOrderedSegments() && culling_pipeline_->HasStaticOccluders()) {
-            const auto setupDepth = [&](NanitePassData& data, RenderGraphBuilder& builder) {
-                builder.SideEffect();
-                data.culling_pipeline = culling_pipeline_;
-                data.scene_snapshot = scene_snapshot_.get();
-                data.view_matrix = view_matrix_;
-                data.proj_matrix = proj_matrix_;
-                data.buffer_index = cbIdx;
-                data.frame_count = frameCount_;
-            };
-            graph.AddPass<NanitePassData>("NaniteStaticDepth", RGPassType::Graphics, setupDepth,
-                [this, reuseNanite](const NanitePassData& data, RenderGraphContext& ctx) {
-                    const auto jitter = nanite::GPUDrivenDrawPipeline::Get().RasterJitterNDC(
-                        static_cast<u32>(data.frame_count), jitter_sample_offset_);
-                    if (!data.culling_pipeline->RasterStaticOccluders(ctx.cmdBuffer, *data.scene_snapshot,
-                        data.view_matrix, data.proj_matrix, data.buffer_index, jitter, reuseNanite)) ctx.Fail();
-                });
-            graph.AddPass<NanitePassData>("NaniteStaticHZB", RGPassType::Compute, setupDepth,
-                [](const NanitePassData& data, RenderGraphContext& ctx) {
-                    if (!data.culling_pipeline->ReduceStaticOccluders(ctx.cmdBuffer, data.buffer_index)) ctx.Fail();
-                });
-        }
         graph.AddPass<NanitePassData>(
             "NaniteCulling",
             RGPassType::Compute,
@@ -6926,8 +6899,7 @@ bool StandardRenderPipeline::BuildRenderGraph(ResourceHandle backBuffer, u32 cbI
                     static_cast<u32>(data.frame_count), jitter_sample_offset_);
                 const bool ok = batch_main_view_
                     ? data.culling_pipeline->ExecuteBatched(cmd, *data.scene_snapshot, data.view_matrix,
-                                                          data.proj_matrix, data.buffer_index, jitter,
-                                                          AllowOrderedSegments())
+                                                          data.proj_matrix, data.buffer_index, jitter)
                     : data.culling_pipeline->Execute(cmd, *data.scene_snapshot, data.view_matrix,
                                                    data.proj_matrix, data.streaming_manager, data.buffer_index, jitter);
                 if (!ok) ctx.Fail();
@@ -10208,15 +10180,8 @@ void StandardRenderPipeline::RenderWithCommandBuffer(
     if (!prefix.batchesRecorded && culling_pipeline_ && scene_snapshot_ && gpuDraw.IsInitialized()) {
         cpu_stall_audit::Scope phase("render.culling");
         const auto jitter = gpuDraw.RasterJitterNDC(static_cast<u32>(frameCount_), jitter_sample_offset_);
-        if (batch_main_view_ && AllowOrderedSegments() && culling_pipeline_->HasStaticOccluders() &&
-            (!culling_pipeline_->RasterStaticOccluders(cmd, *scene_snapshot_, view_matrix_, proj_matrix_, cbIdx, jitter) ||
-             !culling_pipeline_->ReduceStaticOccluders(cmd, cbIdx))) {
-            RejectNaniteRecording(cbIdx);
-            return;
-        }
         const bool ok = batch_main_view_
-            ? culling_pipeline_->ExecuteBatched(cmd, *scene_snapshot_, view_matrix_, proj_matrix_, cbIdx, jitter,
-                                                AllowOrderedSegments())
+            ? culling_pipeline_->ExecuteBatched(cmd, *scene_snapshot_, view_matrix_, proj_matrix_, cbIdx, jitter)
             : culling_pipeline_->Execute(cmd, *scene_snapshot_, view_matrix_, proj_matrix_, streaming_manager_, cbIdx, jitter);
         if (!ok) {
             RejectNaniteRecording(cbIdx);
@@ -12354,15 +12319,14 @@ void StandardRenderPipeline::Render(RenderScene& scene, RenderView& view,
     // masked coverage in the original draw and only change the queue boundary.
     const char* mixedOpt = std::getenv("PRIMAL_NANITE_EARLY_MIXED");
     const bool mixedPrefix = mixedOpt && std::strcmp(mixedOpt, "1") == 0 &&
-        !main.cmd && culling_pipeline_ && scene_snapshot_ && AllowOrderedSegments() &&
+        !main.cmd && culling_pipeline_ && scene_snapshot_ &&
         culling_pipeline_->PreferMixedStatic(*scene_snapshot_);
     const bool canSplit = (!early || std::strcmp(early, "1") == 0) && !editor_mode_ && UsesWorldSurfaceMaterials() &&
         device_->GetPlatform() == RHIPlatform::Vulkan && batch_main_view_ && !meshlet_page_draw_ &&
         (gpuDraw.HasOpaqueWorldCoverage() || mixedPrefix);
     const char* p0 = std::getenv("PRIMAL_NANITE_SUBMIT_P0");
     const bool reuseNanite = canSplit && (!p0 || std::strcmp(p0, "1") == 0) &&
-        !main.cmd && culling_pipeline_ && (culling_pipeline_->HasStaticOccluders() || mixedPrefix) &&
-        AllowOrderedSegments() && nanite::GlobalSDF::Get().IsInitialized();
+        !main.cmd && culling_pipeline_ && nanite::GlobalSDF::Get().IsInitialized();
     PointCellBuild pointBuild;
     const auto prepare = [&] {
         renderGraph_->Clear(cbIdx);
@@ -12434,12 +12398,17 @@ void StandardRenderPipeline::Render(RenderScene& scene, RenderView& view,
     // Small mixed scenes may not amortize the static HZB. In either case
     // submit only after the complete scene draw, before global SDF work.
     const auto& passes = renderGraph_->GetPasses();
-    const bool hasDepthPrefix = canSplit && passes.size() > 4 &&
-        passes[0]->GetName() == "NaniteStaticDepth" && passes[1]->GetName() == "NaniteStaticHZB";
-    const u32 prefixPasses = hasDepthPrefix ? 4u : 2u;
-    const bool split = canSplit && (hasDepthPrefix || mixedPrefix) && passes.size() > prefixPasses &&
-        passes[prefixPasses-2]->GetName() == "NaniteCulling" &&
-        passes[prefixPasses-1]->GetName() == "NaniteSceneRender" &&
+    u32 prefixPasses = 0;
+    bool rendered = false;
+    while (prefixPasses < passes.size()) {
+        const auto& name = passes[prefixPasses]->GetName();
+        if (name == "GlobalSDF_Voxelization") break;
+        if (name != "NaniteCulling" && name != "NaniteSceneRender" && name != "HZBBuild" &&
+            name != "NaniteHzbPass2Cull" && name != "NaniteHzbPass2Draw" && name != "HZBBuildPass2") break;
+        rendered |= name == "NaniteSceneRender";
+        ++prefixPasses;
+    }
+    const bool split = canSplit && rendered && prefixPasses < passes.size() &&
         passes[prefixPasses]->GetName() == "GlobalSDF_Voxelization";
     if (const auto* stats = std::getenv("PRIMAL_P0_STATS"); stats && *stats == '1' && frameCount_ < 8) {
         std::string prefix;

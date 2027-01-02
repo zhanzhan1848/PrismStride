@@ -5,7 +5,7 @@ from pathlib import Path
 from struct import pack_into, unpack_from
 
 from check_dispatch_limit import entity, tile
-from check_draw_capture import require
+from check_draw_capture import require, commands
 from check_material_layers import texture
 from check_material_normals import quad
 from check_meshlet_identity import render
@@ -53,29 +53,30 @@ def check(player, world, case, enabled):
     root.mkdir()
     draw = root / 'draw'
     env = fixture_env(False)
-    env.update(PRIMAL_SHADER_ROOT=str(player.parent), PRIMAL_BATCH_VISIBILITY='1', PRIMAL_BATCH_FRUSTUM='1',
-               PRIMAL_NANITE_STATIC_HZB=str(int(enabled)), PRIMAL_NANITE_RASTER_STATS='1',
+    env.update(TAA_OFF='1', PRIMAL_SHADER_ROOT=str(player.parent), PRIMAL_BATCH_VISIBILITY='1', PRIMAL_BATCH_FRUSTUM='1',
+               PRIMAL_OCCLUSION=str(int(enabled)), PRIMAL_NANITE_RASTER_STATS='1',
                PRIMAL_WORLD_TEXTURE_MASKS='0' if case == 'alpha' else '1', PRIMAL_RENDER_SCALE='1',
-               LUMEN_COMPARE_DIR=str(draw), LUMEN_COMPARE_FRAMES='1', LUMEN_COMPARE_PASSES='Culling.Order,GI.GBuffer')
-    text = render(player, 'vulkan', world, root, env)
-    frame = draw / 'frame-1'
+               LUMEN_COMPARE_DIR=str(draw), LUMEN_COMPARE_FRAMES='2', LUMEN_COMPARE_PASSES='Culling.Order,GI.GBuffer')
+    text = render(player, 'vulkan', world, root, env, 2)
+    frame = draw / 'frame-2'
     meta = json.loads((frame / 'capture.json').read_text())
     require(meta['complete'] and meta['completion_checked'], 'Incomplete GPU capture')
     capture.archive(argparse.Namespace(output=draw, clean=True))
-    active = enabled and case == 'opaque'
-    require(('[StaticHZB] slot=' in text) == active and (not active or ' seeds=1 segments=1 ' in text),
-            f'Unexpected static HZB path, see {root}/player.log')
+    require(('[GPUCulling] Stage 5 MAX-HZB active' in text) == enabled,
+            f'Unexpected MAX-HZB path, see {root}/player.log')
     expected = dict(opaque='opaque=true surface=true masked=false alpha_clip=false',
                     masked='opaque=false surface=true masked=true alpha_clip=false',
                     alpha='opaque=false surface=false masked=false alpha_clip=true')
     coverage = 'masked' if case == 'alpha-texture' else case
     require('shaded=true ' + expected[coverage] in text, f'Incorrect coverage path, see {root}/player.log')
     order = {r['name']: raw_bytes(draw, frame / r['file']) for r in meta['resources'] if r['pass'] == 'Culling.Order'}
+    active = sum(n for _, n, _, _ in commands(order['draw-1'])) == 1
+    require(active == (enabled and case == 'opaque'), 'Lost visible geometry through a cutout')
     for i, ids in enumerate(((99999,), (100001,) if active else (100000, 100001))):
-        args = unpack_from('<4I', order[f'draw-{i}'])
+        args = commands(order[f'draw-{i}'])
         lookup = {(271, 369): 99999, (272, 370): 100000, (273, 370): 100001}
         words = tuple(lookup[unpack_from('<II', order[f'ids-{i}'], j * 8)] for j in range(len(ids)))
-        require(args == (63, len(ids), 0, 0) and words == ids, f'Incorrect draw {i}: {args}, {words} in {root}')
+        require(sum(n for _, n, _, _ in args) == len(ids) and words == ids, f'Incorrect draw {i}: {args}, {words} in {root}')
     depth, = [r for r in meta['resources'] if r['name'] == 'depth' and r['pass'] == 'GI.GBuffer']
     require((depth['format'], depth['bpp']) == (78, 4), 'Expected D32')
     data = raw_bytes(draw, frame / depth['file'])

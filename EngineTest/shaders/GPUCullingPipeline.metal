@@ -14,7 +14,7 @@ struct InstanceData {
     uint cluster_start;                      // 4 bytes at offset 136
     uint cluster_count;                      // 4 bytes at offset 140
     uint cluster_map_base;                   // 4 bytes at offset 144
-    uint meshlet_base;                      // 4 bytes at offset 148
+    uint meshlet_base;                       // 4 bytes at offset 148 (meta1.y)
     uint padding1;                           // 4 bytes at offset 152 (extra padding for 16-byte alignment)
     uint source_instance_index;               // 4 bytes at offset 156 (extra padding for alignment)
     packed_float3 bounds_center;             // 12 bytes at offset 160
@@ -80,12 +80,16 @@ struct CullingUniforms {
     uint force_pass_all; // 🔥 DEBUG: Force all geometry to pass culling
     uint enable_debug_output; // 🔥 DEBUG: Enable debug output
     // 与 CPU CullingConstants（GPUCullingPipeline.h）尾部字段逐位对齐：
+    uint reserved;
     uint total_meshlet_count;   // zero when the current geometry pair is unavailable
     float view_forward_sign;    // +1 = +Z forward（LH, MetalCamera），-1 = -Z forward（RH）
+    uint b1_flags;              // Stage B1 bitmask: bit0=parallel, bit1=5-buckets, bit2=max-HZB
+    uint hzb_dilation_px;       // Stage B1 motion dilation in half-res HZB pixels
     uint global_cluster_base;   // Stage 6 converts validated local IDs to draw IDs.
     uint packed_batch;          // One invocation per row of the validated map.
     float clip_guard_x;
     float clip_guard_y;
+    uint pad[2];
 };
 
 // Intermediate visibility results (progressive filtering)
@@ -108,6 +112,11 @@ struct ClusterVisibility {
     uint padding[3];
 };
 static_assert(sizeof(ClusterVisibility) == 12 * sizeof(uint), "cluster visibility stride");
+
+// Frustum Planes for culling (traditional method)
+struct FrustumPlanes {
+    float4 planes[6]; // left, right, top, bottom, near, far
+};
 
 // Cone-based frustum representation (more efficient for tile-based culling)
 struct ConeFrustum {
@@ -145,10 +154,153 @@ struct CullingDebugData {
 // ============================================================================
 constant uint MAX_INSTANCES = 100000;
 constant uint MAX_CLUSTERS = 1000000; // GPUCullingPipeline::FitsDispatch
+constant uint MAX_COMPACT_WORKGROUPS = 256u;
+constant uint CULL_FLAG_PARALLEL_EXPAND      = 1u;
+constant uint CULL_FLAG_DRAW_BUCKETS         = 2u;
+constant uint CULL_FLAG_CONSERVATIVE_MAX_HZB = 4u;
+constant uint CULL_FLAG_MULTI_WG_COMPACT     = 8u;
 constant uint MAX_DEBUG_ENTRIES = 1000;
 constant uint STAGE1_DEBUG_OFFSET = 0;           // Stage 1 uses indices 0-499
 constant uint STAGE4_DEBUG_OFFSET = 500;         // Stage 4 uses indices 500-999
 constant uint STAGE_DEBUG_COUNT = 500;           // 500 entries per stage
+
+float4 normalize_plane(float4 plane) {
+    float3 normal = plane.xyz;
+    float len = sqrt(normal.x * normal.x + normal.y * normal.y + normal.z * normal.z);
+    if (len > 1e-6f) {
+        return float4(normal / len, plane.w / len);
+    }
+    return float4(0.0f, 0.0f, 0.0f, 1.0f);
+}
+
+// Stage B1: True Gribb-Hartmann world-space frustum planes extracted from ROWS of VP
+// for [0, 1] clip Z (valid for both LH +Z and RH -Z cameras).
+FrustumPlanes extract_frustum_planes_gh(float4x4 vp) {
+    float4 r0 = float4(vp[0].x, vp[1].x, vp[2].x, vp[3].x);
+    float4 r1 = float4(vp[0].y, vp[1].y, vp[2].y, vp[3].y);
+    float4 r2 = float4(vp[0].z, vp[1].z, vp[2].z, vp[3].z);
+    float4 r3 = float4(vp[0].w, vp[1].w, vp[2].w, vp[3].w);
+    FrustumPlanes frustum;
+    frustum.planes[0] = normalize_plane(r3 + r0); // Left
+    frustum.planes[1] = normalize_plane(r3 - r0); // Right
+    frustum.planes[2] = normalize_plane(r3 + r1); // Bottom
+    frustum.planes[3] = normalize_plane(r3 - r1); // Top
+    frustum.planes[4] = normalize_plane(r2);      // Near
+    frustum.planes[5] = normalize_plane(r3 - r2); // Far
+    return frustum;
+}
+
+bool sphere_in_frustum_gh(float3 center, float radius, FrustumPlanes frustum) {
+    for (uint i = 0u; i < 6u; ++i) {
+        float4 p = frustum.planes[i];
+        if (dot(p.xyz, p.xyz) > 0.25f) {
+            if (dot(p.xyz, center) + p.w < -radius) {
+                return false;
+            }
+        }
+    }
+    return true;
+}
+
+uint compute_tri_bucket(uint tri_count) {
+    if (tri_count <= 8u)  return 0u;
+    if (tri_count <= 16u) return 1u;
+    if (tri_count <= 32u) return 2u;
+    if (tri_count <= 64u) return 3u;
+    return 4u;
+}
+
+// Extract frustum planes from view-projection matrix for WORLD-SPACE culling
+// 🔥 FINAL ATTEMPT: Use traditional row-wise extraction without transpose
+FrustumPlanes extract_frustum_planes(float4x4 view_projection_matrix) {
+    FrustumPlanes frustum;
+
+    // 🔥 BACK TO WORKING: Use column-based extraction that was working before
+    float4x4 vp = view_projection_matrix;
+
+    // Access columns directly
+    float4 col0 = vp[0]; // First column
+    float4 col1 = vp[1]; // Second column
+    float4 col2 = vp[2]; // Third column
+    float4 col3 = vp[3]; // Fourth column
+
+    // Standard extraction without negation
+    frustum.planes[0] = normalize_plane(col3 + col0); // Left
+    frustum.planes[1] = normalize_plane(col3 - col0); // Right
+    frustum.planes[2] = normalize_plane(col3 + col1); // Bottom
+    frustum.planes[3] = normalize_plane(col3 - col1); // Top
+    frustum.planes[4] = normalize_plane(col3 + col2); // Near
+    frustum.planes[5] = normalize_plane(col3 - col2); // Far
+
+    return frustum;
+}
+
+// Test sphere against frustum planes with proper tolerance
+// 🔥 DEBUG VERSION: Returns which plane caused culling for debugging
+int test_sphere_frustum_debug(BoundingSphere sphere, FrustumPlanes frustum, float debug_distances[6]) {
+    // 🔥 FIX: Use depth-based relative tolerance
+    // In view space, we care about Z depth for tolerance calculation
+    float depth = abs(sphere.center.z); // Distance from camera in depth
+    float relative_tolerance = max(0.5, depth * 0.02); // 2% of depth, minimum 0.5
+    float effective_radius = sphere.radius + relative_tolerance;
+
+    // Test all 6 planes with the corrected formulas
+    for (int i = 0; i < 6; i++) {
+        float4 plane = frustum.planes[i];
+
+        // Skip invalid planes
+        float3 normal = plane.xyz;
+        float normal_length = length(normal);
+
+        if (normal_length < 0.001) {
+            debug_distances[i] = 0.0;
+            continue;
+        }
+
+        // Calculate distance from sphere center to plane
+        float distance = dot(float4(float3(sphere.center), 1.0), plane);
+        debug_distances[i] = distance; // Store distance for debugging
+
+        // 🔥 BACK TO ORIGINAL: Use standard culling logic
+        // For outward-pointing planes: distance < -effective_radius means outside frustum
+        if (distance < -effective_radius) {
+            return i; // Return which plane caused culling
+        }
+    }
+
+    return -1; // No culling
+}
+
+// Non-debug version for performance
+bool test_sphere_frustum(BoundingSphere sphere, FrustumPlanes frustum) {
+    // 🔥 FIX: Use depth-based relative tolerance
+    float depth = abs(sphere.center.z); // Distance from camera in depth
+    float relative_tolerance = max(0.5, depth * 0.02); // 2% of depth, minimum 0.5
+    float effective_radius = sphere.radius + relative_tolerance;
+
+    // Test all 6 planes with the corrected formulas
+    for (int i = 0; i < 6; i++) {
+        float4 plane = frustum.planes[i];
+
+        // Skip invalid planes
+        float3 normal = plane.xyz;
+        float normal_length = length(normal);
+
+        if (normal_length < 0.001) {
+            continue;
+        }
+
+        // Calculate distance from sphere center to plane
+        float distance = dot(float4(float3(sphere.center), 1.0), plane);
+
+        // 🔥 BACK TO ORIGINAL: Use standard culling logic
+        if (distance < -effective_radius) {
+            return false;
+        }
+    }
+
+    return true;
+}
 
 // More efficient cone-based intersection test (based on CullLights.hlsl approach)
 bool intersect_cone_frustum(BoundingSphere sphere, ConeFrustum cone_frustum) {
@@ -234,6 +386,36 @@ uint select_lod_level(float distance, float screen_space_error, float lod_bias, 
     return max_lod_levels - 1;
 }
 
+// Normal Cone backface culling test
+// meshopt convention: cone_axis points along average face normal (outward)
+// cone_cutoff = sin(half_angle) of normal cone
+// Cull when dot(view_dir, cone_axis_world) >= cone_cutoff + radius/dist
+bool is_backface_culled(
+    const device MeshletData& meshlet,
+    float3 meshlet_center_world,
+    float3 camera_position_ws,
+    float4x4 world_matrix,
+    float meshlet_world_radius)
+{
+    // Transform cone_axis from local to world space (rotation only)
+    float3 cone_axis_local = float3(meshlet.cone_axis[0], meshlet.cone_axis[1], meshlet.cone_axis[2]);
+    float axis_len = length(cone_axis_local);
+    if (axis_len < 0.001f) return false;
+    float3 cone_axis_world = normalize((world_matrix * float4(cone_axis_local, 0.0f)).xyz);
+
+    float3 view_dir = meshlet_center_world - camera_position_ws;
+    float dist = length(view_dir);
+    if (dist < 1e-6f) return false;
+    view_dir /= dist;
+
+    float dp = dot(view_dir, cone_axis_world);
+
+    // Conservative: add radius/distance + safety margin
+    float cutoff = meshlet.cone_cutoff + meshlet_world_radius / dist + 0.1f;
+
+    return dp >= cutoff; // true = backfacing
+}
+
 // ============================================================================
 // Stage 0: Complete Buffer Reset (Clear all GPU buffers for fresh frame)
 // ============================================================================
@@ -251,8 +433,13 @@ kernel void stage0_reset_all_buffers(
 
     // Clear atomic counters (only first thread does this)
     if (idx == 0) {
-        atomic_store_explicit(visible_counter, 0, memory_order_relaxed);
-        atomic_store_explicit(cluster_visibility_counter, 0, memory_order_relaxed); // NEW: Reset cluster visibility counter
+        atomic_store_explicit(&visible_counter[0], 0, memory_order_relaxed);
+        atomic_store_explicit(cluster_visibility_counter, 0, memory_order_relaxed);
+        if ((uniforms.b1_flags & CULL_FLAG_DRAW_BUCKETS) != 0u) {
+            for (uint b = 1u; b < 12u; ++b) {
+                atomic_store_explicit(&visible_counter[b], 0, memory_order_relaxed);
+            }
+        }
     }
 
     // Clear instance visibility buffer
@@ -276,7 +463,8 @@ kernel void stage0_reset_all_buffers(
     // CRITICAL FIX: Ensure visible_cluster_list is properly cleared
     // This prevents stale data from being used in rendering
     if (idx < uniforms.cluster_count && idx < MAX_CLUSTERS) {
-        visible_cluster_list[2*idx] = visible_cluster_list[2*idx+1] = 0; // Clear to 0, not 0xFFFFFFFF
+        visible_cluster_list[idx * 2u + 0u] = 0;
+        visible_cluster_list[idx * 2u + 1u] = 0;
     }
 }
 
@@ -375,14 +563,86 @@ kernel void stage1_instance_frustum_culling(
         return;
     }
 
-    // Match WGSL's conservative near/far test. World-space side planes
-    // evaluated on view-space XY lose depth and reject visible instances.
-    // The rasterizer clips the sides. HZB still runs on expanded clusters.
+    if ((uniforms.b1_flags & CULL_FLAG_PARALLEL_EXPAND) != 0u) {
+        bool culled = false;
+        if (uniforms.force_pass_all == 0u) {
+            FrustumPlanes planes = extract_frustum_planes_gh(uniforms.view_projection_matrix);
+            if (!sphere_in_frustum_gh(bounds_center, bounds_radius, planes)) {
+                culled = true;
+            }
+        }
+        instance_visibility[instance_id].is_visible = culled ? 0u : 1u;
+        instance_visibility[instance_id].instance_index = instance_id;
+        instance_visibility[instance_id].lod_level = 0u;
+        instance_visibility[instance_id].distance_rank = culled ? 0u : uint(max(0.0f, view_z) * 100.0f);
+        return;
+    }
+
+    // 🔥 FIX: Use very conservative tolerance to avoid false positives
+    float conservative_tolerance = 2.0; // Fixed large tolerance for safety
+    float effective_radius = bounds_radius + conservative_tolerance;
+
+    // Extract view-space frustum planes
+    FrustumPlanes view_frustum = extract_frustum_planes(uniforms.view_projection_matrix);
+
+    // Test against side planes only (skip near/far as we already tested them)
+    for (int i = 0; i < 4; i++) { // Only test Left, Right, Bottom, Top
+        float4 plane = view_frustum.planes[i];
+        float3 normal = plane.xyz;
+        float normal_length = length(normal);
+
+        if (normal_length < 0.001) continue;
+
+        // 🔥 FIX: For side planes in view space, only use XY coordinates
+        // Create a 3D point with Z=0 for side plane testing (since side planes are perpendicular to Z axis)
+        float3 view_pos_xy_only = float3(view_center_4.xy, 0.0);
+        float distance = dot(float4(view_pos_xy_only, 1.0), plane);
+
+        // Conservative culling check - only cull if clearly outside
+        if (distance < -effective_radius * 2.0) { // Extra safety factor
+
+            // 🔥 DEBUG: Record culled objects for debugging
+            if (uniforms.enable_debug_output) {
+                uint debug_idx = atomic_fetch_add_explicit(cluster_visibility_counter, 1, memory_order_relaxed);
+                debug_idx = STAGE1_DEBUG_OFFSET + (debug_idx % STAGE_DEBUG_COUNT);
+
+                if (debug_idx < MAX_DEBUG_ENTRIES) {
+                    float distance_to_camera = length(bounds_center - uniforms.camera_position.xyz);
+                    debug_buffer[debug_idx].view_space_z = view_center_4.z;
+                    debug_buffer[debug_idx].bounds_radius = bounds_radius;
+                    debug_buffer[debug_idx].distance_to_camera = distance_to_camera;
+                    debug_buffer[debug_idx].is_visible = 0;
+                    debug_buffer[debug_idx].instance_id = instance_id;
+                    debug_buffer[debug_idx].cluster_id = 0xFFFFFFFF;
+                    debug_buffer[debug_idx].culling_reason = 0; // Frustum
+                    debug_buffer[debug_idx].culling_plane = i; // Which side plane caused culling
+
+                    // Calculate all plane distances for debugging
+                    for (int p = 0; p < 6; p++) {
+                        float4 current_plane = view_frustum.planes[p];
+                        if (p < 4) { // Side planes use XY only
+                            float3 current_view_pos_xy = float3(view_center_4.xy, 0.0);
+                            debug_buffer[debug_idx].plane_distances[p] = dot(float4(current_view_pos_xy, 1.0), current_plane);
+                        } else { // Near/Far planes use full XYZ
+                            debug_buffer[debug_idx].plane_distances[p] = dot(float4(view_center_4.xyz, 1.0), current_plane);
+                        }
+                    }
+                }
+            }
+
+            instance_visibility[instance_id].is_visible = 0;
+            instance_visibility[instance_id].instance_index = instance_id;
+            instance_visibility[instance_id].lod_level = 0;
+            instance_visibility[instance_id].distance_rank = 0;
+            return;
+        }
+    }
+
     // If we get here, object is visible
     instance_visibility[instance_id].is_visible = 1;
     instance_visibility[instance_id].instance_index = instance_id;
     instance_visibility[instance_id].lod_level = 0;
-    float distance_z = max(0.0, view_z);
+    float distance_z = max(0.0, -view_center_4.z);
     instance_visibility[instance_id].distance_rank = (uint)(distance_z * 100.0);
 
     // 🔥 DEBUG: Record ALL instances (both visible and culled) for Stage 1 analysis
@@ -408,9 +668,21 @@ kernel void stage1_instance_frustum_culling(
             debug_buffer[debug_idx].culling_reason = 2; // None (reached here = not culled)
             debug_buffer[debug_idx].culling_plane = 0xFFFFFFFF; // None
 
-            for (int p = 0; p < 4; p++) debug_buffer[debug_idx].plane_distances[p] = 0.0f;
-            debug_buffer[debug_idx].plane_distances[4] = view_z;
-            debug_buffer[debug_idx].plane_distances[5] = uniforms.far_plane - view_z;
+            // 🔥 DEBUG: Calculate plane distances for analysis even if not culled
+            FrustumPlanes view_frustum = extract_frustum_planes(uniforms.view_projection_matrix);
+
+            // Calculate distances to all 6 planes for debugging
+            for (int p = 0; p < 6; p++) {
+                float4 plane = view_frustum.planes[p];
+
+                // For side planes, use XY only
+                if (p < 4) { // Left, Right, Bottom, Top
+                    float3 view_pos_xy_only = float3(view_center_4.xy, 0.0);
+                    debug_buffer[debug_idx].plane_distances[p] = dot(float4(view_pos_xy_only, 1.0), plane);
+                } else { // Near, Far
+                    debug_buffer[debug_idx].plane_distances[p] = dot(float4(view_center_4.xyz, 1.0), plane);
+                }
+            }
         }
     }
 }
@@ -501,6 +773,25 @@ kernel void stage3_lod_selection(
 // Stage 4: Cluster-Level Expansion & Culling
 // ============================================================================
 
+static inline uint find_instance_for_cluster(device const InstanceData* instances,
+                                             uint flat_id, uint inst_count) {
+    uint lo = 0u;
+    uint hi = inst_count;
+    while (lo < hi) {
+        uint mid = lo + ((hi - lo) >> 1u);
+        uint start = instances[mid].cluster_start;
+        uint count = instances[mid].cluster_count;
+        if (flat_id < start) {
+            hi = mid;
+        } else if (flat_id >= start + count) {
+            lo = mid + 1u;
+        } else {
+            return mid;
+        }
+    }
+    return 0xFFFFFFFFu;
+}
+
 inline float4 magnitude_bound(float4x4 m, float4 p) {
     return abs(m[0])*p.x + abs(m[1])*p.y + abs(m[2])*p.z + abs(m[3])*p.w;
 }
@@ -508,223 +799,602 @@ inline float4 magnitude_bound(float4x4 m, float4 p) {
 kernel void stage4_cluster_expansion(
     device const InstanceVisibility* instance_visibility [[buffer(1)]],
     device const InstanceData* instances [[buffer(0)]],
-    device const MeshletData* meshlets [[buffer(11)]], // NEW: Global meshlet buffer for backface culling
+    device const MeshletData* meshlets [[buffer(11)]], // Global meshlet buffer for backface culling
     device ClusterVisibility* cluster_visibility [[buffer(4)]],
     device atomic_uint* cluster_visibility_counter [[buffer(9)]],
     device CullingDebugData* debug_buffer [[buffer(10)]], // Add debug buffer
     constant CullingUniforms& uniforms [[buffer(2)]],
     uint3 global_id [[thread_position_in_grid]])
 {
-    // A packed batch owns one slot per cluster. Rejected rows stay clear from
-    // Stage 0 until the stable Stage 6 scan. Ordinary draws may lack a map.
-    const bool batch = uniforms.packed_batch != 0;
-    uint first_instance = 0;
-    uint end_instance = min(uniforms.instance_count, MAX_INSTANCES);
-    uint write_pos = 0;
-    if (batch) {
-        if (global_id.x >= uniforms.cluster_count) return;
-        uint high = end_instance;
-        while (first_instance + 1u < high) {
-            uint mid = (first_instance + high) / 2u;
-            if (instances[mid].cluster_start <= global_id.x) first_instance = mid;
-            else high = mid;
+    if (uniforms.packed_batch != 0 || (uniforms.b1_flags & CULL_FLAG_PARALLEL_EXPAND) == 0) {
+        const bool batch = uniforms.packed_batch != 0;
+        uint first_instance = 0;
+        uint end_instance = min(uniforms.instance_count, MAX_INSTANCES);
+        uint write_pos = 0;
+        if (batch) {
+            if (global_id.x >= uniforms.cluster_count) return;
+            uint high = end_instance;
+            while (first_instance + 1u < high) {
+                uint mid = (first_instance + high) / 2u;
+                if (instances[mid].cluster_start <= global_id.x) first_instance = mid;
+                else high = mid;
+            }
+            end_instance = first_instance + 1u;
+            write_pos = global_id.x;
+        } else if (global_id.x != 0) {
+            return;
         }
-        end_instance = first_instance + 1u;
-        write_pos = global_id.x;
-    } else if (global_id.x != 0) {
+
+        const bool force_pass = uniforms.force_pass_all != 0;
+        uint debug_write_pos = 0;
+        for (uint instance_id = first_instance; instance_id < end_instance; instance_id++) {
+            if (!force_pass && instance_visibility[instance_id].is_visible == 0) {
+                continue;
+            }
+
+            device const InstanceData& instance = instances[instance_id];
+            const uint lod_level = force_pass ? 0u : instance_visibility[instance_id].lod_level;
+            const uint cluster_count = instance.cluster_count;
+            const uint global_cluster_base = instance.cluster_map_base;
+            if (global_cluster_base > uniforms.cluster_count ||
+                cluster_count > uniforms.cluster_count - global_cluster_base) {
+                continue;
+            }
+
+            const uint first = batch ? global_id.x : global_cluster_base;
+            const uint end = batch ? global_id.x + 1u : global_cluster_base + cluster_count;
+            for (uint flat_id = first; flat_id < end; flat_id++) {
+                float3 cluster_world_center = float3(instance.bounds_center);
+                float cluster_bounds_radius = instance.bounds_radius;
+                bool cluster_visible = true;
+                int cluster_culling_plane_idx = -1;
+                uint actual_meshlet_id = 0xffffffffu;
+                float backface_cos_angle_val = 0.0;
+                float backface_cutoff_val = 0.0;
+
+                const uint meshlet_id = instance.meshlet_base + (flat_id - global_cluster_base);
+                if (uniforms.total_meshlet_count != 0u) {
+                    if (meshlet_id < uniforms.total_meshlet_count) {
+                        actual_meshlet_id = meshlet_id;
+                        const device MeshletData& meshlet = meshlets[meshlet_id];
+                        const float3 center(meshlet.center[0], meshlet.center[1], meshlet.center[2]);
+                        const float4 world_center = instance.world_matrix * float4(center, 1.0);
+                        // Bound clip X, Y and W directly from the verified local
+                        // radius, independent of the scale and handedness of W.
+                        const float r = as_type<float>(meshlet.padding);
+                        if (batch && !force_pass && uniforms.clip_guard_x > 0.0f && r > 0.0f) {
+                            const float4 clip = uniforms.projection_matrix * (uniforms.view_matrix * world_center);
+                            const float4x4 rows = transpose(uniforms.view_projection_matrix * instance.world_matrix);
+                            // Match the WGSL bound before world/eye translation cancellation.
+                            const float4 world_bound = magnitude_bound(instance.world_matrix, float4(abs(center) + r, 1.f));
+                            const float4 view_bound = magnitude_bound(uniforms.view_matrix, world_bound);
+                            const float4 error = (32.f / 8388608.f) * magnitude_bound(uniforms.projection_matrix, view_bound);
+                            const float dw = r * length(rows[3].xyz) + error.w;
+                            const float2 dxy = r * float2(length(rows[0].xyz), length(rows[1].xyz)) + error.xy;
+                            const float2 guard(uniforms.clip_guard_x, uniforms.clip_guard_y);
+                            if (clip.w > dw && any(abs(clip.xy) > guard * (clip.w + dw) + dxy)) continue;
+                        }
+                        cluster_world_center = world_center.xyz;
+                        const float3 x = instance.world_matrix[0].xyz;
+                        const float3 y = instance.world_matrix[1].xyz;
+                        const float3 z = instance.world_matrix[2].xyz;
+                        const float max_scale = sqrt(max(dot(x, x), max(dot(y, y), dot(z, z))));
+                        cluster_bounds_radius = meshlet.radius * max_scale;
+                    }
+                }
+
+                // Match WGSL/HLSL. Projected side planes cannot be evaluated
+                // against view-space XY with the depth discarded.
+                const float4 view_center = uniforms.view_matrix * float4(cluster_world_center, 1.0);
+                const float depth = view_center.z * uniforms.view_forward_sign;
+                if (!force_pass && depth > uniforms.far_plane + cluster_bounds_radius) {
+                    cluster_visible = false;
+                    cluster_culling_plane_idx = 5;
+                }
+
+                // Draw uses CullMode::None for double-sided geometry. A normal
+                // cone cannot reject its back faces before rasterization.
+                if (!force_pass && uniforms.enable_debug_output) {
+                    if (actual_meshlet_id < uniforms.total_meshlet_count) {
+                        const device MeshletData& meshlet = meshlets[actual_meshlet_id];
+                        const float3 axis(meshlet.cone_axis[0], meshlet.cone_axis[1], meshlet.cone_axis[2]);
+                        if (length(axis) > 0.001f) {
+                            const float3 world_axis = normalize((instance.world_matrix * float4(axis, 0.0f)).xyz);
+                            backface_cos_angle_val = dot(normalize(cluster_world_center - uniforms.camera_position.xyz), world_axis);
+                        }
+                        backface_cutoff_val = meshlet.cone_cutoff;
+                    }
+                    const uint culling_reason = cluster_visible ? 2u : 0u;
+
+                    // Write debug data for this cluster - use Stage 4 offset to avoid conflicts with Stage 1
+                    uint debug_idx = STAGE4_DEBUG_OFFSET + (debug_write_pos % STAGE_DEBUG_COUNT);
+
+                    if (debug_idx < MAX_DEBUG_ENTRIES) {
+                        debug_buffer[debug_idx].view_space_z = view_center.z;
+                        debug_buffer[debug_idx].bounds_radius = cluster_bounds_radius;
+                        debug_buffer[debug_idx].distance_to_camera = abs(view_center.z);
+                        debug_buffer[debug_idx].is_visible = cluster_visible ? 1 : 0; // 🔥 FIX: Use actual visibility
+                        debug_buffer[debug_idx].instance_id = instance_id;
+                        debug_buffer[debug_idx].cluster_id = flat_id;
+                        debug_buffer[debug_idx].culling_reason = culling_reason;
+
+                        // 🔥 FIX: Include frustum plane info for cluster-level frustum culling
+                        debug_buffer[debug_idx].culling_plane = cluster_culling_plane_idx >= 0 ? cluster_culling_plane_idx : 0xFFFFFFFF;
+
+                        // Only the far plane participates in Stage 4.
+                        for (int p = 0; p < 5; p++) {
+                            debug_buffer[debug_idx].plane_distances[p] = 0.0f;
+                        }
+                        debug_buffer[debug_idx].plane_distances[5] = uniforms.far_plane - depth;
+
+                        debug_buffer[debug_idx].meshlet_id = actual_meshlet_id;
+                        debug_buffer[debug_idx].backface_cos_angle = backface_cos_angle_val;
+                        debug_buffer[debug_idx].backface_cutoff = backface_cutoff_val;
+                        debug_buffer[debug_idx].is_backface_culled = 0;
+
+                        debug_write_pos++;
+                    }
+                }
+
+                if (cluster_visible) {  // 🔥 FIX: Use actual culling result instead of hardcoded true
+                    if (write_pos >= uniforms.cluster_count || write_pos >= MAX_CLUSTERS) {
+                        // Don't break here - let debug recording continue for remaining clusters
+                        // Just skip writing to visibility buffer
+                        continue;
+                    }
+
+                    // Mark as visible for now - occlusion culling can disable later if needed
+
+                    cluster_visibility[write_pos].is_visible = 1;
+                    cluster_visibility[write_pos].cluster_index = meshlet_id;
+                    cluster_visibility[write_pos].padding[1] = meshlet_id < uniforms.total_meshlet_count ?
+                        compute_tri_bucket(meshlets[meshlet_id].triangle_count) : 4u;
+                    cluster_visibility[write_pos].instance_index = batch ? instance.source_instance_index : instance_id;
+                    cluster_visibility[write_pos].lod_level = lod_level;
+                    cluster_visibility[write_pos].frame_index = uniforms.frame_index;
+                    cluster_visibility[write_pos].cluster_center = packed_float3(cluster_world_center);  // 🔥 NEW: Store cluster center
+                    cluster_visibility[write_pos].cluster_radius = cluster_bounds_radius; // 🔥 NEW: Store cluster radius
+
+                    write_pos++;
+                }
+            }
+        }
+
+        if (global_id.x == 0) {
+            atomic_store_explicit(cluster_visibility_counter, batch ? uniforms.cluster_count : write_pos, memory_order_relaxed);
+        }
+        return;
+    }
+    const bool force_pass = uniforms.force_pass_all != 0;
+
+    // Stage B1: Parallel 1-thread-per-cluster culling + bucket tagging (zero cluster_map).
+    if ((uniforms.b1_flags & CULL_FLAG_PARALLEL_EXPAND) != 0u) {
+        const uint flat_id = global_id.x;
+        if (flat_id == 0u) {
+            atomic_store_explicit(cluster_visibility_counter, uniforms.cluster_count, memory_order_relaxed);
+        }
+        if (flat_id >= uniforms.cluster_count || flat_id >= MAX_CLUSTERS) {
+            return;
+        }
+        if (uniforms.total_meshlet_count == 0u) {
+            cluster_visibility[flat_id].is_visible = 0u;
+            return;
+        }
+
+        const uint capped_insts = min(uniforms.instance_count, MAX_INSTANCES);
+        const uint instance_id = find_instance_for_cluster(instances, flat_id, capped_insts);
+        if (instance_id >= capped_insts) {
+            cluster_visibility[flat_id].is_visible = 0u;
+            return;
+        }
+        device const InstanceData& instance = instances[instance_id];
+        const uint meshlet_idx = instance.meshlet_base + (flat_id - instance.cluster_start);
+        if (meshlet_idx >= uniforms.total_meshlet_count) {
+            cluster_visibility[flat_id].is_visible = 0u;
+            return;
+        }
+
+        uint lod_level = 0u;
+        if (!force_pass) {
+            if (instance_visibility[instance_id].is_visible == 0u) {
+                cluster_visibility[flat_id].is_visible = 0u;
+                return;
+            }
+            lod_level = instance_visibility[instance_id].lod_level;
+        }
+
+        device const MeshletData& meshlet = meshlets[meshlet_idx];
+        const float3 local_center(meshlet.center[0], meshlet.center[1], meshlet.center[2]);
+        const float3 world_center = (instance.world_matrix * float4(local_center, 1.0f)).xyz;
+        const float3 x = instance.world_matrix[0].xyz;
+        const float3 y = instance.world_matrix[1].xyz;
+        const float3 z = instance.world_matrix[2].xyz;
+        const float max_scale = sqrt(max(dot(x, x), max(dot(y, y), dot(z, z))));
+        const float world_radius = meshlet.radius * max_scale;
+
+        if (!force_pass) {
+            const float4 view_center = uniforms.view_matrix * float4(world_center, 1.0f);
+            if (view_center.z * uniforms.view_forward_sign > uniforms.far_plane + world_radius) {
+                cluster_visibility[flat_id].is_visible = 0u;
+                return;
+            }
+            FrustumPlanes planes = extract_frustum_planes_gh(uniforms.view_projection_matrix);
+            if (!sphere_in_frustum_gh(world_center, world_radius, planes)) {
+                cluster_visibility[flat_id].is_visible = 0u;
+                return;
+            }
+            // Normal cone backface cull only for valid non-mirrored single-sided cones.
+            const float det3 = dot(cross(x, y), z);
+            if (det3 > 0.0f && meshlet.radius > 0.01f && meshlet.cone_cutoff < 0.99f) {
+                if (is_backface_culled(meshlet, world_center, uniforms.camera_position.xyz,
+                                       instance.world_matrix, world_radius)) {
+                    cluster_visibility[flat_id].is_visible = 0u;
+                    return;
+                }
+            }
+        }
+
+        cluster_visibility[flat_id].is_visible = 1u;
+        cluster_visibility[flat_id].cluster_index = meshlet_idx;
+        cluster_visibility[flat_id].instance_index = instance_id;
+        cluster_visibility[flat_id].lod_level = lod_level;
+        cluster_visibility[flat_id].frame_index = uniforms.frame_index;
+        cluster_visibility[flat_id].cluster_center = world_center;
+        cluster_visibility[flat_id].cluster_radius = world_radius;
+        cluster_visibility[flat_id].padding[1] = compute_tri_bucket(meshlet.triangle_count);
         return;
     }
 
-    const bool force_pass = uniforms.force_pass_all != 0;
-    uint debug_write_pos = 0;
-    for (uint instance_id = first_instance; instance_id < end_instance; instance_id++) {
-        if (!force_pass && instance_visibility[instance_id].is_visible == 0) {
-            continue;
-        }
-
-        device const InstanceData& instance = instances[instance_id];
-        const uint lod_level = force_pass ? 0u : instance_visibility[instance_id].lod_level;
-        const uint cluster_count = instance.cluster_count;
-        const uint global_cluster_base = instance.cluster_map_base;
-        if (global_cluster_base > uniforms.cluster_count ||
-            cluster_count > uniforms.cluster_count - global_cluster_base) {
-            continue;
-        }
-
-        const uint first = batch ? global_id.x : global_cluster_base;
-        const uint end = batch ? global_id.x + 1u : global_cluster_base + cluster_count;
-        for (uint flat_id = first; flat_id < end; flat_id++) {
-            float3 cluster_world_center = float3(instance.bounds_center);
-            float cluster_bounds_radius = instance.bounds_radius;
-            bool cluster_visible = true;
-            int cluster_culling_plane_idx = -1;
-            uint actual_meshlet_id = 0xffffffffu;
-            float backface_cos_angle_val = 0.0;
-            float backface_cutoff_val = 0.0;
-
-            const uint meshlet_id = instance.meshlet_base + (flat_id - global_cluster_base);
-            if (uniforms.total_meshlet_count != 0u) {
-                if (meshlet_id < uniforms.total_meshlet_count) {
-                    actual_meshlet_id = meshlet_id;
-                    const device MeshletData& meshlet = meshlets[meshlet_id];
-                    const float3 center(meshlet.center[0], meshlet.center[1], meshlet.center[2]);
-                    const float4 world_center = instance.world_matrix * float4(center, 1.0);
-                    // Bound clip X, Y and W directly from the verified local
-                    // radius, independent of the scale and handedness of W.
-                    const float r = as_type<float>(meshlet.padding);
-                    if (batch && !force_pass && uniforms.clip_guard_x > 0.0f && r > 0.0f) {
-                        const float4 clip = uniforms.projection_matrix * (uniforms.view_matrix * world_center);
-                        const float4x4 rows = transpose(uniforms.view_projection_matrix * instance.world_matrix);
-                        // Match the WGSL bound before world/eye translation cancellation.
-                        const float4 world_bound = magnitude_bound(instance.world_matrix, float4(abs(center) + r, 1.f));
-                        const float4 view_bound = magnitude_bound(uniforms.view_matrix, world_bound);
-                        const float4 error = (32.f / 8388608.f) * magnitude_bound(uniforms.projection_matrix, view_bound);
-                        const float dw = r * length(rows[3].xyz) + error.w;
-                        const float2 dxy = r * float2(length(rows[0].xyz), length(rows[1].xyz)) + error.xy;
-                        const float2 guard(uniforms.clip_guard_x, uniforms.clip_guard_y);
-                        if (clip.w > dw && any(abs(clip.xy) > guard * (clip.w + dw) + dxy)) continue;
-                    }
-                    cluster_world_center = world_center.xyz;
-                    const float3 x = instance.world_matrix[0].xyz;
-                    const float3 y = instance.world_matrix[1].xyz;
-                    const float3 z = instance.world_matrix[2].xyz;
-                    const float max_scale = sqrt(max(dot(x, x), max(dot(y, y), dot(z, z))));
-                    cluster_bounds_radius = meshlet.radius * max_scale;
-                }
-            }
-
-            // Match WGSL/HLSL. Projected side planes cannot be evaluated
-            // against view-space XY with the depth discarded.
-            const float4 view_center = uniforms.view_matrix * float4(cluster_world_center, 1.0);
-            const float depth = view_center.z * uniforms.view_forward_sign;
-            if (!force_pass && depth > uniforms.far_plane + cluster_bounds_radius) {
-                cluster_visible = false;
-                cluster_culling_plane_idx = 5;
-            }
-
-            // Draw uses CullMode::None for double-sided geometry. A normal
-            // cone cannot reject its back faces before rasterization.
-            if (!force_pass && uniforms.enable_debug_output) {
-                if (actual_meshlet_id < uniforms.total_meshlet_count) {
-                    const device MeshletData& meshlet = meshlets[actual_meshlet_id];
-                    const float3 axis(meshlet.cone_axis[0], meshlet.cone_axis[1], meshlet.cone_axis[2]);
-                    if (length(axis) > 0.001f) {
-                        const float3 world_axis = normalize((instance.world_matrix * float4(axis, 0.0f)).xyz);
-                        backface_cos_angle_val = dot(normalize(cluster_world_center - uniforms.camera_position.xyz), world_axis);
-                    }
-                    backface_cutoff_val = meshlet.cone_cutoff;
-                }
-                const uint culling_reason = cluster_visible ? 2u : 0u;
-
-                // Write debug data for this cluster - use Stage 4 offset to avoid conflicts with Stage 1
-                uint debug_idx = STAGE4_DEBUG_OFFSET + (debug_write_pos % STAGE_DEBUG_COUNT);
-
-                if (debug_idx < MAX_DEBUG_ENTRIES) {
-                    debug_buffer[debug_idx].view_space_z = view_center.z;
-                    debug_buffer[debug_idx].bounds_radius = cluster_bounds_radius;
-                    debug_buffer[debug_idx].distance_to_camera = abs(view_center.z);
-                    debug_buffer[debug_idx].is_visible = cluster_visible ? 1 : 0; // 🔥 FIX: Use actual visibility
-                    debug_buffer[debug_idx].instance_id = instance_id;
-                    debug_buffer[debug_idx].cluster_id = flat_id;
-                    debug_buffer[debug_idx].culling_reason = culling_reason;
-
-                    // 🔥 FIX: Include frustum plane info for cluster-level frustum culling
-                    debug_buffer[debug_idx].culling_plane = cluster_culling_plane_idx >= 0 ? cluster_culling_plane_idx : 0xFFFFFFFF;
-
-                    // Only the far plane participates in Stage 4.
-                    for (int p = 0; p < 5; p++) {
-                        debug_buffer[debug_idx].plane_distances[p] = 0.0f;
-                    }
-                    debug_buffer[debug_idx].plane_distances[5] = uniforms.far_plane - depth;
-
-                    debug_buffer[debug_idx].meshlet_id = actual_meshlet_id;
-                    debug_buffer[debug_idx].backface_cos_angle = backface_cos_angle_val;
-                    debug_buffer[debug_idx].backface_cutoff = backface_cutoff_val;
-                    debug_buffer[debug_idx].is_backface_culled = 0;
-
-                    debug_write_pos++;
-                }
-            }
-
-            if (cluster_visible) {  // 🔥 FIX: Use actual culling result instead of hardcoded true
-                if (write_pos >= uniforms.cluster_count || write_pos >= MAX_CLUSTERS) {
-                    // Don't break here - let debug recording continue for remaining clusters
-                    // Just skip writing to visibility buffer
-                    continue;
-                }
-
-                // Mark as visible for now - occlusion culling can disable later if needed
-
-                cluster_visibility[write_pos].is_visible = 1;
-                cluster_visibility[write_pos].cluster_index = meshlet_id;
-                cluster_visibility[write_pos].instance_index = batch ? instance.source_instance_index : instance_id;
-                cluster_visibility[write_pos].lod_level = lod_level;
-                cluster_visibility[write_pos].frame_index = uniforms.frame_index;
-                cluster_visibility[write_pos].cluster_center = packed_float3(cluster_world_center);  // 🔥 NEW: Store cluster center
-                cluster_visibility[write_pos].cluster_radius = cluster_bounds_radius; // 🔥 NEW: Store cluster radius
-
-                write_pos++;
-            }
-        }
-    }
-
-    if (global_id.x == 0) {
-        atomic_store_explicit(cluster_visibility_counter, batch ? uniforms.cluster_count : write_pos, memory_order_relaxed);
-    }
 }
 
+// Stage 5: Occlusion Culling (HZB) - Basic Implementation
 // ============================================================================
-// Stage 5: HZB occlusion culling
-// ============================================================================
+
+// HZB occlusion culling helper function
+bool is_occluded_by_hzb_basic(
+    float3 cluster_center,
+    float cluster_radius,
+    float4x4 view_projection_matrix,
+    texture2d<float> hzb_texture,
+    constant CullingUniforms& uniforms)
+{
+    // Transform cluster center to screen space
+    float4 clip_pos = view_projection_matrix * float4(cluster_center, 1.0);
+
+    // Check if cluster is behind camera
+    if (clip_pos.w <= 0.0) {
+        return false; // Behind camera, assume visible (conservative)
+    }
+
+    // Perspective divide to get NDC coordinates
+    float2 ndc = clip_pos.xy / clip_pos.w;
+
+    // Convert NDC to texture coordinates [0, 1]
+    float2 texture_coords = float2(ndc.x * 0.5 + 0.5, ndc.y * 0.5 + 0.5);
+
+    // Check if texture coordinates are valid
+    if (texture_coords.x < 0.0 || texture_coords.x > 1.0 ||
+        texture_coords.y < 0.0 || texture_coords.y > 1.0) {
+        return false; // Outside screen bounds, assume visible
+    }
+
+    // Get texture dimensions
+    uint width = hzb_texture.get_width(0);  // Base mip level
+    uint height = hzb_texture.get_height(0);
+
+    // Convert to pixel coordinates
+    uint2 pixel_pos = uint2(texture_coords.x * width, texture_coords.y * height);
+
+    // Sample HZB texture (mip level 0 for now - can be optimized with higher mips)
+    float hzb_depth = hzb_texture.read(pixel_pos, 0).r;
+
+    // Calculate cluster depth in screen space
+    // In clip space, z is in [-1, 1] for OpenGL, [0, 1] for Vulkan/Metal
+    float cluster_depth = clip_pos.z / clip_pos.w;
+
+    // Conservative occlusion test
+    // If HZB depth is significantly closer than cluster depth, cluster is occluded
+    // Use a small bias to avoid false positives due to numerical precision
+    float depth_bias = 0.001;
+
+    // HZB stores MAX depth, so if HZB depth < cluster depth - bias, cluster is behind something
+    return hzb_depth < (cluster_depth - depth_bias);
+}
+
+// Advanced HZB occlusion culling with mip level selection
+bool is_occluded_by_hzb_advanced(
+    float3 cluster_center,
+    float cluster_radius,
+    float4x4 view_projection_matrix,
+    texture2d<float> hzb_texture,
+    constant CullingUniforms& uniforms)
+{
+    // Transform cluster center to screen space
+    float4 clip_pos = view_projection_matrix * float4(cluster_center, 1.0);
+
+    // Check if cluster is behind camera
+    if (clip_pos.w <= 0.0) {
+        return false; // Behind camera, assume visible (conservative)
+    }
+
+    // Perspective divide to get NDC coordinates
+    float2 ndc = clip_pos.xy / clip_pos.w;
+
+    // Convert NDC to texture coordinates [0, 1]
+    float2 texture_coords = float2(ndc.x * 0.5 + 0.5, ndc.y * 0.5 + 0.5);
+
+    // Check if texture coordinates are valid
+    if (texture_coords.x < 0.0 || texture_coords.x > 1.0 ||
+        texture_coords.y < 0.0 || texture_coords.y > 1.0) {
+        return false; // Outside screen bounds, assume visible
+    }
+
+    // Calculate screen-space radius to determine appropriate mip level
+    // Approximate screen-space diameter
+    float screen_space_radius = cluster_radius / clip_pos.w;
+
+    // Select mip level based on screen-space size
+    // Larger objects use lower mips (higher resolution), smaller objects use higher mips
+    uint max_mips = hzb_texture.get_num_mip_levels();
+    uint selected_mip = 0;
+
+    // Simple mip level selection: log2 of screen size
+    if (screen_space_radius < 0.01) {
+        selected_mip = min(max_mips - 1, uint(4));  // Small objects -> high mip
+    } else if (screen_space_radius < 0.05) {
+        selected_mip = min(max_mips - 1, uint(3));
+    } else if (screen_space_radius < 0.1) {
+        selected_mip = min(max_mips - 1, uint(2));
+    } else if (screen_space_radius < 0.2) {
+        selected_mip = min(max_mips - 1, uint(1));
+    } else {
+        selected_mip = 0;  // Large objects -> base mip
+    }
+
+    // Get texture dimensions for selected mip level
+    uint mip_width = hzb_texture.get_width(selected_mip);
+    uint mip_height = hzb_texture.get_height(selected_mip);
+
+    // Convert to pixel coordinates at selected mip level
+    uint2 pixel_pos = uint2(texture_coords.x * mip_width, texture_coords.y * mip_height);
+
+    // Sample HZB texture at selected mip level
+    float hzb_depth = hzb_texture.read(pixel_pos, selected_mip).r;
+
+    // Calculate cluster depth in screen space
+    float cluster_depth = clip_pos.z / clip_pos.w;
+
+    // Conservative occlusion test with adaptive bias
+    // Use larger bias for higher mips (coarser depth values)
+    float adaptive_bias = 0.001 + (selected_mip * 0.0005);
+
+    return hzb_depth < (cluster_depth - adaptive_bias);
+}
 
 kernel void stage5_occlusion_culling(
-    device ClusterVisibility* cluster_visibility [[buffer(4)]],
-    texture2d<float, access::read> hzb_texture [[texture(8)]],
+    device ClusterVisibility* cluster_visibility [[buffer(4)]],  // Removed const to allow modification
+    texture2d<float> hzb_texture [[texture(8)]],
     constant CullingUniforms& uniforms [[buffer(2)]],
-    device atomic_uint* cluster_visibility_counter [[buffer(9)]],
+    device atomic_uint* cluster_visibility_counter [[buffer(9)]], // For debug stats
     uint3 global_id [[thread_position_in_grid]])
 {
-    const uint index = global_id.x;
-    if (index >= atomic_load_explicit(cluster_visibility_counter, memory_order_relaxed) ||
-        !uniforms.enable_occlusion_culling || !cluster_visibility[index].is_visible) return;
+    uint cluster_idx = global_id.x;
 
-    const float3 center = float3(cluster_visibility[index].cluster_center);
-    const float radius = cluster_visibility[index].cluster_radius;
-    const float4 clip = uniforms.view_projection_matrix * float4(center, 1.0f);
-    const float4x4 rows = transpose(uniforms.view_projection_matrix);
-    const float3 rw = rows[3].xyz;
-    const float minW = clip.w - radius * length(rw);
-    if (!(radius > 0.0f && minW > 1e-5f)) return;
+    if (cluster_idx >= uniforms.cluster_count || cluster_idx >= MAX_CLUSTERS) { // Safety limit
+        return;
+    }
 
-    // Bound the perspective divide over the sphere, keeping z and w correlated.
-    const float3 ndc = clip.xyz / clip.w;
-    const float3 extent = (radius / minW) * float3(
-        length(rows[0].xyz - ndc.x * rw),
-        length(rows[1].xyz - ndc.y * rw),
-        length(rows[2].xyz - ndc.z * rw));
-    const float nearest = ndc.z - extent.z - 1e-5f;
-    if (!(nearest > 0.0f && nearest < 1.0f)) return;
+    // Skip if already culled or occlusion culling disabled
+    if (cluster_visibility[cluster_idx].is_visible == 0 || !uniforms.enable_occlusion_culling) {
+        return;
+    }
 
-    const float2 uv = ndc.xy * float2(0.5f, -0.5f) + 0.5f;
-    const float2 uvMin = uv - extent.xy * 0.5f;
-    const float2 uvMax = uv + extent.xy * 0.5f;
-    if (!(all(uvMin >= 0.0f) && all(uvMax <= 1.0f))) return;
+    // 🔥 CONSERVATIVE HZB OCCLUSION CULLING - Prevents false positives and flickering
+    // This implementation is much more conservative to avoid visual artifacts
 
-    // Include one pixel of raster jitter. Coarser min-depth mips cannot prove
-    // full coverage, so keep large footprints and test smaller ones at mip 0.
-    const uint2 dims(hzb_texture.get_width(), hzb_texture.get_height());
-    const uint2 lo = uint2(max(floor(uvMin * float2(dims)) - 1.0f, 0.0f));
-    const uint2 hi = min(uint2(ceil(uvMax * float2(dims))) + 1u, dims);
-    const uint2 size = hi - lo;
-    if (size.x * size.y > 2048u) return;
+    // Transform cluster center to screen space
+    float3 cluster_center = float3(cluster_visibility[cluster_idx].cluster_center);
+    float cluster_radius = cluster_visibility[cluster_idx].cluster_radius;
 
-    const uint2 mid = min(uint2(uv * float2(dims)), dims - 1u);
-    if (!(hzb_texture.read(mid, 0).r < nearest)) return;
-    for (uint y = lo.y; y < hi.y; ++y)
-        for (uint x = lo.x; x < hi.x; ++x)
-            if (!(hzb_texture.read(uint2(x, y), 0).r < nearest)) return;
+    // Stage B1: Conservative 8-corner sphere-AABB vs half-res MAX-HZB 2x2 test.
+    if ((uniforms.b1_flags & CULL_FLAG_CONSERVATIVE_MAX_HZB) != 0u) {
+        const float3 view_center = (uniforms.view_matrix * float4(cluster_center, 1.0f)).xyz;
+        const float z_fwd = view_center.z * uniforms.view_forward_sign;
+        if (z_fwd - cluster_radius <= max(uniforms.near_plane, 1e-4f)) {
+            return;
+        }
 
-    cluster_visibility[index].is_visible = 0;
+        float2 ndc_min = float2(1e30f);
+        float2 ndc_max = float2(-1e30f);
+        float min_depth = 1.0f;
+        for (uint corner = 0u; corner < 8u; ++corner) {
+            const float sx = (corner & 1u) ? cluster_radius : -cluster_radius;
+            const float sy = (corner & 2u) ? cluster_radius : -cluster_radius;
+            const float sz = (corner & 4u) ? cluster_radius : -cluster_radius;
+            const float4 c = uniforms.projection_matrix * float4(view_center + float3(sx, sy, sz), 1.0f);
+            if (c.w <= 1e-5f) {
+                return;
+            }
+            const float inv_w = 1.0f / c.w;
+            const float3 ndc_c = c.xyz * inv_w;
+            ndc_min = min(ndc_min, ndc_c.xy);
+            ndc_max = max(ndc_max, ndc_c.xy);
+            min_depth = min(min_depth, ndc_c.z);
+        }
+
+        // Metal framebuffer has top-left origin: NDC +Y -> UV 0, NDC -Y -> UV 1.
+        float2 uv_min = float2(ndc_min.x * 0.5f + 0.5f, 0.5f - ndc_max.y * 0.5f);
+        float2 uv_max = float2(ndc_max.x * 0.5f + 0.5f, 0.5f - ndc_min.y * 0.5f);
+        if (uv_max.x < 0.0f || uv_min.x > 1.0f || uv_max.y < 0.0f || uv_min.y > 1.0f) {
+            return;
+        }
+        uv_min = clamp(uv_min, float2(0.0f), float2(1.0f));
+        uv_max = clamp(uv_max, float2(0.0f), float2(1.0f));
+
+        const uint num_mips = hzb_texture.get_num_mip_levels();
+        if (num_mips == 0u) return;
+        const uint max_mip = num_mips - 1u;
+        const float2 hzb0_dims = float2(hzb_texture.get_width(0), hzb_texture.get_height(0));
+        const float dil = float(uniforms.hzb_dilation_px);
+        const float2 px_min = max(float2(0.0f), floor(uv_min * hzb0_dims) - float2(dil));
+        const float2 px_max = min(hzb0_dims - float2(1.0f), floor(uv_max * hzb0_dims) + float2(dil));
+        uv_min = px_min / hzb0_dims;
+        uv_max = (px_max + float2(0.999f)) / hzb0_dims;
+
+        const float span = max(px_max.x - px_min.x + 1.0f, px_max.y - px_min.y + 1.0f);
+        uint mip = (span > 1.0f) ? uint(floor(log2(span - 1.0f))) : 0u;
+        mip = min(mip, max_mip);
+
+        uint2 mip_dims = uint2(hzb_texture.get_width(mip), hzb_texture.get_height(mip));
+        uint2 t_max_lim = uint2(mip_dims.x > 0u ? mip_dims.x - 1u : 0u,
+                                mip_dims.y > 0u ? mip_dims.y - 1u : 0u);
+        uint2 t_min = min(uint2(floor(uv_min * float2(mip_dims))), t_max_lim);
+        uint2 t_max = min(uint2(floor(uv_max * float2(mip_dims))), t_max_lim);
+
+        if ((t_max.x - t_min.x > 1u || t_max.y - t_min.y > 1u) && mip < max_mip) {
+            mip += 1u;
+            mip_dims = uint2(hzb_texture.get_width(mip), hzb_texture.get_height(mip));
+            t_max_lim = uint2(mip_dims.x > 0u ? mip_dims.x - 1u : 0u,
+                              mip_dims.y > 0u ? mip_dims.y - 1u : 0u);
+            t_min = min(uint2(floor(uv_min * float2(mip_dims))), t_max_lim);
+            t_max = min(uint2(floor(uv_max * float2(mip_dims))), t_max_lim);
+        }
+        if (t_max.x - t_min.x > 1u || t_max.y - t_min.y > 1u) {
+            return;
+        }
+
+        const float d00 = hzb_texture.read(uint2(t_min.x, t_min.y), mip).r;
+        const float d10 = hzb_texture.read(uint2(t_max.x, t_min.y), mip).r;
+        const float d01 = hzb_texture.read(uint2(t_min.x, t_max.y), mip).r;
+        const float d11 = hzb_texture.read(uint2(t_max.x, t_max.y), mip).r;
+        const float max_hzb = max(max(d00, d10), max(d01, d11));
+
+        if (min_depth > max_hzb + 1e-5f) {
+            cluster_visibility[cluster_idx].is_visible = 0u;
+        }
+        return;
+    }
+
+    float4 clip_pos = uniforms.view_projection_matrix * float4(cluster_center, 1.0);
+
+    // Check if cluster is behind camera
+    if (clip_pos.w <= 0.0) {
+        return; // Behind camera, assume visible (conservative)
+    }
+
+    // Perspective divide to get NDC coordinates
+    float2 ndc = clip_pos.xy / clip_pos.w;
+
+    // Convert NDC to texture coordinates [0, 1]
+    float2 texture_coords = float2(ndc.x * 0.5 + 0.5, ndc.y * 0.5 + 0.5);
+
+    // Check if cluster is outside screen bounds
+    if (texture_coords.x < 0.0 || texture_coords.x > 1.0 ||
+        texture_coords.y < 0.0 || texture_coords.y > 1.0) {
+        return; // Outside screen bounds, assume visible (conservative)
+    }
+
+    // 🔥 CONSERVATIVE FILTER 1: Screen space size threshold
+    // Only perform HZB testing on clusters that occupy sufficient screen space
+    float screen_space_radius = cluster_radius / clip_pos.w;
+    const float min_screen_space_threshold = 0.08;  // 8% of screen width
+
+    if (screen_space_radius < min_screen_space_threshold) {
+        return; // Skip HZB for small clusters - they're too prone to false positives
+    }
+
+    // 🔥 SMART HZB MIPMAP SELECTION - Prevent near-camera false occlusion
+    // When camera is close to geometry, use higher resolution HZB (lower mip levels)
+    // When camera is far, can use lower resolution HZB (higher mip levels)
+
+    float camera_distance = length(cluster_center - uniforms.camera_position.xyz);
+
+    // Dynamic mip level selection based on camera distance
+    // Close objects = low mip level (high res), Far objects = high mip level (low res)
+    uint selected_mip = 0;
+    if (camera_distance < 5.0) {
+        selected_mip = 0;  // Very close - use highest resolution
+    } else if (camera_distance < 15.0) {
+        selected_mip = 1;  // Close range - high resolution
+    } else if (camera_distance < 30.0) {
+        selected_mip = 2;  // Medium range - medium resolution
+    } else {
+        selected_mip = 3;  // Far range - can use lower resolution
+    }
+
+    // Safety check: don't exceed available mip levels
+    uint max_mips = hzb_texture.get_num_mip_levels();
+    selected_mip = min(selected_mip, max_mips - 1);
+
+    // Get texture dimensions for selected mip level
+    uint width = hzb_texture.get_width(selected_mip);
+    uint height = hzb_texture.get_height(selected_mip);
+
+    // Convert to pixel coordinates at selected mip level
+    uint2 pixel_pos = uint2(texture_coords.x * width, texture_coords.y * height);
+
+    // Sample HZB texture at selected mip level
+    float hzb_depth = hzb_texture.read(pixel_pos, selected_mip).r;
+
+    // Calculate cluster depth in screen space
+    float cluster_depth = clip_pos.z / clip_pos.w;
+
+    // 🔥 DYNAMIC CONSERVATIVE BIAS - Adjust based on distance and mip level
+    // Near objects need more conservative bias to prevent false occlusion
+    // Far objects can use less conservative bias for better culling
+    float distance_conservative_factor = 1.0;
+    if (camera_distance < 10.0) {
+        distance_conservative_factor = 2.0;  // Near objects: extra conservative
+    } else if (camera_distance < 25.0) {
+        distance_conservative_factor = 1.5;  // Mid range: moderately conservative
+    } else {
+        distance_conservative_factor = 1.0;  // Far objects: normal conservativeness
+    }
+
+    // Also adjust bias based on mip level (higher mip = more conservative due to lower precision)
+    float mip_conservative_factor = 1.0 + (selected_mip * 0.2);
+
+    // 🔥 CONSERVATIVE FILTER 2: Ultra-conservative depth bias
+    // Use much larger bias to prevent false occlusion
+    float base_conservative_bias = 0.02;  // 20x larger than original
+    float radius_based_bias = cluster_radius * 0.15;  // Scale with cluster size
+
+    // Apply dynamic conservative factors
+    float total_conservative_bias = base_conservative_bias * distance_conservative_factor * mip_conservative_factor;
+    total_conservative_bias += radius_based_bias;
+
+    bool occluded = hzb_depth < (cluster_depth - total_conservative_bias);
+
+    if (occluded) {
+        // 🔥 ADDITIONAL CONSERVATIVE CHECK: Only cull if definitely occluded
+        // This extra check helps prevent flickering in borderline cases
+        float depth_difference = cluster_depth - hzb_depth;
+
+        // 🔥 SPECIAL HANDLING FOR NEAR-CAMERA WALLS
+        // When camera is very close to geometry, be extra conservative
+        float dynamic_min_occlusion = 0.1;  // Default minimum depth difference
+        if (camera_distance < 8.0) {
+            dynamic_min_occlusion = 0.3;  // Near camera: require 3x larger depth difference
+        } else if (camera_distance < 20.0) {
+            dynamic_min_occlusion = 0.2;  // Mid range: require 2x larger depth difference
+        }
+
+        // Require significant depth difference to consider occlusion
+        if (depth_difference > dynamic_min_occlusion) {
+            // 🔥 FINAL SAFETY CHECK: For very close objects, verify HZB reliability
+            if (camera_distance < 5.0 && selected_mip > 0) {
+                // Near camera but using lower mip HZB - skip to be safe
+                // This prevents the wall issue you described
+                return;
+            }
+
+            // Mark cluster as occluded
+            cluster_visibility[cluster_idx].is_visible = 0;
+
+            // Binding 9 is the Stage 4 input length. Occlusion only changes
+            // the row predicate. Increasing the length would expose stale rows.
+        }
+    }
 }
 
 // ============================================================================
@@ -759,8 +1429,9 @@ kernel void stage6_compact_visible_list(
     // 0 is a valid cluster index, 0xFFFFFFFF is invalid
     bool has_valid_index = cluster_visibility[idx].cluster_index != 0xFFFFFFFF;
 
-    // Additional validation: ensure cluster_index is within reasonable bounds
-    bool has_safe_index = uniforms.total_meshlet_count == 0 || cluster_visibility[idx].cluster_index < uniforms.total_meshlet_count;
+    // Additional validation: ensure meshlet/cluster index is within bounds
+    const uint id_limit = (uniforms.total_meshlet_count != 0u) ? uniforms.total_meshlet_count : 0xffffffffu;
+    bool has_safe_index = cluster_visibility[idx].cluster_index < id_limit;
 
     if (is_visible && has_valid_index && has_safe_index) {
         // Reserve space in the output list
@@ -768,8 +1439,8 @@ kernel void stage6_compact_visible_list(
 
         // Safety check to prevent buffer overflow
         if (write_pos < uniforms.cluster_count && write_pos < MAX_CLUSTERS) {
-            visible_cluster_list[2*write_pos] = cluster_visibility[idx].instance_index;
-            visible_cluster_list[2*write_pos+1] = cluster_visibility[idx].cluster_index;
+            visible_cluster_list[write_pos * 2u + 0u] = cluster_visibility[idx].instance_index;
+            visible_cluster_list[write_pos * 2u + 1u] = cluster_visibility[idx].cluster_index;
         }
     }
 }
@@ -782,17 +1453,166 @@ kernel void stage6_compact_stable(
     device uint* visible_cluster_list [[buffer(6)]],
     device const atomic_uint* cluster_visibility_counter [[buffer(9)]],
     constant CullingUniforms& uniforms [[buffer(2)]],
-    uint lane [[thread_index_in_threadgroup]])
+    uint lane [[thread_index_in_threadgroup]],
+    uint3 wgid [[threadgroup_position_in_grid]])
 {
-    threadgroup uint offsets[64];
     uint total = min(atomic_load_explicit(cluster_visibility_counter, memory_order_relaxed),
                      min(uniforms.cluster_count, MAX_CLUSTERS));
+    const uint id_limit = (uniforms.total_meshlet_count != 0u) ? uniforms.total_meshlet_count : 0xffffffffu;
+
+    // Stage B1: Multi-WG parallel deterministic 5-bucket compaction (up to 256 WGs x 64 lanes).
+    if ((uniforms.b1_flags & CULL_FLAG_MULTI_WG_COMPACT) != 0u) {
+        threadgroup uint wg_counts[64 * 5];
+        const uint num_groups = min(MAX_COMPACT_WORKGROUPS, max(1u, (uniforms.cluster_count + 63u) / 64u));
+        const uint wg = wgid.x;
+        if (wg >= num_groups) {
+            return;
+        }
+        const uint wg_width = (total + num_groups - 1u) / num_groups;
+        const uint wg_start = wg * wg_width;
+        const uint wg_end = min(wg_start + wg_width, total);
+        const uint wg_len = (wg_end > wg_start) ? (wg_end - wg_start) : 0u;
+        const uint lane_width = (wg_len + 63u) / 64u;
+        const uint first = wg_start + lane * lane_width;
+        const uint limit = min(first + lane_width, wg_end);
+
+        uint c0 = 0u, c1 = 0u, c2 = 0u, c3 = 0u, c4 = 0u;
+        for (uint i = first; i < limit; ++i) {
+            uint id = rows[i].cluster_index;
+            if (rows[i].is_visible && id < id_limit) {
+                uint b = min(rows[i].padding[1], 4u);
+                if (b == 0u) ++c0;
+                else if (b == 1u) ++c1;
+                else if (b == 2u) ++c2;
+                else if (b == 3u) ++c3;
+                else ++c4;
+            }
+        }
+        const uint sbase = lane * 5u;
+        wg_counts[sbase + 0u] = c0;
+        wg_counts[sbase + 1u] = c1;
+        wg_counts[sbase + 2u] = c2;
+        wg_counts[sbase + 3u] = c3;
+        wg_counts[sbase + 4u] = c4;
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+
+        const uint phase = atomic_load_explicit(&visible_counter[11u], memory_order_relaxed);
+        if (lane == 0u) {
+            if (phase == 0u) {
+                for (uint b = 0u; b < 5u; ++b) {
+                    uint sum = 0u;
+                    for (uint l = 0u; l < 64u; ++l) {
+                        sum += wg_counts[l * 5u + b];
+                    }
+                    atomic_store_explicit(&visible_counter[16u + wg * 5u + b], sum, memory_order_relaxed);
+                }
+            } else {
+                for (uint b = 0u; b < 5u; ++b) {
+                    uint base_off = atomic_load_explicit(&visible_counter[16u + wg * 5u + b], memory_order_relaxed);
+                    for (uint l = 0u; l < 64u; ++l) {
+                        uint slot = l * 5u + b;
+                        uint n = wg_counts[slot];
+                        wg_counts[slot] = base_off;
+                        base_off += n;
+                    }
+                }
+            }
+        }
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+
+        if (phase == 0u || first >= wg_end) {
+            return;
+        }
+        uint d0 = wg_counts[sbase + 0u];
+        uint d1 = wg_counts[sbase + 1u];
+        uint d2 = wg_counts[sbase + 2u];
+        uint d3 = wg_counts[sbase + 3u];
+        uint d4 = wg_counts[sbase + 4u];
+        for (uint i = first; i < limit; ++i) {
+            uint id = rows[i].cluster_index;
+            if (rows[i].is_visible && id < id_limit) {
+                uint inst_id = rows[i].instance_index;
+                uint b = min(rows[i].padding[1], 4u);
+                if (b == 0u) { visible_cluster_list[d0 * 2u + 0u] = inst_id; visible_cluster_list[d0 * 2u + 1u] = id; ++d0; }
+                else if (b == 1u) { visible_cluster_list[d1 * 2u + 0u] = inst_id; visible_cluster_list[d1 * 2u + 1u] = id; ++d1; }
+                else if (b == 2u) { visible_cluster_list[d2 * 2u + 0u] = inst_id; visible_cluster_list[d2 * 2u + 1u] = id; ++d2; }
+                else if (b == 3u) { visible_cluster_list[d3 * 2u + 0u] = inst_id; visible_cluster_list[d3 * 2u + 1u] = id; ++d3; }
+                else { visible_cluster_list[d4 * 2u + 0u] = inst_id; visible_cluster_list[d4 * 2u + 1u] = id; ++d4; }
+            }
+        }
+        return;
+    }
+
     uint width = (total + 63u) / 64u;
     uint first = lane * width;
     uint limit = min(first + width, total);
+
+    // Stage B1: 5-bucket deterministic compaction.
+    if ((uniforms.b1_flags & CULL_FLAG_DRAW_BUCKETS) != 0u) {
+        threadgroup uint wg_counts[64 * 5];
+        uint c0 = 0u, c1 = 0u, c2 = 0u, c3 = 0u, c4 = 0u;
+        for (uint i = first; i < limit; ++i) {
+            uint id = rows[i].cluster_index;
+            if (rows[i].is_visible && id < id_limit) {
+                uint b = min(rows[i].padding[1], 4u);
+                if (b == 0u) ++c0;
+                else if (b == 1u) ++c1;
+                else if (b == 2u) ++c2;
+                else if (b == 3u) ++c3;
+                else ++c4;
+            }
+        }
+        uint sbase = lane * 5u;
+        wg_counts[sbase + 0u] = c0;
+        wg_counts[sbase + 1u] = c1;
+        wg_counts[sbase + 2u] = c2;
+        wg_counts[sbase + 3u] = c3;
+        wg_counts[sbase + 4u] = c4;
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+
+        if (lane == 0u) {
+            uint running = 0u;
+            for (uint b = 0u; b < 5u; ++b) {
+                uint bucket_base = running;
+                uint b_sum = 0u;
+                for (uint l = 0u; l < 64u; ++l) {
+                    uint slot = l * 5u + b;
+                    uint n = wg_counts[slot];
+                    wg_counts[slot] = bucket_base + b_sum;
+                    b_sum += n;
+                }
+                atomic_store_explicit(&visible_counter[1u + b], b_sum, memory_order_relaxed);
+                atomic_store_explicit(&visible_counter[6u + b], bucket_base, memory_order_relaxed);
+                running += b_sum;
+            }
+            atomic_store_explicit(&visible_counter[0u], running, memory_order_relaxed);
+        }
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+
+        uint d0 = wg_counts[sbase + 0u];
+        uint d1 = wg_counts[sbase + 1u];
+        uint d2 = wg_counts[sbase + 2u];
+        uint d3 = wg_counts[sbase + 3u];
+        uint d4 = wg_counts[sbase + 4u];
+        for (uint i = first; i < limit; ++i) {
+            uint id = rows[i].cluster_index;
+            if (rows[i].is_visible && id < id_limit) {
+                uint inst_id = rows[i].instance_index;
+                uint b = min(rows[i].padding[1], 4u);
+                if (b == 0u) { visible_cluster_list[d0 * 2u + 0u] = inst_id; visible_cluster_list[d0 * 2u + 1u] = id; ++d0; }
+                else if (b == 1u) { visible_cluster_list[d1 * 2u + 0u] = inst_id; visible_cluster_list[d1 * 2u + 1u] = id; ++d1; }
+                else if (b == 2u) { visible_cluster_list[d2 * 2u + 0u] = inst_id; visible_cluster_list[d2 * 2u + 1u] = id; ++d2; }
+                else if (b == 3u) { visible_cluster_list[d3 * 2u + 0u] = inst_id; visible_cluster_list[d3 * 2u + 1u] = id; ++d3; }
+                else { visible_cluster_list[d4 * 2u + 0u] = inst_id; visible_cluster_list[d4 * 2u + 1u] = id; ++d4; }
+            }
+        }
+        return;
+    }
+
+    threadgroup uint offsets[64];
     uint count = 0;
     for (uint i = first; i < limit; ++i) {
-        if (rows[i].is_visible && rows[i].cluster_index < (uniforms.total_meshlet_count ? uniforms.total_meshlet_count : 0xffffffffu)) ++count;
+        if (rows[i].is_visible && rows[i].cluster_index < id_limit) ++count;
     }
     offsets[lane] = count;
     threadgroup_barrier(mem_flags::mem_threadgroup);
@@ -803,15 +1623,15 @@ kernel void stage6_compact_stable(
             offsets[j] = prefix;
             prefix += n;
         }
-        atomic_store_explicit(visible_counter, prefix, memory_order_relaxed);
+        atomic_store_explicit(&visible_counter[0], prefix, memory_order_relaxed);
     }
     threadgroup_barrier(mem_flags::mem_threadgroup);
     uint dst = offsets[lane];
     for (uint i = first; i < limit; ++i) {
         uint id = rows[i].cluster_index;
-        if (rows[i].is_visible && id < (uniforms.total_meshlet_count ? uniforms.total_meshlet_count : 0xffffffffu)) {
-            visible_cluster_list[2*dst] = rows[i].instance_index;
-            visible_cluster_list[2*dst+1] = id;
+        if (rows[i].is_visible && id < id_limit) {
+            visible_cluster_list[dst * 2u + 0u] = rows[i].instance_index;
+            visible_cluster_list[dst * 2u + 1u] = id;
             ++dst;
         }
     }
@@ -829,7 +1649,7 @@ struct IndirectDrawCommand {
 };
 
 kernel void stage7_build_indirect_commands(
-    device const atomic_uint* visible_counter [[buffer(5)]],
+    device atomic_uint* visible_counter [[buffer(5)]],
     device const uint* visible_cluster_list [[buffer(6)]],
     device IndirectDrawCommand* indirect_commands [[buffer(7)]],
     constant CullingUniforms& uniforms [[buffer(2)]],
@@ -840,9 +1660,56 @@ kernel void stage7_build_indirect_commands(
         return;
     }
 
+    if ((uniforms.b1_flags & CULL_FLAG_MULTI_WG_COMPACT) != 0u) {
+        const uint num_groups = min(MAX_COMPACT_WORKGROUPS, max(1u, (uniforms.cluster_count + 63u) / 64u));
+        const uint kBucketVerts[5] = { 24u, 48u, 96u, 192u, 384u };
+        uint running = 0u;
+        for (uint b = 0u; b < 5u; ++b) {
+            uint bucket_base = running;
+            uint b_sum = 0u;
+            for (uint wg = 0u; wg < num_groups; ++wg) {
+                uint slot = 16u + wg * 5u + b;
+                uint n = atomic_load_explicit(&visible_counter[slot], memory_order_relaxed);
+                atomic_store_explicit(&visible_counter[slot], bucket_base + b_sum, memory_order_relaxed);
+                b_sum += n;
+            }
+            uint offset = min(bucket_base, uniforms.cluster_count);
+            uint count = min(b_sum, uniforms.cluster_count - offset);
+            atomic_store_explicit(&visible_counter[1u + b], count, memory_order_relaxed);
+            atomic_store_explicit(&visible_counter[6u + b], offset, memory_order_relaxed);
+            IndirectDrawCommand cmd;
+            cmd.vertex_count = kBucketVerts[b];
+            cmd.instance_count = count;
+            cmd.first_vertex = 0u;
+            cmd.first_instance = offset;
+            indirect_commands[b] = cmd;
+            running += count;
+        }
+        atomic_store_explicit(&visible_counter[0u], running, memory_order_relaxed);
+        atomic_store_explicit(&visible_counter[11u], 1u, memory_order_relaxed);
+        return;
+    }
+
+    if ((uniforms.b1_flags & CULL_FLAG_DRAW_BUCKETS) != 0u) {
+        const uint kBucketVerts[5] = { 24u, 48u, 96u, 192u, 384u };
+        for (uint b = 0u; b < 5u; ++b) {
+            uint offset = min(atomic_load_explicit(&visible_counter[6u + b], memory_order_relaxed),
+                              uniforms.cluster_count);
+            uint count = min(atomic_load_explicit(&visible_counter[1u + b], memory_order_relaxed),
+                             uniforms.cluster_count - offset);
+            IndirectDrawCommand cmd;
+            cmd.vertex_count = kBucketVerts[b];
+            cmd.instance_count = count;
+            cmd.first_vertex = 0u;
+            cmd.first_instance = offset;
+            indirect_commands[b] = cmd;
+        }
+        return;
+    }
+
     // CRITICAL: Ensure we read the final value from Stage 6
     // Use memory_order_relaxed since host-side barriers handle synchronization
-    uint visible_count = atomic_load_explicit(visible_counter, memory_order_relaxed);
+    uint visible_count = atomic_load_explicit(&visible_counter[0], memory_order_relaxed);
 
     // Stage 6 emits one entry per visible cluster.
     IndirectDrawCommand cmd;

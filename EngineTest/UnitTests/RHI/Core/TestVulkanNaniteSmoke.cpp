@@ -541,9 +541,9 @@ static TestResult CheckBatchedDraw(RHIDeviceBase& device, GPUCullingPipeline& cu
         std::fill_n(pixels + y * W, W, y >= H * 3 / 8 && y < H * 5 / 8 ? 0.0f : 1.0f);
     device.UnmapBuffer(strip);
 
-    u32 counts[4][2]{};
+    u32 counts[4][2]{}, perBucket[4][2][5]{};
     BufferDesc desc{};
-    desc.size = sizeof(frames) + sizeof(counts);
+    desc.size = sizeof(frames) + sizeof(perBucket);
     desc.type = BufferType::Raw;
     desc.memoryUsage = GPUMemoryUsage::Readback;
     desc.name = "NaniteBatchFrames";
@@ -601,10 +601,11 @@ static TestResult CheckBatchedDraw(RHIDeviceBase& device, GPUCullingPipeline& cu
         if (step >= Blocked) {
             vcmd->MemoryBarrier(PipelineStage::ComputeShader, PipelineStage::Transfer,
                                 AccessFlag::ShaderWrite, AccessFlag::TransferRead);
-            u64 offset = sizeof(frames) + (step - Blocked) * 2 * sizeof(u32);
+            u64 offset = sizeof(frames) + (step - Blocked) * sizeof(perBucket[0]);
             for (auto indirect : {split.indirect_args_buffer, split.additional_draws[0].indirect_args_buffer}) {
-                vcmd->CopyBuffer(indirect, readback, sizeof(u32), offset, sizeof(u32));
-                offset += sizeof(u32);
+                for (u32 b = 0; b < split.draw_command_count; ++b)
+                    vcmd->CopyBuffer(indirect, readback, (4 * b + 1) * sizeof(u32), offset + b * sizeof(u32), sizeof(u32));
+                offset += sizeof(perBucket[0][0]);
             }
         }
         if (moved) {
@@ -661,7 +662,10 @@ static TestResult CheckBatchedDraw(RHIDeviceBase& device, GPUCullingPipeline& cu
     }
     const auto* mapped = device.MapBuffer(readback, 0, desc.size);
     TEST_ASSERT(mapped, "Map reference, batched, HZB, held and recovered attachments");
-    std::memcpy(counts, static_cast<const char*>(mapped) + sizeof(frames), sizeof(counts));
+    std::memcpy(perBucket, static_cast<const char*>(mapped) + sizeof(frames), sizeof(perBucket));
+    for (u32 i = 0; i < 4; ++i)
+        for (u32 j = 0; j < 2; ++j)
+            for (u32 b = 0; b < cull.GetResults().draw_command_count; ++b) counts[i][j] += perBucket[i][j][b];
     std::memcpy(frames, mapped, sizeof(frames));
     device.UnmapBuffer(readback);
     device.DestroyBuffer(readback);
@@ -1272,9 +1276,7 @@ static TestResult TestGPUCullingPageDraw(RHIPlatform platform, DrawFixture mode 
     TEST_ASSERT(results.indirect_args_buffer != handles::INVALID_RESOURCE,
                 "indirect_args_buffer valid");
 
-    // indirect_args_buffer is sized for 1 VkDrawIndirectCommand (5 u32 = 20 bytes)
-    // — see GPUCullingPipeline.cpp:365 (`sizeof(u32) * 5`). Readback must match.
-    constexpr u64 kIndirectArgsSize = sizeof(u32) * 5;
+    const u64 kIndirectArgsSize = 16u * results.draw_command_count;
     BufferDesc readbackDesc{};
     readbackDesc.size = kIndirectArgsSize;
     readbackDesc.type = BufferType::Raw;
@@ -1310,7 +1312,11 @@ static TestResult TestGPUCullingPageDraw(RHIPlatform platform, DrawFixture mode 
     u32* mapped = static_cast<u32*>(fx.base->MapBuffer(readback, 0, readbackDesc.size));
     TEST_ASSERT(mapped != nullptr, "MapBuffer readback");
     u32 index_count = mapped[0];
-    u32 instance_count = mapped[1];
+    u32 instance_count = 0;
+    for (u32 b = 0; b < results.draw_command_count; ++b) {
+        TEST_ASSERT(mapped[4*b+3] == instance_count, "bucket prefix");
+        instance_count += mapped[4*b+1];
+    }
     std::cout << "[TestGPUCulling] indirect[0]: index_count=" << index_count
               << " instance_count=" << instance_count << std::endl;
     fx.base->UnmapBuffer(readback);

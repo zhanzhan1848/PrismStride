@@ -55,9 +55,7 @@ public:
     /**
      * @brief Initialize HZB system
      */
-    enum class Reduction { Nearest, Farthest };
-    bool Initialize(rhi::RHIDeviceBase* device, const Config& config = Config{},
-                    Reduction reduction = Reduction::Nearest);
+    bool Initialize(rhi::RHIDeviceBase* device, const Config& config = Config{});
 
     /**
      * @brief Shutdown HZB system
@@ -72,12 +70,31 @@ public:
     BuildResult BuildHZB(rhi::ResourceHandle depth_texture,
                         rhi::RHICommandBuffer* cmd_buffer,
                         u32 frame_slot = 0,
-                        std::optional<OcclusionSource> source = std::nullopt);
+                        std::optional<OcclusionSource> source = std::nullopt, u32 build_in_frame = 0);
 
     /**
-     * @brief Get HZB texture for reading
+     * @brief Get HZB texture for reading (MIN-mip chain, consumed by SPGI/SSGI/SSR)
      */
     rhi::ResourceHandle GetHZBTexture() const { return hzb_texture_; }
+
+    /**
+     * @brief Get conservative MAX-HZB texture for occlusion culling (Stage B1).
+     * Half-res R32_Float pyramid with odd-dimension conservative 3x3 reduction.
+     * Falls back to MIN-HZB when PRIMAL_MAX_HZB=0 or shader unavailable.
+     */
+    rhi::ResourceHandle GetMaxHZBTexture() const {
+        return HasMaxHZB() ? max_hzb_texture_ : hzb_texture_;
+    }
+
+    bool HasMaxHZB() const {
+        return initialized_ && max_hzb_enabled_ &&
+               max_hzb_texture_ != rhi::handles::INVALID_RESOURCE &&
+               hzb_max_downsample_pipeline_ != rhi::handles::INVALID_PIPELINE;
+    }
+
+    bool HasValidMaxHistory() const { return HasMaxHZB() && max_history_valid_; }
+
+    u32 GetMaxMipLevels() const { return max_mip_levels_; }
 
     /**
      * @brief Get HZB sampler for reading
@@ -97,7 +114,7 @@ public:
     // Allocation readiness does not imply occluder depth exists. Cull before
     // the first successful GPU build must conservatively keep geometry.
     // The caller submits the recorded build before a later frame consumes it.
-    void InvalidateHistory() { history_valid_ = false; }
+    void InvalidateHistory() { history_valid_ = false; max_history_valid_ = false; }
     bool HasValidHistory() const { return IsReady() && history_valid_; }
 
     /**
@@ -113,9 +130,8 @@ public:
     /**
      * @brief Update HZB configuration (rebuilds resources)
      */
-    bool UpdateConfig(const Config& new_config);
-    // All referencing frame slots must have retired.
     bool Resize(u32 width, u32 height);
+    bool UpdateConfig(const Config& new_config);
 
 private:
     friend class VisibilityBufferSystem;
@@ -132,17 +148,20 @@ private:
 
     rhi::RHIDeviceBase* device_{ nullptr };
     Config config_;
-    Reduction reduction_{Reduction::Nearest};
     BuildResult last_result_;
 
     rhi::ResourceHandle hzb_texture_{ rhi::handles::INVALID_RESOURCE };
+    rhi::ResourceHandle max_hzb_texture_{ rhi::handles::INVALID_RESOURCE };
     rhi::ResourceHandle last_depth_texture_{ rhi::handles::INVALID_RESOURCE };
     rhi::SamplerHandle hzb_sampler_{ rhi::handles::INVALID_SAMPLER };
     HZBMipViews mip_views_;
+    HZBMipViews max_mip_views_;
     rhi::ShaderHandle copy_shader_{ rhi::handles::INVALID_SHADER };
     rhi::ShaderHandle mip_shader_{ rhi::handles::INVALID_SHADER };
+    rhi::ShaderHandle max_mip_shader_{ rhi::handles::INVALID_SHADER };
     rhi::PipelineHandle hzb_copy_pipeline_{ rhi::handles::INVALID_PIPELINE };
     rhi::PipelineHandle hzb_downsample_pipeline_{ rhi::handles::INVALID_PIPELINE };
+    rhi::PipelineHandle hzb_max_downsample_pipeline_{ rhi::handles::INVALID_PIPELINE };
     rhi::PipelineLayoutHandle hzb_pipeline_layout_{ rhi::handles::INVALID_PIPELINE_LAYOUT };
     rhi::DescriptorSetLayoutHandle hzb_descriptor_layout_{ rhi::handles::INVALID_DESCRIPTOR_SET_LAYOUT };
     // Dawn-only: copy stage reads texture_depth_2d (needs SampledDepthImage binding),
@@ -156,17 +175,27 @@ private:
     // 下一帧更新时上一帧 pending 的 command buffer 仍握着旧 native 句柄,
     // MoltenVK 判 set 在用(03047)并作废整条 recording。持久池下每个 set
     // 每帧槽只更新一次,槽间由 BeginFrame 的 fence 等待隔离。
-    static constexpr u32 kMipPoolFrames = 3;
+    // 3 frame slots x 2 builds/frame so a mid-frame HZB rebuild does not
+    // UpdateDescriptorSets on sets already recorded earlier in the same CB.
+    static constexpr u32 kMipPoolFrames = 6;
+    static constexpr u32 kMipPoolBuildsPerFrame = 2;
     static constexpr u32 kMipPoolPerFrame = HZBMipViews::kCapacity - 1;
+    static constexpr u32 kMaxMipPoolPerFrame = HZBMipViews::kCapacity;
     rhi::DescriptorSetHandle mip_set_pool_[kMipPoolFrames][kMipPoolPerFrame]{};
+    rhi::DescriptorSetHandle max_mip_set_pool_[kMipPoolFrames][kMaxMipPoolPerFrame]{};
     // copy 阶段(Dawn/Vulkan)同理:每帧一槽,避免「帧内创建销毁→GC 同 id
     // 回收→旧 pending command buffer 握着新 set」的 03047。
     rhi::DescriptorSetHandle copy_set_pool_[kMipPoolFrames]{};
 
     u32 mip_levels_{ 0 };
+    u32 max_mip_levels_{ 0 };
+    u32 max_hzb_width_{ 0 };
+    u32 max_hzb_height_{ 0 };
+    bool max_hzb_enabled_{ true };
     bool initialized_{ false };
     bool history_valid_{ false };
     std::optional<OcclusionSource> occlusion_source_;
+    bool max_history_valid_{ false };
     std::mutex mutex_;
 };
 

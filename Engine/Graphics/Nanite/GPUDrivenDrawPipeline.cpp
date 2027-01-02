@@ -10,7 +10,6 @@
 #include "HZBSystem.h"
 #include "NaniteComputeAccess.h"
 #include "MeshletSynthesis.h"
-#include "ShadowSegments.h"
 #include "../Scene/WorldLightBinding.h"
 #include "VisibilityBufferSystem.h"
 #include "../RHI/Core/RHIDevice.h"
@@ -1282,16 +1281,7 @@ void GPUDrivenDrawPipeline::TryCreateShadedRaster(const rhi::GraphicsPipelineDes
         return device_->CreateShader(bytes.data(), bytes.size(), stage, entry);
     };
     if (!surface) {
-        // The five-draw bucket layout uses plain IDs and its own commands.
-        // Never feed it a segmented list, even with both switches enabled.
-        const auto* buckets = std::getenv("PRIMAL_DRAW_BUCKETS");
-        const auto* ordered = std::getenv("PRIMAL_NANITE_ORDERED_63");
-        const bool request = (!ordered || *ordered != '0') && (!buckets || *buckets != '1');
-        shaded_vs_ = request ? load("GPUDrivenDrawWorldOrdered63.vert", ShaderStage::Vertex)
-                             : handles::INVALID_SHADER;
-        ordered63_decoder_ = shaded_vs_ != handles::INVALID_SHADER;
-        if (!ordered63_decoder_)
-            shaded_vs_ = load("GPUDrivenDrawWorldShaded.frag", ShaderStage::Vertex);
+        shaded_vs_ = load("GPUDrivenDrawWorldShaded.frag", ShaderStage::Vertex);
     }
     if (shaded_vs_ == handles::INVALID_SHADER) return;
     auto desc = base;
@@ -1321,7 +1311,7 @@ void GPUDrivenDrawPipeline::TryCreateShadedRaster(const rhi::GraphicsPipelineDes
                                surface ? opaque_surface_fs_ : opaque_fs_,
                                surface ? opaque_surface_pipeline_ : opaque_pipeline_);
     PRIMAL_LOG_STREAM(Info, "Render") << "[NaniteRaster] shaded PSO ready surface=" << surface
-                                      << " ordered63_decoder=" << ordered63_decoder_ << " opaque_available=" << opaque
+                                      << " opaque_available=" << opaque
                                       << " fragment=" << shadedName;
 }
 
@@ -2381,24 +2371,6 @@ bool GPUDrivenDrawPipeline::HasOpaqueMaterialCoverage(u32 material) const {
     return world_surface_material_count_ == editor_material_count_ && (!surface || !surface->values.masked);
 }
 
-bool GPUDrivenDrawPipeline::SupportsOrdered63() const {
-    const auto pipeline = HasWorldSurfaceMaterials() ? shaded_surface_pipeline_ : shaded_pipeline_;
-    return ordered63_decoder_ && pipeline != rhi::handles::INVALID_PIPELINE &&
-           !meshlet_debug_mode_ && !RequiresVisibilityRaster();
-}
-
-bool GPUDrivenDrawPipeline::SupportsShadowOrdered63() const {
-    return shadow_initialized_ && merged_geometry_valid_ &&
-           total_meshlet_count_ <= shadow_segments::kClusterLimit &&
-           GetShadowDepthPipeline(true) != rhi::handles::INVALID_PIPELINE;
-}
-
-bool GPUDrivenDrawPipeline::AppendShadowSegments(u32 owner, u32 meshlet, std::vector<u32>& stream) const {
-    static_assert(shadow_segments::kTriangleLimit == kMeshletMaxTriangles);
-    if (meshlet >= cpu_meshlet_cache_.size()) return false;
-    return shadow_segments::AppendPair(owner, meshlet, cpu_meshlet_cache_[meshlet].triangle_count, stream);
-}
-
 bool GPUDrivenDrawPipeline::CanCullBatchSides(const RenderSceneSnapshot& snapshot) const {
     return batch_frustum_enabled_ && instance_pose_ == snapshot.GetDepthIdentity();
 }
@@ -3078,11 +3050,6 @@ bool GPUDrivenDrawPipeline::Execute(rhi::RHICommandBuffer* cmd_buffer,
     // Keep visibility for explicit consumers, diagnostic captures and page
     // draw tests. No depth prepass data or visibility IDs feed Stage3.
     const bool drawVisibility = requireVisibility || streaming || RequiresVisibilityRaster();
-    // A view or PSO change between early culling and rasterization must never
-    // expose segment bits to a raw-ID consumer.
-    if (culling_results.ordered_segments && (drawVisibility || view_mode_ || !SupportsOrdered63()))
-        return false;
-
     // Reserve before either pass clears its targets. Each extra list is
     // produced by the same slot as the first pair, checked above.
     if (culling_results.batch_meshlets != rhi::handles::INVALID_RESOURCE || !culling_results.additional_draws.empty()) {
@@ -3268,7 +3235,7 @@ bool GPUDrivenDrawPipeline::Execute(rhi::RHICommandBuffer* cmd_buffer,
             << " refs=" << scene_snapshot.GetClusterRefCount() << " batches=" << batches
             << " visibility_draws=" << vis << " gbuffer_draws=" << gbuffer
             << " repeated_lists=" << std::min(vis, gbuffer)
-            << " ordered63_allowed=" << culling_results.ordered_segments;
+            << " commands_per_batch=" << culling_results.draw_command_count;
     }
 
     // [PassDebugView 排查] PRIMAL_NANITE_DIAG=1：读回 indirect args（GPU 写入的
@@ -3389,7 +3356,7 @@ static void DrawAdditionalClusters(rhi::RHIDeviceBase* device, rhi::RHICommandBu
         device->UpdateDescriptorSets(static_cast<u32>(writes.size()), writes.data());
         cmd->BindDescriptorSets(rhi::PipelineBindPoint::Graphics, layout, 0, 1, &sets[i],
                                 dynamicOffset ? 1u : 0u, dynamicOffset);
-        cmd->DrawIndirect(batch.indirect_args_buffer, 0, 1);
+        for (u32 b = 0; b < batch.draw_command_count; ++b) cmd->DrawIndirect(batch.indirect_args_buffer, b * 16u, 1);
     }
 }
 
@@ -3535,7 +3502,7 @@ bool GPUDrivenDrawPipeline::Stage2_VisibilityBuffer(rhi::RHICommandBuffer* cmd_b
                                     visibility_pipeline_layout_,
                                     0, 1, dsHandles, 0, nullptr);
 
-    cmd_buffer->DrawIndirect(indirectBuffer, 0, 1);
+    for (u32 b = 0; b < culling_results.draw_command_count; ++b) cmd_buffer->DrawIndirect(indirectBuffer, b * 16u, 1);
     DrawAdditionalClusters(device_, cmd_buffer, culling_results.additional_draws, visibility_pipeline_layout_,
                            visFrame.extra_visibility_sets, {writes, bindingCount - 1}, buffers[5]);
     if (pageOwner) pageOwner->RecordPageDraw(buffer_index);
@@ -4061,7 +4028,7 @@ bool GPUDrivenDrawPipeline::Stage3_GPUDrawCalls(rhi::RHICommandBuffer* cmd_buffe
         boundOpaque = provenOpaque;
     };
     bindCoverage(culling_results.first_opaque_coverage);
-    cmd_buffer->DrawIndirect(culling_results.indirect_args_buffer, 0, 1);
+    for (u32 b = 0; b < culling_results.draw_command_count; ++b) cmd_buffer->DrawIndirect(culling_results.indirect_args_buffer, b * 16u, 1);
     DrawAdditionalClusters(device_, cmd_buffer, culling_results.additional_draws, draw_pipeline_layout_,
                            currentFrame.extra_draw_sets, {writes, writeCount - 1}, compactClusterInfo, dynOffsets, [&](const ClusterDrawBatch& batch) {
         bindCoverage(batch.opaqueCoverage);
@@ -4411,37 +4378,6 @@ bool GPUDrivenDrawPipeline::InitializeShadowResources(u32 num_instances, u32 max
                 if (fs!=rhi::handles::INVALID_SHADER) device_->DestroyShader(fs);
             }
         }
-        // Optional Vulkan world-shadow modules. Keep plain IDs for older
-        // assets, the forced reference, and all non-world shadow draws.
-        if (WantsWorldShadowMap(device_->GetPlatform()) && !ForceWorldShadowRedraw()) {
-            auto makePipeline = [&](const char* name, bool masked) {
-                using namespace rhi;
-                if (const char* root = std::getenv("PRIMAL_SHADER_ROOT"); root && *root) {
-                    const auto file = utils::ShaderRegistry::GetNaniteShaderPath(RHIPlatform::Vulkan, name);
-                    std::error_code ec;
-                    if (!std::filesystem::is_regular_file(std::filesystem::path(root) / file, ec))
-                        return handles::INVALID_PIPELINE;
-                }
-                auto code = LoadShaderBytecode(name, "shadow_depth_vs", device_, true);
-                if (code.size() < 20 || code.size() % 4) return handles::INVALID_PIPELINE;
-                const auto vs = device_->CreateShader(code.data(), code.size(), ShaderStage::Vertex, "shadow_depth_vs");
-                if (vs == handles::INVALID_SHADER) return handles::INVALID_PIPELINE;
-                const auto fs = masked ? device_->CreateShader(code.data(), code.size(), ShaderStage::Pixel, "shadow_mask_fs")
-                                       : handles::INVALID_SHADER;
-                desc.vertexShader = vs;
-                desc.pixelShader = fs;
-                const auto pipeline = masked && fs == handles::INVALID_SHADER
-                    ? handles::INVALID_PIPELINE : device_->CreateGraphicsPipeline(desc);
-                device_->DestroyShader(vs);
-                if (fs != handles::INVALID_SHADER) device_->DestroyShader(fs);
-                return pipeline;
-            };
-            shadow_depth_ordered_pipeline_ = makePipeline("ShadowDepthOrdered63", false);
-            shadow_mask_ordered_pipeline_ = makePipeline("ShadowDepthMaskedOrdered63", true);
-            PRIMAL_LOG_STREAM(Info, "Render") << "[Shadow.Ordered63] opaque="
-                << (shadow_depth_ordered_pipeline_ != rhi::handles::INVALID_PIPELINE)
-                << " masked=" << (shadow_mask_ordered_pipeline_ != rhi::handles::INVALID_PIPELINE);
-        }
     }
 
     // --- VSM moments graphics pipeline (ShadowDepth VS + moments FS) ---
@@ -4734,10 +4670,6 @@ void GPUDrivenDrawPipeline::ShutdownShadowResources() {
 
     if (shadow_cull_pipeline_ != rhi::handles::INVALID_PIPELINE) { device_->DestroyPipeline(shadow_cull_pipeline_); shadow_cull_pipeline_ = rhi::handles::INVALID_PIPELINE; }
     if (shadow_finalize_pipeline_ != rhi::handles::INVALID_PIPELINE) { device_->DestroyPipeline(shadow_finalize_pipeline_); shadow_finalize_pipeline_ = rhi::handles::INVALID_PIPELINE; }
-    for (auto* handle : {&shadow_depth_ordered_pipeline_, &shadow_mask_ordered_pipeline_}) {
-        if (*handle != rhi::handles::INVALID_PIPELINE) device_->DestroyPipeline(*handle);
-        *handle = rhi::handles::INVALID_PIPELINE;
-    }
     if (shadow_mask_pipeline_ != rhi::handles::INVALID_PIPELINE) {
         device_->DestroyPipeline(shadow_mask_pipeline_); shadow_mask_pipeline_=rhi::handles::INVALID_PIPELINE;
     }
@@ -4830,13 +4762,12 @@ bool GPUDrivenDrawPipeline::ExecuteShadowCulling(rhi::RHICommandBuffer* cmd_buff
                                                    u32 cascade_index,
                                                    u32 buffer_index,
                                                    std::span<const u8> exclude_instances,
-                                                   bool allowOrdered63) {
+                                                   bool worldShadow) {
     if (!shadow_initialized_ || !cmd_buffer) return false;
     if (cascade_index >= ShadowFrameResources::kShadowCascades) return false;
     const u32 bi = buffer_index % 3;
     auto& frame = shadow_frames_[bi];
     frame.active_draws[cascade_index] = 0;
-    frame.ordered_segments[cascade_index] = false;
     const bool batched = IsBatchingEnabled();
     if (!exclude_instances.empty() && exclude_instances.size() != scene_snapshot.ActiveInstances().size()) return false;
 
@@ -4862,7 +4793,7 @@ bool GPUDrivenDrawPipeline::ExecuteShadowCulling(rhi::RHICommandBuffer* cmd_buff
     // The reserved transient tail has no active caster and must never
     // become part of a persistent static depth layer.
     const auto& resident = scene_snapshot.GetInstanceData();
-    const auto instances = allowOrdered63 || !exclude_instances.empty() ? scene_snapshot.ActiveInstances()
+    const auto instances = worldShadow || !exclude_instances.empty() ? scene_snapshot.ActiveInstances()
         : std::span<const InstanceData>{resident.data(), static_cast<std::size_t>(resident.size())};
     const math::m4x4& lightVP = (cascade_index == 0) ? light_data.shadowMatrix0 : light_data.shadowMatrix1;
 
@@ -5020,24 +4951,9 @@ bool GPUDrivenDrawPipeline::ExecuteShadowCulling(rhi::RHICommandBuffer* cmd_buff
             }
 
             const size_t casters = visibleClusters.size() / 2;
-            if (allowOrdered63 && SupportsShadowOrdered63() && casters) {
-                std::vector<u32> segments;
-                segments.reserve(casters);
-                for (size_t j = 0; j < visibleClusters.size(); j += 2)
-                    if (!AppendShadowSegments(visibleClusters[j], visibleClusters[j+1], segments)) return false;
-                // A 127/128-triangle meshlet spans seven segments. Retain
-                // ordinary draws when expansion would cost more, or the
-                // unbatched caller could not fit the expanded stream.
-                if ((batched || segments.size() / 2 <= shadow_max_clusters_) &&
-                    u64(segments.size() / 2) * shadow_segments::kVertices < u64(casters) * vertices) {
-                    frame.ordered_segments[cascade_index] = true;
-                    vertices = shadow_segments::kVertices;
-                    visibleClusters.swap(segments);
-                }
-            }
             rawMeshlets = visibleClusters.size() / 2;
-            if (allowOrdered63 && !batched && rawMeshlets > shadow_max_clusters_) return false;
-            if (allowOrdered63) {
+            if (worldShadow && !batched && rawMeshlets > shadow_max_clusters_) return false;
+            if (worldShadow) {
                 static u32 samples[ShadowFrameResources::kShadowCascades]{};
                 if ((samples[cascade_index]++ % 180) == 0)
                     PRIMAL_LOG_STREAM(Info, "Render") << "[Shadow.SunDraw] cascade=" << cascade_index
@@ -5221,7 +5137,7 @@ bool GPUDrivenDrawPipeline::ExecuteShadowRaster(rhi::RHICommandBuffer* cmd_buffe
 
     // Update descriptor set (8 bindings)
     const u32 bindingCount=HasWorldMaskedMaterials() ? 10u : 8u;
-    const auto pipeline = GetShadowDepthPipeline(frame.ordered_segments[cascade_index]);
+    const auto pipeline = GetShadowDepthPipeline();
     if (pipeline == rhi::handles::INVALID_PIPELINE) return false;
     rhi::DescriptorBufferInfo bufInfos[10];
     rhi::WriteDescriptorSet writes[10];

@@ -8,6 +8,8 @@
 #include <algorithm>
 #include <array>
 #include <bit>
+#include <chrono>
+#include "Graphics/Nanite/HZBSystem.h"
 #include <cstddef>
 #include <cstdint>
 #include <cstdlib>
@@ -43,24 +45,23 @@ void check(bool ok, const char* message) {
 }
 
 // Byte-for-byte CullingUniforms ABI used by GPUCullingPipeline.wgsl and Metal.
-// Three matrices + camera float4 + 19 scalar words = 284 bytes, rounded to
-// 288 by the 16-byte uniform alignment.
 struct alignas(16) CullingUniforms {
     primal::math::m4x4 view{}, projection{}, viewProjection{};
     primal::math::v4 camera{};
     float nearPlane{}, farPlane{};
     u32 frameIndex{}, unusedCullingOptions[6]{};
-    u32 instanceCount{}, clusterCount{}, forcePassAll{}, debugOutput{}, totalMeshletCount{};
+    u32 instanceCount{}, clusterCount{}, forcePassAll{}, debugOutput{}, reserved{}, totalMeshletCount{};
     float viewForwardSign{};
+    u32 b1Flags{}, dilation{};
     u32 globalClusterBase{}, packedBatch{};
     float clipGuardX{}, clipGuardY{};
 };
-static_assert(sizeof(CullingUniforms) == 288);
+static_assert(sizeof(CullingUniforms) == 304);
 static_assert(offsetof(CullingUniforms, clusterCount) == 248);
-static_assert(offsetof(CullingUniforms, totalMeshletCount) == 260);
-static_assert(offsetof(CullingUniforms, globalClusterBase) == 268);
-static_assert(offsetof(CullingUniforms, packedBatch) == 272);
-static_assert(offsetof(CullingUniforms, clipGuardX) == 276);
+static_assert(offsetof(CullingUniforms, totalMeshletCount) == 264);
+static_assert(offsetof(CullingUniforms, globalClusterBase) == 280);
+static_assert(offsetof(CullingUniforms, packedBatch) == 284);
+static_assert(offsetof(CullingUniforms, clipGuardX) == 288);
 
 struct Row {
     u32 visible;
@@ -270,50 +271,6 @@ void runCase(RHIDeviceBase* device, const void* shader, size_t shaderSize, u32 c
 }
 
 // Exercise segment prefix sums across slices and whole-draw fallbacks.
-void runOrdered(RHIDeviceBase* device, const void* shader, size_t size, u32 pieces, bool expanded = false) {
-    constexpr u32 capacity = 1025;
-    CullingUniforms u{};
-    u.clusterCount = capacity;
-    const u32 listCapacity = expanded ? 7 * capacity : capacity;
-    u.packedBatch = 2 | (expanded ? listCapacity << 2 : 0);
-    u.globalClusterBase = 100000;
-    std::vector<Row> rows(capacity);
-    std::vector<u32> expected;
-    // One in three rows is visible. Four pieces require extra list space,
-    // seven never save vertex work and zero marks an invalid meshlet.
-    const bool split = pieces == 2 || (expanded && pieces == 4);
-    for (u32 i = 0; i < capacity; i += 3) {
-        rows[i].visible = 1;
-        rows[i].instanceId = 42;
-        rows[i].clusterId = u.globalClusterBase + i;
-        rows[i].scratch[2] = pieces;
-        expected.insert(expected.end(), {42, u.globalClusterBase + i});
-        if (split) {
-            for (u32 part = 1; part < pieces; ++part)
-                expected.insert(expected.end(), {42, (u.globalClusterBase + i) | (part << 24)});
-        }
-    }
-    std::vector<u32> list(2 * listCapacity + 1, kListCanary);
-    u32 visible = kCanary;
-    std::array<u32, 6> command;
-    command.fill(kCommandCanary);
-    Fixture f(device);
-    const auto buffers = f.bind({
-        {2, &u, sizeof(u)}, {4, rows.data(), rows.size() * sizeof(Row)}, {5, &visible, sizeof(visible)},
-        {6, list.data(), list.size() * sizeof(u32)}, {7, command.data(), sizeof(command)},
-        {9, &capacity, sizeof(capacity)},
-    });
-    f.dispatchAndRead(shader, size, {"stage6_compact_stable", "stage7_build_indirect_commands"}, {
-        {buffers[5], &visible, sizeof(visible)}, {buffers[6], list.data(), list.size() * sizeof(u32)},
-        {buffers[7], command.data(), sizeof(command)},
-    });
-    check(visible == (capacity + 2) / 3 && command[0] == (split ? 63u : 384u) &&
-          command[1] == expected.size() / 2 && command[2] == 0 && command[3] == 0 &&
-          command[4] == kCommandCanary && command[5] == kCommandCanary, "ordered command mismatch");
-    check(std::equal(expected.begin(), expected.end(), list.begin()) &&
-          list[expected.size()] == kListCanary && list.back() == kListCanary, "ordered output mismatch");
-}
-
 namespace nanite = primal::graphics::nanite;
 using Visibility = std::array<u32, 4>;
 
@@ -707,7 +664,563 @@ void runLargeIndirect(RHIDeviceBase* device, const void* shader, size_t size) {
               << " stage=7 clusters=" << command[1] << " guards=ok indirect=ok\n";
 }
 
-void run(RHIPlatform platform, bool expand) {
+void runStageB1(RHIDeviceBase* device, const void* shader, size_t size) {
+    namespace rhimath = prism::graphics::rhi::math;
+    constexpr u32 kFlagParallel = 1u << 0;
+    constexpr u32 kFlagBuckets  = 1u << 1;
+    constexpr u32 kFlagMaxHzb   = 1u << 2;
+    constexpr u32 kClusters     = 140; // spans multiple 64-lane groups & all 5 buckets
+
+    // 1. Test parallel Stage 1 + Stage 4 (6-plane Gribb-Hartmann frustum) +
+    //    Stage 6 (5-bucket deterministic compaction) + Stage 7 (5 indirect cmds).
+    // Include:
+    //   - Instance 0: in frustum (z = -20, x = 0), 120 clusters across all 5 tri tiers
+    //   - Instance 1: outside right frustum plane (z = -20, x = +60, r = 1), 10 clusters -> culled!
+    //   - Instance 2: behind camera (z = +10, r = 1), 10 clusters -> culled!
+    CullingUniforms uniforms{};
+    uniforms.nearPlane = 0.1f;
+    uniforms.farPlane = 100.f;
+    uniforms.viewForwardSign = -1.f;
+    uniforms.view = rhimath::MatrixIdentity();
+    uniforms.projection = rhimath::CreatePerspectiveMatrix(
+        std::numbers::pi_v<float> / 2.f, 1.f, uniforms.nearPlane, uniforms.farPlane);
+    uniforms.viewProjection = uniforms.projection * uniforms.view;
+    uniforms.instanceCount = 3;
+    uniforms.clusterCount = kClusters;
+    uniforms.forcePassAll = 0;
+    uniforms.frameIndex = 11;
+    uniforms.totalMeshletCount = kClusters;
+    uniforms.b1Flags = kFlagParallel | kFlagBuckets;
+    uniforms.dilation = 0u;
+
+    std::array<graphics::InstanceData, 3> instances{};
+    auto initInst = [&](u32 idx, float cx, float cy, float cz, float r, u32 start, u32 count) {
+        auto& inst = instances[idx];
+        inst.world_matrix = inst.inverse_world_matrix = rhimath::MatrixIdentity();
+        inst.cluster_start = inst.cluster_map_base = start;
+        inst.meshlet_base = start;
+        inst.cluster_count = count;
+        inst.bounds_center = {cx, cy, cz};
+        inst.bounds_radius = r;
+    };
+    initInst(0, 0.f, 0.f, -20.f, 6.f, 0, 120);
+    initInst(1, 60.f, 0.f, -20.f, 1.f, 120, 10);
+    initInst(2, 0.f, 0.f, 10.f, 1.f, 130, 10);
+
+    std::array<std::array<u32, 4>, 3> instVis{};
+    std::array<RHIMeshlet, kClusters> meshlets{};
+    constexpr std::array<u32, 10> kTriSamples{1, 8, 9, 16, 17, 32, 33, 64, 65, 128};
+    constexpr std::array<u32, 5> kExpectedVerts{24u, 48u, 96u, 192u, 384u};
+    std::array<std::vector<u32>, 5> expectedBuckets;
+
+    for (u32 i = 0; i < kClusters; ++i) {
+        const u32 owner = (i < 120) ? 0u : ((i < 130) ? 1u : 2u);
+        auto& m = meshlets[i];
+        m.triangle_count = kTriSamples[i % kTriSamples.size()];
+        m.cone_cutoff = 1.0f;
+        m.radius = 0.5f;
+        if (owner == 0) {
+            // Put every 12th cluster off-left frustum (x = -50 at z = -20) to verify per-cluster 6-plane cull!
+            const bool offLeft = (i % 12u) == 5u;
+            m.center[0] = offLeft ? -50.f : ((i % 7u) - 3.f) * 0.5f;
+            m.center[1] = 0.f;
+            m.center[2] = -20.f;
+            if (!offLeft) {
+                const u32 tc = m.triangle_count;
+                const u32 b = tc <= 8u ? 0u : (tc <= 16u ? 1u : (tc <= 32u ? 2u : (tc <= 64u ? 3u : 4u)));
+                expectedBuckets[b].push_back(i);
+            }
+        } else if (owner == 1) {
+            m.center[0] = 60.f; m.center[1] = 0.f; m.center[2] = -20.f;
+        } else {
+            m.center[0] = 0.f; m.center[1] = 0.f; m.center[2] = 10.f;
+        }
+    }
+
+    std::array<Row, kClusters> rows{};
+    std::array<u32, 336> visibleCounter{};
+    std::array<u32, 1> expandedCounter{0u};
+    std::array<u32, kClusters * 2u + 2u> list;
+    list.fill(kListCanary);
+    std::array<u32, 22> commands;
+    commands.fill(kCommandCanary);
+
+    {
+        Fixture f(device);
+        const auto buffers = f.bind({
+            {0, instances.data(), sizeof(instances)},
+            {1, instVis.data(), sizeof(instVis)},
+            {2, &uniforms, sizeof(uniforms)},
+            {4, rows.data(), sizeof(rows)},
+            {5, visibleCounter.data(), sizeof(visibleCounter)},
+            {6, list.data(), list.size() * sizeof(u32), kClusters * 2u * sizeof(u32)},
+            {7, commands.data(), sizeof(commands)},
+            {9, expandedCounter.data(), sizeof(expandedCounter)},
+            {10, nullptr, 256},
+            {11, meshlets.data(), sizeof(meshlets)},
+        });
+        // Dispatch Stage 0, 1, 4 (parallel: ceil(140/64)=3 groups!), 6 (1 group), 7 (1 group).
+        const char* stageNames[] = {
+            "stage0_reset_all_buffers",
+            "stage1_instance_frustum_culling",
+            "stage4_cluster_expansion",
+            "stage6_compact_stable",
+            "stage7_build_indirect_commands",
+        };
+        const u32 groupCounts[] = {3u, 1u, 3u, 1u, 1u};
+        for (auto name : stageNames) f.addPipeline(shader, size, name);
+
+        const u64 rbBytes = sizeof(visibleCounter) + list.size() * sizeof(u32) + sizeof(commands);
+        auto readback = f.makeBuffer(rbBytes, GPUMemoryUsage::Readback, static_cast<u32>(BufferUsageFlags::TransferDst));
+        auto handle = device->CreateCommandBuffer(CommandQueueType::Compute);
+        auto* cmd = GetCommandBuffer(handle);
+        check(cmd && cmd->Reset() && cmd->Begin(), "begin b1 cmd");
+        cmd->MemoryBarrier(PipelineStage::Host, PipelineStage::ComputeShader,
+            AccessFlag::HostWrite, AccessFlag::ShaderRead | AccessFlag::ShaderWrite);
+        for (u32 i = 0; i < 5; ++i) {
+            if (i) cmd->MemoryBarrier(PipelineStage::ComputeShader, PipelineStage::ComputeShader,
+                AccessFlag::ShaderWrite, AccessFlag::ShaderRead | AccessFlag::ShaderWrite);
+            cmd->BindComputePipeline(f.pipelines[i]);
+            cmd->BindDescriptorSets(PipelineBindPoint::Compute, f.pipelineLayout, 0, 1, &f.descriptorSet, 0, nullptr);
+            cmd->Dispatch(groupCounts[i], 1, 1);
+        }
+        cmd->MemoryBarrier(PipelineStage::ComputeShader, PipelineStage::Transfer,
+            AccessFlag::ShaderWrite, AccessFlag::TransferRead);
+        u64 off = 0;
+        cmd->CopyBuffer(buffers[5], readback, 0, off, sizeof(visibleCounter)); off += sizeof(visibleCounter);
+        cmd->CopyBuffer(buffers[6], readback, 0, off, list.size() * sizeof(u32)); off += list.size() * sizeof(u32);
+        cmd->CopyBuffer(buffers[7], readback, 0, off, sizeof(commands));
+        cmd->MemoryBarrier(PipelineStage::Transfer, PipelineStage::Host,
+            AccessFlag::TransferWrite, AccessFlag::HostRead);
+        check(cmd->End() && cmd->Submit(0) && cmd->WaitForCompletion(), "submit b1 cmd");
+        device->DestroyCommandBuffer(handle);
+
+        auto* mapped = static_cast<const u8*>(device->MapBuffer(readback, 0, rbBytes));
+        check(mapped != nullptr, "map b1 readback");
+        off = 0;
+        std::memcpy(visibleCounter.data(), mapped + off, sizeof(visibleCounter)); off += sizeof(visibleCounter);
+        std::memcpy(list.data(), mapped + off, list.size() * sizeof(u32)); off += list.size() * sizeof(u32);
+        std::memcpy(commands.data(), mapped + off, sizeof(commands));
+        device->UnmapBuffer(readback);
+    }
+
+    u32 expectedTotal = 0;
+    for (u32 b = 0; b < 5; ++b) expectedTotal += static_cast<u32>(expectedBuckets[b].size());
+    check(visibleCounter[0] == expectedTotal, "B1 total visible count mismatch");
+    check(commands[20] == kCommandCanary && commands[21] == kCommandCanary, "B1 indirect guard overwritten");
+    check(list[kClusters * 2u] == kListCanary && list[kClusters * 2u + 1u] == kListCanary, "B1 list guard overwritten");
+
+    u32 runningOffset = 0;
+    for (u32 b = 0; b < 5; ++b) {
+        const u32 vc = commands[b * 4u + 0u];
+        const u32 ic = commands[b * 4u + 1u];
+        const u32 fv = commands[b * 4u + 2u];
+        const u32 fi = commands[b * 4u + 3u];
+        check(vc == kExpectedVerts[b], "B1 bucket vertex_count mismatch");
+        check(ic == expectedBuckets[b].size(), "B1 bucket instance_count mismatch");
+        check(fv == 0u, "B1 bucket first_vertex non-zero");
+        check(fi == runningOffset, "B1 bucket first_instance offset mismatch");
+        for (u32 k = 0; k < ic; ++k) {
+            check(list[(fi + k) * 2u + 0u] == 0u && list[(fi + k) * 2u + 1u] == expectedBuckets[b][k],
+                  "B1 bucket deterministic order mismatch");
+        }
+        runningOffset += ic;
+    }
+
+    // 2. Test conservative MAX-HZB on odd dimensions (135x67 -> 67x33 -> ... -> 4x2)
+    //    and verify odd-column + thin-occluder preservation:
+    //    - depth buffer mostly 0.25 (near wall), except odd last column x=134 has 0.90!
+    //    - conservative MAX-HZB must preserve 0.90 on the rightmost texels (no missed odd column)
+    //      and 0.85 at top-left (thin 0.05 pole next to 0.85 background)!
+    auto uploadTexture2D = [&](ResourceHandle tex, u32 w, u32 h, const void* pixels, u64 bytes) {
+        BufferDesc stgDesc{};
+        stgDesc.size = bytes;
+        stgDesc.type = BufferType::Raw;
+        stgDesc.memoryUsage = GPUMemoryUsage::Dynamic;
+        stgDesc.usage = GPUMemoryUsage::Dynamic;
+        stgDesc.bindFlags = static_cast<u32>(BufferUsageFlags::TransferSrc);
+        auto stg = device->CreateBuffer(stgDesc);
+        check(stg != handles::INVALID_RESOURCE, "create texture upload staging");
+        check(device->UpdateBufferData(stg, pixels, bytes), "fill texture upload staging");
+
+        auto cmdH = device->CreateCommandBuffer(CommandQueueType::Graphics);
+        auto* c = GetCommandBuffer(cmdH);
+        check(c && c->Reset() && c->Begin(), "begin upload cmd");
+        c->MemoryBarrier(PipelineStage::Host, PipelineStage::Transfer,
+            AccessFlag::HostWrite, AccessFlag::TransferRead);
+        ResourceBarrier toDst{};
+        toDst.resource = tex;
+        toDst.beforeState = ResourceState::Unknown;
+        toDst.afterState = ResourceState::CopyDest;
+        toDst.subresource = 0xFFFFFFFFu;
+        toDst.queueFamily = 0xFFFFFFFFu;
+        c->InsertBarrier(&toDst, 1);
+
+        BufferTextureCopyRegion reg{};
+        reg.bufferRowLength = w;
+        reg.bufferImageHeight = h;
+        reg.imageSubresource = {0, 0, 1};
+        reg.imageExtent = {w, h, 1};
+        c->CopyBufferToTexture(stg, tex, &reg, 1);
+
+        ResourceBarrier toSrv{};
+        toSrv.resource = tex;
+        toSrv.beforeState = ResourceState::CopyDest;
+        toSrv.afterState = ResourceState::ShaderResource;
+        toSrv.subresource = 0xFFFFFFFFu;
+        toSrv.queueFamily = 0xFFFFFFFFu;
+        c->InsertBarrier(&toSrv, 1);
+        c->MemoryBarrier(PipelineStage::Transfer, PipelineStage::ComputeShader,
+            AccessFlag::TransferWrite, AccessFlag::ShaderRead);
+        check(c->End() && c->Submit(0) && c->WaitForCompletion(), "submit upload cmd");
+        device->DestroyCommandBuffer(cmdH);
+        device->DestroyBuffer(stg);
+    };
+
+    {
+        constexpr u32 W = 135, H = 67;
+        TextureDesc depthDesc{};
+        depthDesc.size = {W, H, 1};
+        depthDesc.format = DataFormat::D32_Float;
+        depthDesc.type = TextureType::Texture2D;
+        depthDesc.mipLevels = 1;
+        depthDesc.usage = TextureUsage::DepthStencil | TextureUsage::ShaderResource | TextureUsage::CopyDest;
+        auto depthTex = device->CreateTexture(depthDesc);
+        check(depthTex != handles::INVALID_RESOURCE, "create odd depth texture");
+
+        std::vector<float> depthPixels(W * H, 0.25f);
+        for (u32 y = 0; y < H; ++y) depthPixels[y * W + (W - 1)] = 0.90f; // odd last col!
+        // Also place a thin pole (0.05) next to background (0.85) at top-left (x=0..1, y=0)
+        depthPixels[0] = 0.05f;
+        depthPixels[1] = 0.85f;
+        uploadTexture2D(depthTex, W, H, depthPixels.data(), depthPixels.size() * sizeof(float));
+
+        prism::graphics::nanite::HZBSystem hzb;
+        prism::graphics::nanite::HZBSystem::Config cfg{W, H, 4, false, true};
+        check(hzb.Initialize(device, cfg), "init HZBSystem odd");
+        check(hzb.HasMaxHZB(), "HZBSystem must enable conservative MAX-HZB");
+
+        auto handle = device->CreateCommandBuffer(CommandQueueType::Graphics);
+        auto* cmd = GetCommandBuffer(handle);
+        check(cmd && cmd->Reset() && cmd->Begin(), "begin HZB odd cmd");
+        auto res = hzb.BuildHZB(depthTex, cmd, 0);
+        check(res.hzb_texture != handles::INVALID_RESOURCE && hzb.HasValidMaxHistory(), "BuildHZB odd");
+
+        // Read back MAX-HZB mip 0 (67x33) and verify odd-column 0.90 + thin-pole 0.85!
+        const u32 m0W = W >> 1, m0H = H >> 1;
+        const u64 m0Bytes = u64(m0W) * m0H * sizeof(float);
+        BufferDesc rbDesc{};
+        rbDesc.size = m0Bytes;
+        rbDesc.type = BufferType::Raw;
+        rbDesc.memoryUsage = GPUMemoryUsage::Readback;
+        rbDesc.bindFlags = static_cast<u32>(BufferUsageFlags::TransferDst);
+        auto rbBuf = device->CreateBuffer(rbDesc);
+        check(rbBuf != handles::INVALID_RESOURCE, "create max-hzb readback");
+
+        cmd->MemoryBarrier(PipelineStage::ComputeShader, PipelineStage::Transfer,
+            AccessFlag::ShaderWrite, AccessFlag::TransferRead);
+        ResourceBarrier toSrc{};
+        toSrc.resource = hzb.GetMaxHZBTexture();
+        toSrc.beforeState = ResourceState::ShaderResource;
+        toSrc.afterState = ResourceState::CopySource;
+        toSrc.subresource = 0xFFFFFFFFu;
+        toSrc.queueFamily = 0xFFFFFFFFu;
+        cmd->InsertBarrier(&toSrc, 1);
+
+        BufferTextureCopyRegion region{};
+        region.bufferRowLength = m0W;
+        region.bufferImageHeight = m0H;
+        region.imageSubresource = {0, 0, 1};
+        region.imageExtent = {m0W, m0H, 1};
+        cmd->CopyTextureToBuffer(hzb.GetMaxHZBTexture(), rbBuf, &region, 1);
+        cmd->MemoryBarrier(PipelineStage::Transfer, PipelineStage::Host,
+            AccessFlag::TransferWrite, AccessFlag::HostRead);
+        check(cmd->End() && cmd->Submit(0) && cmd->WaitForCompletion(), "submit max-hzb readback");
+        device->DestroyCommandBuffer(handle);
+
+        auto* m0 = static_cast<const float*>(device->MapBuffer(rbBuf, 0, m0Bytes));
+        check(m0 != nullptr, "map max-hzb mip0");
+        // Top-left (0,0) had 0.05 next to 0.85 -> MAX must be >= 0.849 (NOT 0.05)!
+        check(m0[0] >= 0.849f, "MAX-HZB failed to keep max over thin occluder (got min instead)");
+        // Rightmost column (m0W - 1, 10) covers source columns {132, 133, 134} -> MUST see odd col 134 (0.90)!
+        check(m0[10 * m0W + (m0W - 1)] >= 0.899f, "MAX-HZB missed odd-dimension right-edge column");
+        // Interior (20, 10) is pure 0.25 -> must be ~0.25!
+        check(m0[10 * m0W + 20] >= 0.249f && m0[10 * m0W + 20] <= 0.251f, "MAX-HZB interior depth mismatch");
+        device->UnmapBuffer(rbBuf);
+
+        device->DestroyBuffer(rbBuf);
+        check(hzb.Resize(129, 71) && hzb.HasMaxHZB() && !hzb.HasValidMaxHistory(), "resize MAX-HZB");
+        check(hzb.GetMaxHZBTexture() != handles::INVALID_RESOURCE, "missing resized MAX-HZB");
+        hzb.Shutdown();
+        device->DestroyTexture(depthTex);
+    }
+
+    // 3. Test Stage 5 conservative MAX-HZB occlusion decision directly:
+    //    depth = 0.5 everywhere in a 64x64 MAX-HZB (1 mip).
+    //    - Cluster 0 at z = -20 (depth ~ 0.995 > 0.5) -> MUST be occluded (0)!
+    //    - Cluster 1 at z = -0.15 (depth ~ 0.33 < 0.5) -> MUST stay visible (1)!
+    //    - Cluster 2 intersecting near plane (z = -0.3, r = 0.5) -> MUST stay visible (1)!
+    {
+        TextureDesc texDesc{};
+        texDesc.size = {64, 64, 1};
+        texDesc.format = DataFormat::R32_Float;
+        texDesc.type = TextureType::Texture2D;
+        texDesc.mipLevels = 1;
+        texDesc.usage = TextureUsage::ShaderResource | TextureUsage::CopyDest;
+        auto hzbTex = device->CreateTexture(texDesc);
+        std::vector<float> halfDepth(64 * 64, 0.5f);
+        uploadTexture2D(hzbTex, 64, 64, halfDepth.data(), halfDepth.size() * sizeof(float));
+
+        CullingUniforms u{};
+        u.nearPlane = 0.1f;
+        u.farPlane = 100.f;
+        u.viewForwardSign = -1.f;
+        u.view = rhimath::MatrixIdentity();
+        u.projection = rhimath::CreatePerspectiveMatrix(
+            std::numbers::pi_v<float> / 2.f, 1.f, u.nearPlane, u.farPlane);
+        u.viewProjection = u.projection * u.view;
+        u.unusedCullingOptions[0] = 1u; // enable_occlusion_culling
+        u.clusterCount = 3u;
+        u.b1Flags = kFlagMaxHzb;
+        u.dilation = 0u;
+
+        std::array<Row, 3> occRows{};
+        occRows[0] = {1u, 0u, 0u, 0u, 0u, 0.f, 0.f, -20.f, 0.5f, {0, 0, 0}}; // behind 0.5 -> occluded
+        occRows[1] = {1u, 1u, 0u, 0u, 0u, 0.f, 0.f, -0.15f, 0.01f, {0, 0, 0}}; // in front of 0.5 -> visible
+        occRows[2] = {1u, 2u, 0u, 0u, 0u, 0.f, 0.f, -0.3f, 0.5f, {0, 0, 0}}; // crosses near -> visible
+        u32 occCount = 3u;
+
+        Fixture f(device);
+        DescriptorSetLayoutBinding bindings[4]{};
+        bindings[0] = {2, DescriptorType::UniformBuffer, 1, ShaderStage::Compute, nullptr};
+        bindings[1] = {4, DescriptorType::StorageBuffer, 1, ShaderStage::Compute, nullptr};
+        bindings[2] = {8, DescriptorType::SampledImage, 1, ShaderStage::Compute, nullptr};
+        bindings[2].unfilterableFloat = true;
+        bindings[3] = {9, DescriptorType::StorageBuffer, 1, ShaderStage::Compute, nullptr};
+        f.setLayout = device->CreateDescriptorSetLayout({4, bindings});
+        f.pipelineLayout = device->CreatePipelineLayout({1, &f.setLayout});
+        f.descriptorSet = device->CreateDescriptorSet({f.setLayout});
+        auto uBuf = f.makeBuffer(sizeof(u), GPUMemoryUsage::Dynamic, static_cast<u32>(BufferUsageFlags::Uniform), &u);
+        auto rBuf = f.makeBuffer(sizeof(occRows), GPUMemoryUsage::Dynamic, static_cast<u32>(BufferUsageFlags::Storage | BufferUsageFlags::TransferSrc), occRows.data());
+        auto cBuf = f.makeBuffer(sizeof(occCount), GPUMemoryUsage::Dynamic, static_cast<u32>(BufferUsageFlags::Storage), &occCount);
+        DescriptorBufferInfo bInfos[3]{{uBuf, 0, sizeof(u)}, {rBuf, 0, sizeof(occRows)}, {cBuf, 0, sizeof(occCount)}};
+        DescriptorImageInfo imgInfo{};
+        imgInfo.imageView = hzbTex;
+        imgInfo.imageLayout = ResourceState::ShaderResource;
+        WriteDescriptorSet ws[4]{
+            {f.descriptorSet, 2, 0, 1, DescriptorType::UniformBuffer, nullptr, &bInfos[0]},
+            {f.descriptorSet, 4, 0, 1, DescriptorType::StorageBuffer, nullptr, &bInfos[1]},
+            {f.descriptorSet, 8, 0, 1, DescriptorType::SampledImage, &imgInfo, nullptr},
+            {f.descriptorSet, 9, 0, 1, DescriptorType::StorageBuffer, nullptr, &bInfos[2]},
+        };
+        device->UpdateDescriptorSets(4, ws);
+
+        f.dispatchAndRead(shader, size, {"stage5_occlusion_culling"}, {{rBuf, occRows.data(), sizeof(occRows)}});
+        check(occRows[0].visible == 0u, "Stage5 MAX-HZB failed to cull occluded cluster");
+        check(occRows[1].visible == 1u, "Stage5 MAX-HZB falsely culled foreground cluster");
+        check(occRows[2].visible == 1u, "Stage5 MAX-HZB falsely culled near-plane-crossing cluster");
+        device->DestroyTexture(hzbTex);
+    }
+
+    // 4. Bistro-scale (150,000 clusters) Multi-WG Parallel Stable 5-Bucket Compaction
+    //    stress test + timing A/B (Legacy single-thread Stage4 + 1-WG Stage6 vs
+    //    Stage B1 Parallel Stage4 + 256-WG Stage6).
+    {
+        constexpr u32 kFlagMultiWg = 1u << 3;
+        constexpr u32 kBistroClusters = 150000u;
+        constexpr u32 kBistroInsts = 150u;
+        constexpr u32 kPerInst = kBistroClusters / kBistroInsts; // 1000 clusters/instance
+        constexpr u32 kNumGroups = 256u;
+
+        CullingUniforms bu{};
+        bu.nearPlane = 0.1f;
+        bu.farPlane = 100.f;
+        bu.viewForwardSign = -1.f;
+        bu.view = rhimath::MatrixIdentity();
+        bu.projection = rhimath::CreatePerspectiveMatrix(
+            std::numbers::pi_v<float> / 2.f, 1.f, bu.nearPlane, bu.farPlane);
+        bu.viewProjection = bu.projection * bu.view;
+        bu.instanceCount = kBistroInsts;
+        bu.clusterCount = kBistroClusters;
+        bu.forcePassAll = 0u;
+        bu.frameIndex = 42u;
+        bu.totalMeshletCount = kBistroClusters;
+        bu.b1Flags = kFlagParallel | kFlagBuckets | kFlagMultiWg;
+        bu.dilation = 0u;
+
+        std::vector<graphics::InstanceData> bInsts(kBistroInsts);
+        for (u32 i = 0; i < kBistroInsts; ++i) {
+            bInsts[i].world_matrix = bInsts[i].inverse_world_matrix = rhimath::MatrixIdentity();
+            bInsts[i].cluster_start = bInsts[i].cluster_map_base = i * kPerInst;
+            bInsts[i].meshlet_base = i * kPerInst;
+            bInsts[i].cluster_count = kPerInst;
+            // Half the instances are in frustum, 25% off-side, 25% behind camera
+            const float cx = (i % 4u == 1u) ? 60.f : 0.f;
+            const float cz = (i % 4u == 2u) ? 10.f : -20.f;
+            bInsts[i].bounds_center = {cx, 0.f, cz};
+            bInsts[i].bounds_radius = 4.f;
+        }
+        std::vector<std::array<u32, 4>> bInstVis(kBistroInsts);
+        std::vector<RHIMeshlet> bMeshlets(kBistroClusters);
+        // Bistro-like distribution: heavy weight on small meshlets (<=8, <=16, <=32 tris)
+        constexpr std::array<u32, 8> kBistroTris{4, 8, 12, 16, 24, 32, 48, 96};
+        std::array<std::vector<u32>, 5> expB;
+        for (u32 i = 0; i < kBistroClusters; ++i) {
+            const u32 owner = i / kPerInst;
+            auto& m = bMeshlets[i];
+            m.triangle_count = kBistroTris[i % kBistroTris.size()];
+            m.cone_cutoff = 1.0f;
+            m.radius = 0.25f;
+            const bool instCulled = (owner % 4u == 1u) || (owner % 4u == 2u);
+            const bool clusterOffLeft = !instCulled && ((i % 13u) == 0u);
+            m.center[0] = (owner % 4u == 1u) ? 60.f : (clusterOffLeft ? -50.f : 0.f);
+            m.center[1] = 0.f;
+            m.center[2] = (owner % 4u == 2u) ? 10.f : -20.f;
+            if (!instCulled && !clusterOffLeft) {
+                const u32 tc = m.triangle_count;
+                const u32 b = tc <= 8u ? 0u : (tc <= 16u ? 1u : (tc <= 32u ? 2u : (tc <= 64u ? 3u : 4u)));
+                expB[b].push_back(i);
+            }
+        }
+
+        std::vector<Row> bRows(kBistroClusters);
+        std::vector<u32> bCounter(16u + kNumGroups * 5u + kNumGroups * 64u * 5u, 0u);
+        std::array<u32, 1> bExpCounter{0u};
+        std::vector<u32> bList(kBistroClusters * 2u + 2u, kListCanary);
+        std::array<u32, 22> bCmds;
+        bCmds.fill(kCommandCanary);
+
+        Fixture f(device);
+        const auto bufs = f.bind({
+            {0, bInsts.data(), bInsts.size() * sizeof(graphics::InstanceData)},
+            {1, bInstVis.data(), bInstVis.size() * sizeof(std::array<u32, 4>)},
+            {2, &bu, sizeof(bu)},
+            {4, bRows.data(), bRows.size() * sizeof(Row)},
+            {5, bCounter.data(), bCounter.size() * sizeof(u32)},
+            {6, bList.data(), bList.size() * sizeof(u32), kBistroClusters * 2u * sizeof(u32)},
+            {7, bCmds.data(), sizeof(bCmds)},
+            {9, bExpCounter.data(), sizeof(bExpCounter)},
+            {10, nullptr, 256},
+            {11, bMeshlets.data(), bMeshlets.size() * sizeof(RHIMeshlet)},
+        });
+        const char* names[] = {
+            "stage0_reset_all_buffers",
+            "stage1_instance_frustum_culling",
+            "stage4_cluster_expansion",
+            "stage6_compact_stable",
+            "stage7_build_indirect_commands",
+        };
+        for (auto n : names) f.addPipeline(shader, size, n);
+
+        // Execute multi-WG flow: Stage0 -> Stage1 -> Stage4 (parallel) -> Stage6 (256 WGs count)
+        // -> Stage7 (1 WG prefix + indirect + flip phase) -> Stage6 (256 WGs scatter).
+        auto runBistroPass = [&](bool multiWgMode) -> double {
+            bu.b1Flags = multiWgMode ? (kFlagParallel | kFlagBuckets | kFlagMultiWg) : 0u;
+            check(device->UpdateBufferData(bufs[2], &bu, sizeof(bu)), "update bistro uniforms");
+            auto h = device->CreateCommandBuffer(CommandQueueType::Compute);
+            auto* cmd = GetCommandBuffer(h);
+            check(cmd && cmd->Reset() && cmd->Begin(), "begin bistro cmd");
+            cmd->MemoryBarrier(PipelineStage::Host, PipelineStage::ComputeShader,
+                AccessFlag::HostWrite, AccessFlag::ShaderRead | AccessFlag::ShaderWrite);
+
+            auto dispatchStage = [&](u32 pipeIdx, u32 groups) {
+                cmd->BindComputePipeline(f.pipelines[pipeIdx]);
+                cmd->BindDescriptorSets(PipelineBindPoint::Compute, f.pipelineLayout, 0, 1, &f.descriptorSet, 0, nullptr);
+                cmd->Dispatch(groups, 1, 1);
+                cmd->MemoryBarrier(PipelineStage::ComputeShader, PipelineStage::ComputeShader,
+                    AccessFlag::ShaderWrite, AccessFlag::ShaderRead | AccessFlag::ShaderWrite);
+            };
+            dispatchStage(0, (kBistroClusters + 63u) / 64u);
+            dispatchStage(1, (kBistroInsts + 63u) / 64u);
+            dispatchStage(2, multiWgMode ? ((kBistroClusters + 63u) / 64u) : ((kBistroInsts + 63u) / 64u));
+            dispatchStage(3, multiWgMode ? kNumGroups : 1u);
+            dispatchStage(4, 1u);
+            if (multiWgMode) {
+                dispatchStage(3, kNumGroups);
+            }
+            check(cmd->End(), "end bistro cmd");
+            const auto t0 = std::chrono::steady_clock::now();
+            check(cmd->Submit(0) && cmd->WaitForCompletion(), "submit bistro cmd");
+            const auto t1 = std::chrono::steady_clock::now();
+            device->DestroyCommandBuffer(h);
+            return std::chrono::duration<double, std::milli>(t1 - t0).count();
+        };
+
+        // Warmup + measure legacy single-thread vs B1 multi-WG (5 iterations median)
+        (void)runBistroPass(false);
+        (void)runBistroPass(true);
+        double legSum = 0.0, b1Sum = 0.0;
+        for (int it = 0; it < 5; ++it) {
+            legSum += runBistroPass(false);
+            b1Sum += runBistroPass(true);
+        }
+
+        // Read back final B1 multi-WG results and verify 100% deterministic order across all 150,000 clusters!
+        const u64 rbBytes = sizeof(u32) * 16u + bList.size() * sizeof(u32) + sizeof(bCmds);
+        auto rb = f.makeBuffer(rbBytes, GPUMemoryUsage::Readback, static_cast<u32>(BufferUsageFlags::TransferDst));
+        auto h = device->CreateCommandBuffer(CommandQueueType::Compute);
+        auto* cmd = GetCommandBuffer(h);
+        check(cmd && cmd->Reset() && cmd->Begin(), "begin bistro rb");
+        cmd->MemoryBarrier(PipelineStage::ComputeShader, PipelineStage::Transfer,
+            AccessFlag::ShaderWrite, AccessFlag::TransferRead);
+        u64 off = 0;
+        cmd->CopyBuffer(bufs[5], rb, 0, off, sizeof(u32) * 16u); off += sizeof(u32) * 16u;
+        cmd->CopyBuffer(bufs[6], rb, 0, off, bList.size() * sizeof(u32)); off += bList.size() * sizeof(u32);
+        cmd->CopyBuffer(bufs[7], rb, 0, off, sizeof(bCmds));
+        cmd->MemoryBarrier(PipelineStage::Transfer, PipelineStage::Host,
+            AccessFlag::TransferWrite, AccessFlag::HostRead);
+        check(cmd->End() && cmd->Submit(0) && cmd->WaitForCompletion(), "submit bistro rb");
+        device->DestroyCommandBuffer(h);
+
+        auto* mapped = static_cast<const u8*>(device->MapBuffer(rb, 0, rbBytes));
+        check(mapped != nullptr, "map bistro rb");
+        off = 0;
+        std::memcpy(bCounter.data(), mapped + off, sizeof(u32) * 16u); off += sizeof(u32) * 16u;
+        std::memcpy(bList.data(), mapped + off, bList.size() * sizeof(u32)); off += bList.size() * sizeof(u32);
+        std::memcpy(bCmds.data(), mapped + off, sizeof(bCmds));
+        device->UnmapBuffer(rb);
+
+        u32 expTotal = 0;
+        for (u32 b = 0; b < 5; ++b) expTotal += static_cast<u32>(expB[b].size());
+        check(bCounter[0] == expTotal, "Bistro 150K multi-WG total visible mismatch");
+        check(bCmds[20] == kCommandCanary && bCmds[21] == kCommandCanary, "Bistro 150K indirect guard overwritten");
+        check(bList[kBistroClusters * 2u] == kListCanary && bList[kBistroClusters * 2u + 1u] == kListCanary,
+              "Bistro 150K list guard overwritten");
+        u32 runOff = 0;
+        u64 b1Verts = 0;
+        for (u32 b = 0; b < 5; ++b) {
+            const u32 vc = bCmds[b * 4u + 0u];
+            const u32 ic = bCmds[b * 4u + 1u];
+            const u32 fi = bCmds[b * 4u + 3u];
+            check(vc == kExpectedVerts[b], "Bistro 150K bucket vertex_count mismatch");
+            check(ic == expB[b].size(), "Bistro 150K bucket count mismatch");
+            check(fi == runOff, "Bistro 150K bucket offset mismatch");
+            for (u32 k = 0; k < ic; ++k) {
+                const u32 expMeshlet = expB[b][k];
+                const u32 expOwner = expMeshlet / kPerInst;
+                check(bList[(fi + k) * 2u + 0u] == expOwner && bList[(fi + k) * 2u + 1u] == expMeshlet,
+                      "Bistro 150K multi-WG deterministic order mismatch");
+            }
+            runOff += ic;
+            b1Verts += u64(vc) * ic;
+        }
+        const double legAvgVerts = 384.0;
+        const double b1AvgVerts = expTotal ? (double(b1Verts) / double(expTotal)) : 0.0;
+        std::cout << "[STAGE_B1_150K] platform=" << (device->GetPlatform() == RHIPlatform::Vulkan ? "Vulkan" : "Metal")
+                  << " clusters=" << kBistroClusters << " visible=" << expTotal
+                  << " legacy_cull_ms=" << (legSum / 5.0) << " b1_multiwg_cull_ms=" << (b1Sum / 5.0)
+                  << " speedup=" << ((b1Sum > 0.0) ? (legSum / b1Sum) : 0.0) << "x"
+                  << " avg_verts=" << b1AvgVerts << " (vs " << legAvgVerts << ")\n";
+    }
+
+    std::cout << "[STAGE_B1_GPU] platform=" << (device->GetPlatform() == RHIPlatform::Vulkan ? "Vulkan" : "Metal")
+              << " visible=" << expectedTotal << "/" << kClusters
+              << " buckets=[" << expectedBuckets[0].size() << "," << expectedBuckets[1].size() << ","
+              << expectedBuckets[2].size() << "," << expectedBuckets[3].size() << ","
+              << expectedBuckets[4].size() << "] odd_max_hzb=ok stage5_occ=ok\n";
+}
+
+void run(RHIPlatform platform, bool expand, bool b1) {
     std::vector<u8> bytes;
     if (platform == RHIPlatform::Vulkan) {
 #if defined(STABLE_COMPACTION_VULKAN)
@@ -740,7 +1253,9 @@ void run(RHIPlatform platform, bool expand) {
         check(limits.maxComputeWorkGroupSizeX >= scanWidth && limits.maxComputeWorkGroupInvocations >= scanWidth,
               "device cannot run the wide Player module");
     }
-    if (expand) {
+    if (b1) {
+        runStageB1(device.get(), bytes.data(), bytes.size());
+    } else if (expand) {
         runLargeExpansion(device.get(), bytes.data(), bytes.size());
         runExpansionBoundaries(device.get(), bytes.data(), bytes.size());
         runExpansion(device.get(), bytes.data(), bytes.size(), false, true);
@@ -753,10 +1268,6 @@ void run(RHIPlatform platform, bool expand) {
         if (playerModule) {
             for (u32 capacity : {255u, 256u, 257u, 100000u})
                 runCase(device.get(), bytes.data(), bytes.size(), capacity);
-            for (u32 pieces : {2u, 4u, 7u, 0u}) {
-                runOrdered(device.get(), bytes.data(), bytes.size(), pieces);
-                runOrdered(device.get(), bytes.data(), bytes.size(), pieces, true);
-            }
         }
     }
 }
@@ -765,10 +1276,11 @@ void run(RHIPlatform platform, bool expand) {
 int main(int argc, char** argv) {
     try {
         const bool expand = argc == 3 && std::string(argv[2]) == "expand";
-        check(argc == 2 || expand, "usage: TestStableClusterCompaction <vulkan|metal> [expand]");
+        const bool b1 = argc == 3 && std::string(argv[2]) == "b1";
+        check(argc == 2 || expand || b1, "usage: TestStableClusterCompaction <vulkan|metal> [expand|b1]");
         const std::string backend = argv[1];
-        if (backend == "vulkan") run(RHIPlatform::Vulkan, expand);
-        else if (backend == "metal") run(RHIPlatform::Metal, expand);
+        if (backend == "vulkan") run(RHIPlatform::Vulkan, expand, b1);
+        else if (backend == "metal") run(RHIPlatform::Metal, expand, b1);
         else throw std::runtime_error("unknown backend");
         return 0;
     } catch (const std::exception& e) {

@@ -75,7 +75,6 @@ bool ShadowMapModule::PrepareSun(const RenderSceneSnapshot& snapshot, u32 slot) 
     sun_layout_.UpdateFromSnapshot(snapshot);
     auto& s = sun_slots_[slot];
     auto& draw = *gpu_draw_pipeline_;
-    s.ordered = draw.SupportsShadowOrdered63();
     s.count = s.clusters = 0;
     if (ForceWorldShadowRedraw() || !sun_layout_.scene || sun_layout_.fixed.empty() ||
         snapshot.HasPendingGeometry() || !draw.IsBatchingEnabled() || !draw.GetShadowBatchCapacity() ||
@@ -90,8 +89,7 @@ bool ShadowMapModule::PrepareSun(const RenderSceneSnapshot& snapshot, u32 slot) 
         s.clusters += inst.cluster_count;
         for (u32 j = 0; j < inst.cluster_count; ++j) {
             const u32 id = draw.GetInstanceMeshletBases()[i] + j;
-            if (!s.ordered) { stream.push_back(i); stream.push_back(id); }
-            else if (!draw.AppendShadowSegments(i, id, stream)) return false;
+            stream.push_back(i); stream.push_back(id);
         }
     }
     // This slot's dynamic D32 is scratch. Each cascade is merged into its
@@ -146,7 +144,7 @@ bool ShadowMapModule::DrawMoving(RHICommandBuffer& cmd, u32 slot, u32 cascade, c
     auto& draw = *gpu_draw_pipeline_;
     const auto& s = sun_slots_[slot];
     const auto& c = s.cascades[cascade];
-    const auto pipeline = draw.GetShadowDepthPipeline(s.ordered);
+    const auto pipeline = draw.GetShadowDepthPipeline();
     if (pipeline == handles::INVALID_PIPELINE) return false;
     if (s.count) {
         const u32 words = draw.HasWorldSurfaceMaterials() ? u32(draw.GetWorldSurfaceBytes() / sizeof(u32)) : 0;
@@ -184,7 +182,7 @@ bool ShadowMapModule::DrawMoving(RHICommandBuffer& cmd, u32 slot, u32 cascade, c
         cmd.BindDescriptorSets(PipelineBindPoint::Graphics, draw.GetShadowDepthLayout(), 0, 1, &c.draw, 0, nullptr);
         for (u32 first = 0; first < s.count;) {
             const u32 n = std::min(s.count - first, draw.GetShadowBatchCapacity());
-            cmd.Draw(s.ordered ? nanite::shadow_segments::kVertices : nanite::kMeshletMaxTriangles * 3, 0, n, first);
+            cmd.Draw(nanite::kMeshletMaxTriangles * 3, 0, n, first);
             first += n;
         }
     }

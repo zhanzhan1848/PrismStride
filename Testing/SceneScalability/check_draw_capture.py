@@ -15,6 +15,7 @@ import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'Tools' / 'LumenCompare'))
 from report import raw_bytes
+from summarize_nanite import commands
 
 
 def require(condition, message):
@@ -140,15 +141,15 @@ def decode(directory, report, require_emission=False, *, ssr_backend=None, galle
         _, data = read('SCDDGI.CardAvgOutput', 'card-radiance')
         report['cards'] = check_gallery_cards(sc, ordinal, cards, data)
 
-    constants = words('constants', 72)
-    require(not any(constants[67:]), 'Nonzero reserved words in culling constants')
+    constants = words('constants', 76)
+    require(not constants[65] and not any(constants[74:]), 'Nonzero reserved words in culling constants')
     camera = struct.unpack_from('<52f', constants)
     require(all(map(math.isfinite, camera)) and all(any(camera[i:i+16]) for i in (0, 16, 32)),
             'Invalid camera matrices')
     report['camera'] = dict(view=camera[:16], projection=camera[16:32],
                             view_projection=camera[32:48], position=camera[48:52])
     slot, hzb = constants[54:56]
-    meshlets = constants[65]
+    meshlets = constants[66]
     report['culling_meshlets'] = meshlets
     require(not native['force_pass'] and not constants[63], 'Culling force-pass was enabled')
     require(not hzb or (meshlets and native['hzb_history_valid']), 'Occlusion lacks a valid map or HZB')
@@ -157,9 +158,9 @@ def decode(directory, report, require_emission=False, *, ssr_backend=None, galle
 
     expanded = words('cluster-counter', 1)[0]
     visible = words('visible-counter', 1)[0]
-    args = list(words('indirect-args', 4))
+    args = commands(words('indirect-args', 20 if constants[68] & 2 else 4).cast('B'))
     report.update(expanded=expanded, visible=visible, indirect_args=args)
-    require(visible <= expanded <= refs and args == [384, visible, 0, 0], 'Invalid counters or DrawIndirect')
+    require(visible <= expanded <= refs and sum(n for _, n, _, _ in args) == visible, 'Invalid counters or DrawIndirect')
     require(expanded == words('cluster-counter', 1, 'Culling.AfterExpansion')[0], 'Expansion count changed')
     pairs = words('visible-cluster-list', visible * 2, capacity=refs * 2)
     source = words('input-instances', count * 48)

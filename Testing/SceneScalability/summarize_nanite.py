@@ -6,9 +6,7 @@ and LUMEN_COMPARE_CULL_STAGES=1 only when inspecting the visibility output itsel
 since that requests the extra pass. PRIMAL_NANITE_RASTER_STATS=1 logs how many
 times the recorded list was used. Depth coverage cannot measure pixel overdraw.
 
-visible and order_sha256 count original clusters. segments counts indirect
-instances, including continuation segments of 63-slot draws. The legacy field
-vertices_per_cluster records the command width (now vertices_per_segment).
+Each batch publishes one 384-vertex command or five bucket commands.
 """
 
 import argparse
@@ -22,20 +20,16 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'Tools' / 'LumenCom
 from report import raw_bytes
 
 
-def ordered_cluster_ids(active):
-    """Collapse each consecutive run of up to seven 21-triangle segments."""
-    ids = bytearray()
-    previous, expected = None, 0
-    for owner, word in iter_unpack('<II', active):
-        cid, segment = word & 0x00ffffff, word >> 24
-        if (owner, cid) != previous:
-            expected = 0
-            previous = owner, cid
-            ids.extend(pack('<II', owner, cid))
-        if segment != expected or segment > 6:
-            raise ValueError(f'Invalid segment {segment} for cluster {cid}, expected {expected} in 0..6')
-        expected += 1
-    return ids
+def commands(data):
+    if len(data) not in (16, 80):
+        raise ValueError('Invalid indirect argument size')
+    args = list(iter_unpack('<4I', data))
+    prefix = 0
+    for i, (width, count, first, base) in enumerate(args):
+        if width != (384 if len(args) == 1 else 24 << i) or first or base != prefix:
+            raise ValueError(f'Invalid indirect command {args[i]} at prefix {prefix}')
+        prefix += count
+    return args
 
 
 def summarize(frame):
@@ -62,31 +56,24 @@ def summarize(frame):
     live = set()
     order = sha256()
     batches = []
-    total = refs = segments = vertex_slots = 0
+    total = refs = vertex_slots = 0
     for suffix in suffixes:
-        vertices, count, first, base = unpack('<4I', read(stage, 'draw' + suffix))
+        draws = commands(read(stage, 'draw' + suffix))
+        counts = [n for _, n, _, _ in draws]
+        count = sum(counts)
         data = read(stage, 'ids' + suffix)
-        if len(data) % 8 or count > len(data) // 8 or first or base or (count and not vertices):
+        if len(data) % 8 or count > len(data) // 8:
             raise ValueError(f'Invalid indirect draw{suffix} in {frame}')
-        # Only this prefix belongs to the current draw. Ignore stale capacity.
-        active = memoryview(data)[:count * 8]
-        capacity = len(data) // 8
-        # Each batch can independently fall back to a full-width raw ID list.
-        ids = ordered_cluster_ids(active) if vertices == 63 else active
+        ids = memoryview(data)[:count * 8]
         order.update(ids)
         live.update(iter_unpack('<II', ids))
-        visible = len(ids) // 8
-        batches.append(dict(refs=capacity, visible=visible, vertices_per_cluster=vertices,
-                            segments=count, vertices_per_segment=vertices))
-        refs += capacity
-        total += visible
-        segments += count
-        vertex_slots += vertices * count
-    if any(cid >= 1 << 24 for _, cid in live):
-        raise ValueError(f'Out-of-range global cluster ID in {frame}')
+        batches.append(dict(refs=len(data) // 8, visible=count, counts=counts,
+                            widths=[w for w, _, _, _ in draws]))
+        refs += len(data) // 8
+        total += count
+        vertex_slots += sum(w * n for w, n, _, _ in draws)
     out = dict(ordinal=meta['ordinal'], engine_frame=meta['engine_frame'], batches=batches,
                refs=refs, visible=total, unique=len(live), repeated_ids=total - len(live),
-               segments=segments, extra_segments=segments - total,
                vertex_slots_per_raster=vertex_slots, order_sha256=order.hexdigest())
 
     # Hash only actual attachments. GPU draw inputs have independent lifetimes.

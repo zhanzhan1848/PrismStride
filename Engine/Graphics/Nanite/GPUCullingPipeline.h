@@ -81,6 +81,7 @@ struct ClusterDrawBatch {
     rhi::ResourceHandle indirect_args_buffer{rhi::handles::INVALID_RESOURCE};
     u32 materialPages{};
     bool opaqueCoverage{}; // All owners passed both material coverage checks.
+    u32 draw_command_count{1};
     bool operator==(const ClusterDrawBatch&) const = default;
 };
 
@@ -104,9 +105,7 @@ struct CullingResults {
     bool first_opaque_coverage{};
     u32 coverage_material_revision{};
     u64 coverage_surface_revision{};
-    // A 63-vertex draw uses the high byte of each ID for the in-cluster segment.
-    // Any batch may still emit a 384-vertex draw with plain IDs.
-    bool ordered_segments{};
+    u32 draw_command_count{1};
     u64 batch_meshlet_revision{};
     rhi::ResourceHandle batch_meshlets{rhi::handles::INVALID_RESOURCE};
     rhi::ResourceHandle batch_instances{rhi::handles::INVALID_RESOURCE};
@@ -114,6 +113,19 @@ struct CullingResults {
 
 class GPUCullingPipeline {
 public:
+    static constexpr u32 kDrawBucketCount = 5u;
+    static constexpr u32 kDrawBucketMaxTris[kDrawBucketCount]  = { 8u, 16u, 32u, 64u, 128u };
+    static constexpr u32 kDrawBucketMaxVerts[kDrawBucketCount] = { 24u, 48u, 96u, 192u, 384u };
+    static constexpr u32 kMaxCompactWorkgroups = 256u;
+    static constexpr u32 kVisibleCounterWords = 16u + kMaxCompactWorkgroups * kDrawBucketCount +
+                                                 kMaxCompactWorkgroups * 64u * kDrawBucketCount;
+
+    // Bitmask stored in CullingConstants::b1_flags (0 = legacy ABI/behavior).
+    static constexpr u32 kCullFlagParallelExpand     = 1u << 0;
+    static constexpr u32 kCullFlagDrawBuckets        = 1u << 1;
+    static constexpr u32 kCullFlagConservativeMaxHZB = 1u << 2;
+    static constexpr u32 kCullFlagMultiWgCompact     = 1u << 3;
+
     static GPUCullingPipeline& Get();
 
     GPUCullingPipeline();
@@ -139,16 +151,10 @@ public:
     // packed ranges once, with the actual jitter and occlusion history.
     enum class BatchPreparation { Ready, MapFailed, Invalid };
     BatchPreparation PrepareBatches(const RenderSceneSnapshot& snapshot, u32 slot,
-                                    std::span<const WorldLightRecord> lights = {},
-                                    const math::m4x4* viewProjection = nullptr);
-    bool HasStaticOccluders() const;
-    bool RasterStaticOccluders(rhi::RHICommandBuffer* cmd, const RenderSceneSnapshot& snapshot,
-                                const math::m4x4& view, const math::m4x4& projection, u32 slot, math::v2 jitter,
-                                bool reuseDepthResources = false);
-    bool ReduceStaticOccluders(rhi::RHICommandBuffer* cmd, u32 slot);
+                                    std::span<const WorldLightRecord> lights = {});
     bool ExecuteBatched(rhi::RHICommandBuffer* cmd, const RenderSceneSnapshot& snapshot,
                         const math::m4x4& view, const math::m4x4& projection, u32 bufferIndex,
-                        math::v2 jitter = {}, bool allowOrderedSegments = false);
+                        math::v2 jitter = {});
 
     const CullingResults& GetResults() {
         // Try to update results from GPU if readback is needed
@@ -164,7 +170,7 @@ public:
                value.visible_cluster_list_buffer != rhi::handles::INVALID_RESOURCE &&
                value.indirect_args_buffer == results_.indirect_args_buffer &&
                value.visible_cluster_list_buffer == results_.visible_cluster_list_buffer &&
-               value.ordered_segments == results_.ordered_segments &&
+               value.draw_command_count == results_.draw_command_count &&
                value.first_material_pages == results_.first_material_pages &&
                value.first_opaque_coverage == results_.first_opaque_coverage &&
                value.coverage_material_revision == results_.coverage_material_revision &&
@@ -271,14 +277,11 @@ private:
         ClusterDrawBatch draw;
         u32 instanceCapacity{}, clusterCapacity{};
         u32 instanceCount{}, clusterCount{}, globalBase{};
-        u32 listCapacity{}, orderedCapacity{};
+        u32 listCapacity{};
         MixedBatchKind kind{};
     };
     friend struct BatchRecordingProbe;
     std::array<std::vector<BatchResources>, 3> batches_;
-    std::unique_ptr<struct StaticOccluderSelection> static_selection_;
-    struct StaticOcclusionState;
-    std::unique_ptr<StaticOcclusionState> static_occlusion_;
     struct PreparedBatches {
         std::array<u64, 4> identity{};
         u32 slot{}, count{};
@@ -369,6 +372,7 @@ private:
     bool force_pass_all_debug_{false};
     bool stable_compaction_{false};
     u32 compaction_group_size_{64};
+    bool draw_buckets_{};
     u32 allocated_clusters_{};
     u32 allocated_instances_{};
 
@@ -391,6 +395,7 @@ private:
         u32 cluster_count;
         u32 force_pass_all; // 🔥 DEBUG: Force all geometry to pass culling
         u32 enable_debug_output; // 🔥 DEBUG: Enable debug output
+        u32 reserved{};
         // T4.6.5 part 35.2: OOB guard for instance bases lookup.
         u32 total_meshlet_count;
         // [PassDebugView 排查] 视锥近平面符号：+1 = view space +Z forward
@@ -399,14 +404,11 @@ private:
         // 都不再全拒。偏移必须与 EngineTest/shaders/GPUCullingPipeline.metal
         // 的 CullingUniforms 追加字段对齐（total_meshlet_count 之后）。
         float view_forward_sign;
-        // Rows stay local through occlusion. Stage 6 publishes indices into
-        // the global instance table shared by the visibility and GBuffer draws.
+        u32 b1_flags{}, hzb_dilation_px{};
         u32 global_cluster_base{};
-        u32 packed_batch{}; // Low bits 0 serial, 1 dense, 2 ordered 63. High bits optional list capacity.
-        float clip_guard_x{}, clip_guard_y{}; // Zero keeps all side-plane candidates.
-        u32 static_hzb_levels{};
-        float static_hzb_jitter[2]{};
-        u32 static_hzb_size[2]{};
+        u32 packed_batch{};
+        float clip_guard_x{}, clip_guard_y{};
+        u32 pad[2]{};
     };
 
     bool CreatePipelines();
@@ -420,8 +422,7 @@ private:
     bool UpdateHZBBinding(u32 slot);
     void WriteCullingDescriptors(u32 slot, const FrameResources& frame, rhi::DescriptorSetHandle set,
                                  rhi::ResourceHandle instances, rhi::ResourceHandle refs,
-                                 rhi::ResourceHandle meshlets,
-                                 rhi::ResourceHandle staticDepth = rhi::handles::INVALID_RESOURCE);
+                                 rhi::ResourceHandle meshlets);
     bool UploadSnapshot(rhi::RHICommandBuffer* cmd, const RenderSceneSnapshot& snapshot);
     bool WriteBuffer(rhi::ResourceHandle buffer, const void* data, u64 size);
 
@@ -447,7 +448,7 @@ private:
                                const RenderSceneSnapshot& snapshot,
                                u32 frame_index);
 
-    bool Stage4_ClusterExpansion(rhi::RHICommandBuffer* cmd_buffer, rhi::DescriptorSetHandle set, u32 workItems, bool staticDepth = false);
+    bool Stage4_ClusterExpansion(rhi::RHICommandBuffer* cmd_buffer, rhi::DescriptorSetHandle set, u32 workItems);
 
     bool Stage5_OcclusionCulling(rhi::RHICommandBuffer* cmd_buffer, const Dispatch& dispatch);
 

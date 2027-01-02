@@ -4265,7 +4265,7 @@ add_executable(UnitWorldPrimitiveUV Graphics/TestWorldPrimitiveUV.cpp)
 target_include_directories(UnitWorldPrimitiveUV PRIVATE ${CMAKE_SOURCE_DIR} ${CMAKE_SOURCE_DIR}/Engine ${CMAKE_SOURCE_DIR}/Engine/Common)
 add_test(NAME UnitWorldPrimitiveUV COMMAND UnitWorldPrimitiveUV)
 
-foreach(shadow_test IN ITEMS WorldShadowPolicy WorldShadowCull ShadowSegments)
+foreach(shadow_test IN ITEMS WorldShadowPolicy WorldShadowCull)
     add_executable(Unit${shadow_test} Graphics/Test${shadow_test}.cpp)
     target_include_directories(Unit${shadow_test} PRIVATE ${CMAKE_SOURCE_DIR} ${CMAKE_SOURCE_DIR}/Engine ${CMAKE_SOURCE_DIR}/Engine/Common)
     add_test(NAME Unit${shadow_test} COMMAND Unit${shadow_test})
@@ -5657,7 +5657,8 @@ if(ENABLE_VULKAN OR (APPLE AND NOT IOS))
             COMMAND TestStableClusterCompaction vulkan)
         add_test(NAME TestClusterExpansionVulkan
             COMMAND TestStableClusterCompaction vulkan expand)
-        set_tests_properties(TestStableClusterCompactionVulkan TestClusterExpansionVulkan PROPERTIES
+        add_test(NAME TestStageB1CullingVulkan COMMAND TestStableClusterCompaction vulkan b1)
+        set_tests_properties(TestStableClusterCompactionVulkan TestClusterExpansionVulkan TestStageB1CullingVulkan PROPERTIES
             RUN_SERIAL TRUE
             WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}"
             LABELS "gpu;vulkan;stable-compaction")
@@ -5672,7 +5673,8 @@ if(ENABLE_VULKAN OR (APPLE AND NOT IOS))
             COMMAND TestStableClusterCompaction metal)
         add_test(NAME TestClusterExpansionMetal
             COMMAND TestStableClusterCompaction metal expand)
-        set_tests_properties(TestStableClusterCompactionMetal TestClusterExpansionMetal PROPERTIES
+        add_test(NAME TestStageB1CullingMetal COMMAND TestStableClusterCompaction metal b1)
+        set_tests_properties(TestStableClusterCompactionMetal TestClusterExpansionMetal TestStageB1CullingMetal PROPERTIES
             RUN_SERIAL TRUE
             WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}"
             LABELS "gpu;metal;stable-compaction")

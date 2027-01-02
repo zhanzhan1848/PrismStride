@@ -1,7 +1,6 @@
 #include "Graphics/RenderGraph/LumenCompareCapture.h"
 #include "ShadowMapModule.h"
 #include "Graphics/Scene/WorldLightBinding.h"
-#include "Graphics/Nanite/ShadowSegments.h"
 #include "Graphics/Nanite/MeshletSynthesis.h"
 #include "Graphics/Utils/ShaderRegistry.h"
 #include <fstream>
@@ -479,7 +478,7 @@ ShadowMapOutputs ShadowMapModule::AddPasses(rendergraph::RenderGraph& graph, con
         // The static key tracks exactly the instance rows that can cast.
         // Uploading a new buffer for a moving actor does not change those rows.
         worldSource.casterBuffers[1] = 0;
-        worldSource.pipeline = draw.GetShadowDepthPipeline(slot.ordered);
+        worldSource.pipeline = draw.GetShadowDepthPipeline();
     }
     for (u32 cascade = 0; cascade < 4; ++cascade) {
         float orthoExtent = kCascadeExtents[cascade];
@@ -626,7 +625,7 @@ ShadowMapOutputs ShadowMapModule::AddPasses(rendergraph::RenderGraph& graph, con
             << " static_instances=" << sun_layout_.fixed.size()
             << " dynamic_instances=" << sun_layout_.moving.size() - sun_layout_.fixed.size()
             << " dynamic_clusters=" << slot.clusters << " dynamic_segments=" << slot.count
-            << " ordered63=" << slot.ordered << " reuse_mask=" << reused
+            << " reuse_mask=" << reused
             << " force=" << ForceWorldShadowRedraw() << " layered=" << layered;
     }
 

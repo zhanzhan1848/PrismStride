@@ -1,7 +1,6 @@
 #include "WorldShadowAtlas.h"
 #include "WorldShadowCull.h"
 #include "Graphics/Scene/WorldLightBinding.h"
-#include "Graphics/Nanite/ShadowSegments.h"
 #include "Graphics/RHI/Core/RHIDevice.h"
 #include "Graphics/Nanite/GPUDrivenDrawPipeline.h"
 #include "Graphics/Nanite/MeshletSynthesis.h"
@@ -87,7 +86,7 @@ struct CasterStreams {
     bool culled{};
 
     bool Build(const nanite::GPUDrivenDrawPipeline& draw, const RenderSceneSnapshot& snapshot,
-               std::span<const WorldLightRecord> lights, std::span<const Page> pages, bool ordered, bool splitOpaque) {
+               std::span<const WorldLightRecord> lights, std::span<const Page> pages, bool splitOpaque) {
         const auto meshlets = draw.GetVoxelizationMeshlets(snapshot);
         const auto indices = draw.GetInstanceMeshletBases();
         const auto active = snapshot.ActiveInstances();
@@ -127,14 +126,9 @@ struct CasterStreams {
                     const u32 i = base + std::countr_zero(mask);
                     mask &= mask - 1;
                     auto& entries = ids[i];
-                    const auto oldSize = entries.size();
-                    if (ordered) {
-                        if (!draw.AppendShadowSegments(owner, meshlet, entries)) return false;
-                    } else {
-                        entries.push_back(owner);
-                        entries.push_back(meshlet);
-                    }
-                    const u32 added = u32(entries.size() - oldSize) / 2;
+                    entries.push_back(owner);
+                    entries.push_back(meshlet);
+                    constexpr u32 added = 1;
                     if (added > maxWords - words) return false;
                     words += added;
                     if (active[owner].cluster_start < firstOpaque) draws[i].opaqueStart = u32(entries.size() / 2);
@@ -210,9 +204,8 @@ WorldShadowPages WorldShadowAtlas::AddPass(RenderGraph& graph, nanite::GPUDriven
     const u32 clusters = snapshot.ActiveClusterCount();
     const u32 batchSize = draw.IsBatchingEnabled() ? draw.GetShadowBatchCapacity() : clusters;
     if (!batchSize) return result;
-    const bool ordered = map && !ForceWorldShadowRedraw() && draw.SupportsShadowOrdered63();
-    const u32 vertices = ordered ? nanite::shadow_segments::kVertices : nanite::kMeshletMaxTriangles * 3;
-    auto pipeline = draw.GetShadowDepthPipeline(ordered);
+    const u32 vertices = nanite::kMeshletMaxTriangles * 3;
+    auto pipeline = draw.GetShadowDepthPipeline();
     auto layout = draw.GetShadowDepthLayout();
     auto setLayout = draw.GetShadowDepthSetLayout();
     if (!clusters || draw.GetClusterMapEntryCount() != snapshot.GetClusterRefCount() || pipeline == handles::INVALID_PIPELINE ||
@@ -234,12 +227,12 @@ WorldShadowPages WorldShadowAtlas::AddPass(RenderGraph& graph, nanite::GPUDriven
         slot.uniforms = UploadBuffer(d, kPages*kUniformStride, BufferType::Constant, "WorldLightShadowVPs");
     if (slot.views == handles::INVALID_RESOURCE || slot.uniforms == handles::INVALID_RESOURCE) return result;
 
-    auto opaque = draw.GetOpaqueShadowOrderedPipeline();
-    const bool splitOpaque = ordered && draw.HasWorldMaskedMaterials() &&
+    auto opaque = draw.GetOpaqueShadowPipeline();
+    const bool splitOpaque = map && draw.HasWorldMaskedMaterials() &&
         opaque != handles::INVALID_PIPELINE && !std::getenv("PRIMAL_SHADOW_FORCE_MASKED");
     CasterStreams streams;
     if (map) {
-        if (!streams.Build(draw, snapshot, lights, pages, ordered, splitOpaque)) return result;
+        if (!streams.Build(draw, snapshot, lights, pages, splitOpaque)) return result;
     } else {
         streams.words = clusters;
         streams.draws.fill({0, clusters, clusters, clusters});
@@ -293,7 +286,7 @@ WorldShadowPages WorldShadowAtlas::AddPass(RenderGraph& graph, nanite::GPUDriven
         }
         PRIMAL_LOG_STREAM(Info, "Render") << "[WorldShadowCull] pages=" << pages.size()
             << " clusters=" << clusters << " emitter_skipped=" << streams.skipped
-            << " frustum=" << streams.culled << " ordered63=" << ordered << " candidates=" << candidates
+            << " frustum=" << streams.culled << " candidates=" << candidates
             << " segments=" << segments << " draws=" << draws << " slots=" << vertices * segments
             << " faces=" << faces << " opaque_suffix=" << opaqueSegments;
     }

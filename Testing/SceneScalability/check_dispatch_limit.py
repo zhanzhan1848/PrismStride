@@ -10,6 +10,7 @@ from struct import pack, unpack_from
 import subprocess
 
 from check_draw_capture import decode
+from summarize_nanite import commands as draw_commands
 from check_player_window import rgba
 from report import capture, raw_bytes
 
@@ -44,7 +45,7 @@ def entity(name, position, component):
     return f'entity\nidentity {name}\nname "{name}"\npos {position}\n{component}\nend\n'
 
 
-def decode_order(directory, batches, scene, *, shadows=False, reference=False, allow_segments=False):
+def decode_order(directory, batches, scene, *, shadows=False, reference=False):
     meta = json.loads((directory / 'capture.json').read_text())
     if not (meta['completion_checked'] and meta['complete'] and meta['ordinal'] == 1 and meta['engine_frame'] == 0):
         raise ValueError(f'Incomplete first-frame GPU readback in {directory}')
@@ -80,11 +81,9 @@ def decode_order(directory, batches, scene, *, shadows=False, reference=False, a
         suffix = f'-{index}' if len(batches) > 1 else ''
         count = len(witnesses)
         expected.extend(witnesses)
-        args = unpack_from('<4I', read('Culling.Order', 'draw' + suffix, 4))
-        # The only survivors here are single-segment boxes. Shadows and
-        # reference draws still use the unsegmented command layout.
-        widths = (63, 384) if allow_segments else (384,)
-        if args[0] not in widths or args[1:] != (count, 0, 0):
+        name = 'draw' + suffix
+        args = draw_commands(read('Culling.Order', name, entries['Culling.Order', name]['bytes'] // 4))
+        if sum(n for _, n, _, _ in args) != count:
             raise ValueError(f'Unexpected main draw{suffix} {args} in {directory}')
         commands.append(args)
         raw = read('Culling.Order', 'ids' + suffix, 2 * capacity)
@@ -232,8 +231,7 @@ def check(player, backend, root, *, batched=False, shadows=False, boundaries=Fal
                     or f'[NaniteDraw] draw_calls={len(plans[count])} ' not in text
                     or 'Validation Error' in text or 'MTLCommandBufferError' in text):
                 raise ValueError(f'Expected a clean runtime view, see {log}')
-            report, maps = decode_order(out / 'draw/frame-1', plans[count], worlds[count], shadows=shadow, reference=reference,
-                                        allow_segments=backend == 'vulkan' and not reference and len(plans[count]) > 1)
+            report, maps = decode_order(out / 'draw/frame-1', plans[count], worlds[count], shadows=shadow, reference=reference)
         else:
             report = {}
             decode(out / 'draw/frame-1', report)

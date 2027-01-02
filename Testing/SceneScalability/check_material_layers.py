@@ -8,7 +8,7 @@ import subprocess
 import zlib
 
 from check_dispatch_limit import entity, tile
-from check_draw_capture import decode, require
+from check_draw_capture import decode, require, commands
 from check_player_window import fixture_env, rgba
 from report import raw_bytes
 
@@ -78,9 +78,9 @@ def verify(root, cells, paged=False, split=False):
         require(len(instances) == 48 * len(cells), 'Invalid grid map')
         rows = []
         for page, count in enumerate((255, len(cells)-255)):
-            draw = unpack_from('<4I', read(f'draw-{page}', 'Culling.Order'))
+            draw = commands(read(f'draw-{page}', 'Culling.Order'))
             ids = memoryview(read(f'ids-{page}', 'Culling.Order')).cast('I')
-            require(draw == (384, count, 0, 0) and len(ids) == 2 * count and list(ids[::2]) == list(range(len(rows), len(rows)+count)),
+            require(sum(n for _, n, _, _ in draw) == count and len(ids) == 2 * count and list(ids[::2]) == list(range(len(rows), len(rows)+count)),
                     f'Wrong indirect command or cluster order on page {page}')
             for cid, meshlet in zip(ids[::2], ids[1::2]):
                 mat, owner = instances[48*cid+33], instances[48*cid+39]

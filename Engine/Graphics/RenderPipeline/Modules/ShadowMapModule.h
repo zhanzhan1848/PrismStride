@@ -92,7 +92,6 @@ private:
         rhi::ResourceHandle scratch{rhi::handles::INVALID_RESOURCE};
         rhi::ResourceHandle casters{rhi::handles::INVALID_RESOURCE};
         u32 capacity{}, count{}, clusters{};
-        bool ordered{};
         struct Cascade {
             rhi::ResourceHandle uniform{rhi::handles::INVALID_RESOURCE};
             rhi::DescriptorSetHandle draw{rhi::handles::INVALID_DESCRIPTOR_SET};

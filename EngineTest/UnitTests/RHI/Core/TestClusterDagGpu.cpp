@@ -1594,6 +1594,32 @@ void runSuite(RHIPlatform platform) {
         check(nearOut.hzbNodesPruned > 0u, "near HZB occluder did not prune BVH4 nodes hierarchically");
         check(nearOut.nodesVisited < baseOut.nodesVisited,
               "near HZB occluder did not reduce BVH4 nodesVisited vs unoccluded");
+        // Only the dynamic owner bypasses both subtree and leaf HZB tests.
+        hInsts[1].culling_flags = graphics::InstanceData::kSkipHZB;
+        const auto dynamicOut = runner.run(hInsts, hVis, hPacked, hMeshlets, uh, 6u, texNear);
+        std::vector<u32> dynamicRight;
+        for (const auto& [iid, mid] : dynamicOut.pairs) {
+            check(iid == 1u, "dynamic owner disabled HZB for static geometry");
+            dynamicRight.push_back(mid);
+        }
+        std::sort(dynamicRight.begin(), dynamicRight.end());
+        check(dynamicRight == baseRight, "MAX-HZB culled dynamic DAG clusters");
+        // Merged skinning uses the flat fallback even in a scene with a DAG.
+        auto flatMeta = hMeta;
+        const auto flatBase = static_cast<u32>(dag.clusters.size());
+        flatMeta[1] = {kClusterDagInvalidRef, 0u, 0u, flatBase, 1u, 0u, 0u, 0u};
+        std::vector<u32> flatPacked;
+        std::vector<RHIMeshlet> flatMeshlets;
+        auto flatUniforms = uh;
+        packDagPayload(dag, flatMeta, 1u, flatPacked, flatMeshlets, flatUniforms.nodes_word_offset,
+                       flatUniforms.groups_word_offset, flatUniforms.clusters_word_offset);
+        flatUniforms.total_meshlet_count = flatBase + 1u;
+        const auto flat = runner.run(hInsts, hVis, flatPacked, flatMeshlets, flatUniforms, 6u, texNear);
+        check(flat.pairs.size() == 1 && flat.pairs.front() == std::pair{1u, flatBase},
+              "mixed MAX-HZB must keep only the dynamic flat meshlet");
+        hInsts[1].culling_flags = 0u;
+        check(runner.run(hInsts, hVis, flatPacked, flatMeshlets, flatUniforms, 6u, texNear).pairs.empty(),
+              "static flat meshlet escaped MAX-HZB in mixed traversal");
         device->DestroyTexture(texNear);
 
         // 4b. Far background (HZB = 0.9999 > sphere depth ~0.991)

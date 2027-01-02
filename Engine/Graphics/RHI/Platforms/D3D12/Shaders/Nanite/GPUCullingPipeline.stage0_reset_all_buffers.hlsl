@@ -93,32 +93,33 @@ struct _25
     uint _m3;
 };
 
-static const float4 _119[6] = { 0.0f.xxxx, 0.0f.xxxx, 0.0f.xxxx, 0.0f.xxxx, 0.0f.xxxx, 0.0f.xxxx };
-static const _25 _265 = { 0u, 0u, 0u, 0u };
-static const _25 _923 = { 0u, 0u, 0u, 0u };
-static const _25 _1017 = { 0u, 0u, 0u, 0u };
+static const float4 _123[6] = { 0.0f.xxxx, 0.0f.xxxx, 0.0f.xxxx, 0.0f.xxxx, 0.0f.xxxx, 0.0f.xxxx };
+static const _25 _268 = { 0u, 0u, 0u, 0u };
+static const _25 _925 = { 0u, 0u, 0u, 0u };
 static const _25 _1019 = { 0u, 0u, 0u, 0u };
-static const _25 _1024 = { 0u, 0u, 0u, 0u };
-static const _25 _1123 = { 0u, 0u, 0u, 0u };
-static const _25 _1173 = { 0u, 0u, 0u, 0u };
-static const _25 _1177 = { 0u, 0u, 0u, 0u };
-static const uint _2963[5] = { 24u, 48u, 96u, 192u, 384u };
+static const _25 _1021 = { 0u, 0u, 0u, 0u };
+static const _25 _1026 = { 0u, 0u, 0u, 0u };
+static const _25 _1125 = { 0u, 0u, 0u, 0u };
+static const _25 _1175 = { 0u, 0u, 0u, 0u };
+static const _25 _1179 = { 0u, 0u, 0u, 0u };
+static const uint _2186[320] = { 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u };
+static const uint _2976[5] = { 24u, 48u, 96u, 192u, 384u };
 
-ByteAddressBuffer _39 : register(t0, space0);
-RWByteAddressBuffer _42 : register(u1, space0);
-cbuffer _46_45 : register(b2, space0)
+ByteAddressBuffer _41 : register(t0, space0);
+RWByteAddressBuffer _44 : register(u1, space0);
+cbuffer _48_47 : register(b2, space0)
 {
-    _13 _45_m0 : packoffset(c0);
+    _13 _47_m0 : packoffset(c0);
 };
 
-ByteAddressBuffer _48 : register(t3, space0);
-RWByteAddressBuffer _51 : register(u4, space0);
-RWByteAddressBuffer _54 : register(u5, space0);
-RWByteAddressBuffer _57 : register(u6, space0);
-RWByteAddressBuffer _60 : register(u7, space0);
-RWByteAddressBuffer _65 : register(u9, space0);
-ByteAddressBuffer _68 : register(t11, space0);
-Texture2D<float4> _63 : register(t8, space0);
+ByteAddressBuffer _50 : register(t3, space0);
+RWByteAddressBuffer _53 : register(u4, space0);
+RWByteAddressBuffer _56 : register(u5, space0);
+RWByteAddressBuffer _59 : register(u6, space0);
+RWByteAddressBuffer _62 : register(u7, space0);
+RWByteAddressBuffer _67 : register(u9, space0);
+ByteAddressBuffer _70 : register(t11, space0);
+Texture2D<float4> _65 : register(t8, space0);
 
 static uint3 gl_GlobalInvocationID;
 struct SPIRV_Cross_Input
@@ -126,114 +127,116 @@ struct SPIRV_Cross_Input
     uint3 gl_GlobalInvocationID : SV_DispatchThreadID;
 };
 
-void _74(uint _72, uint _73)
+groupshared uint _73[320];
+
+void _78(uint _76, uint _77)
 {
-    uint _3189;
-    _54.InterlockedExchange(_72 * 4 + 0, _73, _3189);
+    uint _3203;
+    _56.InterlockedExchange(_76 * 4 + 0, _77, _3203);
 }
 
-void _288(uint _286, _25 _287)
+void _291(uint _289, _25 _290)
 {
-    uint _292 = _286 * 4u;
-    uint _293 = _292 + 0u;
-    _42.Store(_293 * 4 + 0, _287._m0);
-    uint _296 = _292 + 1u;
-    _42.Store(_296 * 4 + 0, _287._m1);
-    uint _299 = _292 + 2u;
-    _42.Store(_299 * 4 + 0, _287._m2);
-    uint _302 = _292 + 3u;
-    _42.Store(_302 * 4 + 0, _287._m3);
+    uint _295 = _289 * 4u;
+    uint _296 = _295 + 0u;
+    _44.Store(_296 * 4 + 0, _290._m0);
+    uint _299 = _295 + 1u;
+    _44.Store(_299 * 4 + 0, _290._m1);
+    uint _302 = _295 + 2u;
+    _44.Store(_302 * 4 + 0, _290._m2);
+    uint _305 = _295 + 3u;
+    _44.Store(_305 * 4 + 0, _290._m3);
 }
 
 void comp_main()
 {
-    uint _919 = 1u;
-    bool _920 = false;
-    _25 _922 = _923;
-    uint2 _941 = uint2(4294967295u, 4294967295u);
-    uint _925 = gl_GlobalInvocationID.x;
-    bool _926 = _925 == 0u;
-    if (_926)
+    uint _921 = 1u;
+    bool _922 = false;
+    _25 _924 = _925;
+    uint2 _943 = uint2(4294967295u, 4294967295u);
+    uint _927 = gl_GlobalInvocationID.x;
+    bool _928 = _927 == 0u;
+    if (_928)
     {
-        _74(0u, 0u);
-        uint _3190;
-        _65.InterlockedExchange(0, 0u, _3190);
-        uint _932 = _45_m0._m20;
-        uint _933 = _932 & 2u;
-        bool _934 = _933 != 0u;
-        if (_934)
+        _78(0u, 0u);
+        uint _3204;
+        _67.InterlockedExchange(0, 0u, _3204);
+        uint _934 = _47_m0._m20;
+        uint _935 = _934 & 2u;
+        bool _936 = _935 != 0u;
+        if (_936)
         {
             for (;;)
             {
-                bool2 _944 = bool2(uint2(0u, 0u).x == _941.x, uint2(0u, 0u).y == _941.y);
-                bool _945 = all(_944);
-                if (_945)
+                bool2 _946 = bool2(uint2(0u, 0u).x == _943.x, uint2(0u, 0u).y == _943.y);
+                bool _947 = all(_946);
+                if (_947)
                 {
                     break;
                 }
-                uint _947 = _941.y;
-                bool _948 = _947 == 0u;
-                uint _949 = uint(_948);
-                uint2 _950 = uint2(_949, 1u);
-                uint2 _951 = _941 - _950;
-                _941 = _951;
-                bool _953 = _919 < 12u;
-                if (!_953)
+                uint _949 = _943.y;
+                bool _950 = _949 == 0u;
+                uint _951 = uint(_950);
+                uint2 _952 = uint2(_951, 1u);
+                uint2 _953 = _943 - _952;
+                _943 = _953;
+                bool _955 = _921 < 12u;
+                if (!_955)
                 {
                     break;
                 }
-                _74(_919, 0u);
-                uint _961 = _919 + 1u;
-                _919 = _961;
+                _78(_921, 0u);
+                uint _963 = _921 + 1u;
+                _921 = _963;
                 continue;
             }
         }
     }
-    uint _963 = _45_m0._m13;
-    bool _964 = _925 < _963;
-    if (_964)
+    uint _965 = _47_m0._m13;
+    bool _966 = _927 < _965;
+    if (_966)
     {
-        bool _968 = _925 < 100000u;
-        _920 = _968;
+        bool _970 = _927 < 100000u;
+        _922 = _970;
     }
     else
     {
-        _920 = false;
+        _922 = false;
     }
-    if (_920)
+    if (_922)
     {
-        _922._m0 = 0u;
-        _922._m1 = 0u;
-        _922._m2 = 0u;
-        _922._m3 = 0u;
-        _288(_925, _922);
+        _924._m0 = 0u;
+        _924._m1 = 0u;
+        _924._m2 = 0u;
+        _924._m3 = 0u;
+        _291(_927, _924);
     }
-    uint _979 = _45_m0._m14;
-    bool _980 = _925 < _979;
-    if (_980)
+    uint _981 = _47_m0._m14;
+    bool _982 = _927 < _981;
+    if (_982)
     {
-        uint _983 = _925 * 12u;
-        uint _984 = _983 + 0u;
-        _51.Store(_984 * 4 + 0, 0u);
-        uint _986 = _983 + 1u;
-        _51.Store(_986 * 4 + 0, 4294967295u);
-        uint _988 = _983 + 2u;
-        _51.Store(_988 * 4 + 0, 0u);
-        uint _990 = _983 + 3u;
-        _51.Store(_990 * 4 + 0, 0u);
-        uint _992 = _983 + 4u;
-        _51.Store(_992 * 4 + 0, 4294967295u);
+        uint _985 = _927 * 12u;
+        uint _986 = _985 + 0u;
+        _53.Store(_986 * 4 + 0, 0u);
+        uint _988 = _985 + 1u;
+        _53.Store(_988 * 4 + 0, 4294967295u);
+        uint _990 = _985 + 2u;
+        _53.Store(_990 * 4 + 0, 0u);
+        uint _992 = _985 + 3u;
+        _53.Store(_992 * 4 + 0, 0u);
+        uint _994 = _985 + 4u;
+        _53.Store(_994 * 4 + 0, 4294967295u);
     }
-    uint _995 = _45_m0._m14;
-    bool _996 = _925 < _995;
-    if (_996)
+    uint _997 = _47_m0._m14;
+    bool _998 = _927 < _997;
+    if (_998)
     {
-        uint _1000 = _925 * 2u;
-        uint _1001 = _1000 + 0u;
-        _57.Store(_1001 * 4 + 0, 0u);
-        uint _1003 = _925 * 2u;
-        uint _1004 = _1003 + 1u;
-        _57.Store(_1004 * 4 + 0, 0u);
+        uint _1002 = _927 * 2u;
+        uint _1003 = _1002 + 0u;
+        _59.Store(_1003 * 4 + 0, 0u);
+        uint _1005 = _927 * 2u;
+        uint _1006 = _1005 + 1u;
+        _59.Store(_1006 * 4 + 0, 0u);
         return;
     }
     else

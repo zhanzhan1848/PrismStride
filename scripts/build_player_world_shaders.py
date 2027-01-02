@@ -11,6 +11,7 @@ sys.dont_write_bytecode = True
 sys.path.insert(0, str(VK / 'Nanite'))
 from build_world_surface import surface_fragment, masked_shadow, build_masked_visibility
 from build_builtin_scene_shaders import build_vulkan_multilight
+from compile_culling_spv import compile_culling
 from build_surface_transport_spv import build_surface_transport
 from build_vulkan_tangent_frame_spv import HELPER as unpack_tangent, replace_once
 
@@ -165,15 +166,10 @@ def player_culling(source, width):
         return source
     if width != 256:
         raise ValueError('Unsupported stable compaction width')
-    # Keep the inter-workgroup scan at 256 blocks. Only the number of
-    # lanes per block and the corresponding scratch stride change.
-    start = source.index('@compute @workgroup_size(64, 1, 1)\nfn stage6_compact_stable')
-    end = source.index('@compute', start + 1)
-    scan = source[start:end].replace('workgroup_size(64,', 'workgroup_size(256,')
-    scan = scan.replace('(wg_len + 63u) / 64u', '(wg_len + 255u) / 256u')
-    scan = scan.replace('(total + 63u) / 64u', '(total + 255u) / 256u')
-    scan = scan.replace('wg * 320u', 'wg * 1280u').replace('l < 64u', 'l < 256u')
-    return source[:start] + scan + source[end:]
+    # Specialize the scan and its workgroup array together. The number of
+    # groups and the cross-group prefix layout are independent of lane count.
+    return replace_once(source, 'const COMPACT_LANES: u32 = 64u;',
+                        'const COMPACT_LANES: u32 = 256u;')
 
 
 def main():
@@ -220,7 +216,10 @@ def main():
                          ('ShadowDepthMasked', masked_shadow(shadow))):
         variant = out / 'Nanite' / (name + '.wgsl')
         variant.write_text(source, encoding='utf-8')
-        subprocess.run([args.naga, variant, variant.with_suffix('.spv')], check=True)
+        if name.startswith('GPUCullingPipeline'):
+            compile_culling(args.naga, variant, variant.with_suffix('.spv'))
+        else:
+            subprocess.run([args.naga, variant, variant.with_suffix('.spv')], check=True)
     subprocess.run([args.glslang, '--quiet', '-V', VK / 'ShadowMerge.comp', '-o', out / 'ShadowMerge.spv'], check=True)
     build_masked_visibility(out / 'Nanite', args.glslang)
     card = VK / 'Nanite/CardCapture.frag'

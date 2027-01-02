@@ -2326,6 +2326,21 @@ void GPUDrivenDrawPipeline::DestroyGlobalGeometryBuffers() {
     results_ = {};
 }
 
+void GPUDrivenDrawPipeline::MarkSkinnedInstances(std::span<InstanceData> instances) const {
+    if (skinned_vertex_ranges_.empty()) return;
+    // Private ranges are appended in merged meshlet order. A packed batch
+    // can start partway through a range, so test membership, not equality.
+    for (auto& instance : instances) {
+        if (!instance.cluster_count) continue;
+        const auto it = std::lower_bound(skinned_vertex_ranges_.begin(), skinned_vertex_ranges_.end(),
+            instance.meshlet_base, [](const SkinnedRange& range, u32 base) {
+                return u64(range.first_meshlet) + range.meshlets <= base;
+            });
+        if (it != skinned_vertex_ranges_.end() && it->first_meshlet <= instance.meshlet_base)
+            instance.culling_flags |= InstanceData::kSkipHZB;
+    }
+}
+
 bool GPUDrivenDrawPipeline::ReplaceMergedInstances(const RenderSceneSnapshot& snapshot) {
     auto instances = snapshot.GetInstanceData();
     if (instances.empty() || instances.size() != instance_meshlet_bases_.size()) return false;
@@ -2333,6 +2348,7 @@ bool GPUDrivenDrawPipeline::ReplaceMergedInstances(const RenderSceneSnapshot& sn
         instances[i].meshlet_base = instance_meshlet_bases_[i];
         instances[i].source_instance_index = i;
     }
+    MarkSkinnedInstances({instances.data(), static_cast<size_t>(instances.size())});
     rhi::BufferDesc desc{};
     desc.size = instances.size() * sizeof(InstanceData);
     desc.bindFlags = u32(rhi::BufferUsageFlags::Storage) | u32(rhi::ResourceUsage::UnorderedAccess);
@@ -2506,6 +2522,7 @@ bool GPUDrivenDrawPipeline::TryUpdateGeometryData(const RenderSceneSnapshot& sce
                         patch[j].meshlet_base = instance_meshlet_bases_[range.first + j];
                         patch[j].source_instance_index = range.first + j;
                     }
+                    MarkSkinnedInstances(patch);
                     if (!device_->UpdateBufferData(global_instance_data_buffer_, patch.data(),
                                                    size, range.first * sizeof(InstanceData))) return failUpload();
                     bytes += size;

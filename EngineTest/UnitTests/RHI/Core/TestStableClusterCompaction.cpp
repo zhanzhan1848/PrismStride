@@ -342,6 +342,7 @@ Expansion dispatchExpansion(RHIDeviceBase* device, const void* shader, size_t si
         check(row.visible == 1 && row.clusterId == map[i].globalMeshletIndex && row.instanceId ==
               (uniforms.packedBatch ? instances[map[i].instanceIndex].source_instance_index : map[i].instanceIndex) &&
               row.lod == (uniforms.forcePassAll ? 0u : visibility[map[i].instanceIndex][2]) && row.frame == uniforms.frameIndex, "Stage 4 row metadata");
+        check(row.scratch[2] == instances[map[i].instanceIndex].culling_flags, "Stage 4 lost owner culling flags");
         const auto& m = meshlets[map[i].globalMeshletIndex];
         const auto center = instances[map[i].instanceIndex].world_matrix *
                             primal::math::v4{m.center[0], m.center[1], m.center[2], 1.f};
@@ -378,6 +379,7 @@ Expansion dispatchBatch(RHIDeviceBase* device, const void* shader, size_t size, 
     for (u32 i = 0; i < batch.segments.size(); ++i) {
         const u32 source = batch.segments[i].source_instance;
         check(local[i].entity_id == instances[source].entity_id, "packed owner lost its entity ID");
+        check(local[i].culling_flags == instances[source].culling_flags, "batch lost owner culling flags");
         localVisibility[i] = visibility[source];
         localVisibility[i][1] = i;
     }
@@ -567,6 +569,7 @@ void runExpansion(RHIDeviceBase* device, const void* shader, size_t size, bool f
 
     instances[1].meshlet_base = split + 1;
     instances[1].source_instance_index = 1;
+    instances[1].culling_flags = graphics::InstanceData::kSkipHZB; // dynamic owner split across two batches
     const auto reference = dispatchExpansion(device, shader, size, uniforms, instances, visibility, meshlets, map);
     std::cout << "[CLUSTER_EXPANSION] platform=" << (device->GetPlatform() == RHIPlatform::Vulkan ? "Vulkan" : "Metal")
               << " force_pass=" << force << " mapped=" << mapped << " instances=256+257 rows=" << total
@@ -980,15 +983,19 @@ void runStageB1(RHIDeviceBase* device, const void* shader, size_t size) {
             std::numbers::pi_v<float> / 2.f, 1.f, u.nearPlane, u.farPlane);
         u.viewProjection = u.projection * u.view;
         u.unusedCullingOptions[0] = 1u; // enable_occlusion_culling
-        u.clusterCount = 3u;
+        u.clusterCount = 4u;
         u.b1Flags = kFlagMaxHzb;
         u.dilation = 0u;
 
-        std::array<Row, 3> occRows{};
+        std::array<Row, 4> occRows{};
         occRows[0] = {1u, 0u, 0u, 0u, 0u, 0.f, 0.f, -20.f, 0.5f, {0, 0, 0}}; // behind 0.5 -> occluded
         occRows[1] = {1u, 1u, 0u, 0u, 0u, 0.f, 0.f, -0.15f, 0.01f, {0, 0, 0}}; // in front of 0.5 -> visible
         occRows[2] = {1u, 2u, 0u, 0u, 0u, 0.f, 0.f, -0.3f, 0.5f, {0, 0, 0}}; // crosses near -> visible
-        u32 occCount = 3u;
+        // Same occluder and sphere as row 0, but with a dynamic global owner.
+        occRows[3] = occRows[0];
+        occRows[3].instanceId = 1001u;
+        occRows[3].scratch[2] = graphics::InstanceData::kSkipHZB;
+        u32 occCount = 4u;
 
         Fixture f(device);
         DescriptorSetLayoutBinding bindings[4]{};
@@ -1019,6 +1026,7 @@ void runStageB1(RHIDeviceBase* device, const void* shader, size_t size) {
         check(occRows[0].visible == 0u, "Stage5 MAX-HZB failed to cull occluded cluster");
         check(occRows[1].visible == 1u, "Stage5 MAX-HZB falsely culled foreground cluster");
         check(occRows[2].visible == 1u, "Stage5 MAX-HZB falsely culled near-plane-crossing cluster");
+        check(occRows[3].visible == 1u, "Stage5 MAX-HZB culled a dynamic owner");
         device->DestroyTexture(hzbTex);
     }
 
@@ -1084,7 +1092,8 @@ void runStageB1(RHIDeviceBase* device, const void* shader, size_t size) {
         }
 
         std::vector<Row> bRows(kBistroClusters);
-        std::vector<u32> bCounter(16u + kNumGroups * 5u + kNumGroups * 64u * 5u, 0u);
+        std::vector<u32> bCounter(16u + kNumGroups * 5u + 1u, 0u);
+        bCounter.back() = kCanary;
         std::array<u32, 1> bExpCounter{0u};
         std::vector<u32> bList(kBistroClusters * 2u + 2u, kListCanary);
         std::array<u32, 22> bCmds;
@@ -1156,7 +1165,7 @@ void runStageB1(RHIDeviceBase* device, const void* shader, size_t size) {
         }
 
         // Read back final B1 multi-WG results and verify 100% deterministic order across all 150,000 clusters!
-        const u64 rbBytes = sizeof(u32) * 16u + bList.size() * sizeof(u32) + sizeof(bCmds);
+        const u64 rbBytes = sizeof(u32) * bCounter.size() + bList.size() * sizeof(u32) + sizeof(bCmds);
         auto rb = f.makeBuffer(rbBytes, GPUMemoryUsage::Readback, static_cast<u32>(BufferUsageFlags::TransferDst));
         auto h = device->CreateCommandBuffer(CommandQueueType::Compute);
         auto* cmd = GetCommandBuffer(h);
@@ -1164,7 +1173,7 @@ void runStageB1(RHIDeviceBase* device, const void* shader, size_t size) {
         cmd->MemoryBarrier(PipelineStage::ComputeShader, PipelineStage::Transfer,
             AccessFlag::ShaderWrite, AccessFlag::TransferRead);
         u64 off = 0;
-        cmd->CopyBuffer(bufs[5], rb, 0, off, sizeof(u32) * 16u); off += sizeof(u32) * 16u;
+        cmd->CopyBuffer(bufs[5], rb, 0, off, sizeof(u32) * bCounter.size()); off += sizeof(u32) * bCounter.size();
         cmd->CopyBuffer(bufs[6], rb, 0, off, bList.size() * sizeof(u32)); off += bList.size() * sizeof(u32);
         cmd->CopyBuffer(bufs[7], rb, 0, off, sizeof(bCmds));
         cmd->MemoryBarrier(PipelineStage::Transfer, PipelineStage::Host,
@@ -1175,11 +1184,12 @@ void runStageB1(RHIDeviceBase* device, const void* shader, size_t size) {
         auto* mapped = static_cast<const u8*>(device->MapBuffer(rb, 0, rbBytes));
         check(mapped != nullptr, "map bistro rb");
         off = 0;
-        std::memcpy(bCounter.data(), mapped + off, sizeof(u32) * 16u); off += sizeof(u32) * 16u;
+        std::memcpy(bCounter.data(), mapped + off, sizeof(u32) * bCounter.size()); off += sizeof(u32) * bCounter.size();
         std::memcpy(bList.data(), mapped + off, bList.size() * sizeof(u32)); off += bList.size() * sizeof(u32);
         std::memcpy(bCmds.data(), mapped + off, sizeof(bCmds));
         device->UnmapBuffer(rb);
 
+        check(bCounter.back() == kCanary, "Stage 6 wrote lane scratch beyond the workgroup totals");
         u32 expTotal = 0;
         for (u32 b = 0; b < 5; ++b) expTotal += static_cast<u32>(expB[b].size());
         check(bCounter[0] == expTotal, "Bistro 150K multi-WG total visible mismatch");

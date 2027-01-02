@@ -162,6 +162,7 @@ public:
     bool UpdateMergedSkinning(const RenderSceneSnapshot& scene_snapshot,
                               rhi::RHICommandBuffer* cmd = nullptr, u32 slot = 0);
     bool HasMergedSkinning() const { return !skinned_vertex_ranges_.empty(); }
+    void MarkSkinnedInstances(std::span<InstanceData> instances) const;
     // Pass the prior pose only after draining shared draw buffer readers.
     bool TryUpdateGeometryData(const RenderSceneSnapshot& scene_snapshot, bool refreshInstances = false,
                                const std::array<u64, 4>* drainedPose = nullptr);

@@ -36,6 +36,8 @@ struct SkinPose {
 
 // GPU memory layout: 192 bytes total, 16-byte aligned for optimal GPU access
 struct InstanceData {
+    static constexpr u32 kSkipHZB = 0x2u; // Deforming geometry has no stable depth bounds.
+
     math::m4x4 world_matrix;              // 64 bytes - offsets 0-63
     math::m4x4 inverse_world_matrix;      // 64 bytes - offsets 64-127
     id::id_type geometry_id;              // 4 bytes - offset 128
@@ -48,7 +50,7 @@ struct InstanceData {
     u32 source_instance_index{0};         // offset 156, global owner in packed batches
     math::v3 bounds_center;               // 16 bytes - offsets 160-175 (simd::float3 is 16 B on arm64; lane 4 = padding)
     alignas(16) f32 bounds_radius;        // 4 bytes - offset 176 (verified via offsetof; all shader mirrors must read @176)
-    u32 culling_flags{0};                 // offset 180, bit 0 enables static HZB
+    u32 culling_flags{0};                 // offset 180, bit 1 skips HZB
     u32 bounds_padding;                   // 4 bytes - offset 184-187
     u32 bounds_padding2;                  // 4 bytes - offset 188-191 (total 192 bytes)
     // Geometry handles (including individual views of a multi-primitive asset)

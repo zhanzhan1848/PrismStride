@@ -11,7 +11,7 @@
 //   stage4_cluster_expansion         — single-threaded deterministic expand
 //   stage5_occlusion_culling         — HZB-based occlusion (gated by uniform)
 //   stage6_compact_visible_list      — atomic compaction
-//   stage6_compact_stable            — optional stable compaction (one workgroup)
+//   stage6_compact_stable            — stable compaction (up to 256 workgroups)
 //   stage7_build_indirect_commands   — single-thread indirect args build
 //
 // Bindings (single WebGPU namespace; mirrors C++ culling_descriptor_layout_):
@@ -46,7 +46,7 @@ struct InstanceData {
     bounds_center_z: f32,  // offset 168
     _pad_after_center: u32, // offset 172 — padding from simd::float3 16-byte size
     bounds_radius: f32,    // offset 176
-    _pad_br0: u32,         // offset 180
+    culling_flags: u32,    // offset 180
     _pad_br1: u32,         // offset 184
     _pad_br2: u32,         // offset 188
 };
@@ -81,7 +81,7 @@ struct ClusterMapEntry {
     _pad: u32,
 };
 
-// Matches C++ CullingConstants (sizeof == 288 = 18 vec4s).
+// Matches C++ CullingConstants (sizeof == 304 = 19 vec4s).
 struct CullingUniforms {
     view_matrix: mat4x4<f32>,
     projection_matrix: mat4x4<f32>,
@@ -126,8 +126,8 @@ struct ClusterVisibility {
     center_z: f32,          // 28
     cluster_radius: f32,    // 32
     _pad0: u32,             // 36
-    _pad1: u32,             // 40
-    _pad2: u32,             // 44
+    tri_bucket: u32,        // 40
+    culling_flags: u32,     // 44
 };
 
 @group(0) @binding(0) var<storage, read> instances: array<InstanceData>;
@@ -145,7 +145,7 @@ struct ClusterVisibility {
 // Constants matching Metal / C++.
 const MAX_INSTANCES: u32 = 100000u;
 const MAX_COMPACT_WORKGROUPS: u32 = 256u;
-const MULTI_WG_LANE_SCRATCH_BASE: u32 = 16u + MAX_COMPACT_WORKGROUPS * 5u; // 1296
+const INSTANCE_SKIP_HZB: u32 = 0x2u;
 const CULL_FLAG_PARALLEL_EXPAND: u32      = 1u;
 const CULL_FLAG_DRAW_BUCKETS: u32         = 2u;
 const CULL_FLAG_CONSERVATIVE_MAX_HZB: u32 = 4u;
@@ -545,6 +545,8 @@ fn expand_dense(gid: vec3<u32>) {
                                   lod_level, uniforms.frame_index,
                                   cluster_world_center, cluster_world_radius);
                 cluster_visibility[write_pos * 12u + 10u] = bucket;
+                // Packed rows carry a global draw ID, not an index into the local instance buffer.
+                cluster_visibility[write_pos * 12u + 11u] = inst.culling_flags;
                 write_pos = write_pos + 1u;
             }
         }
@@ -579,12 +581,14 @@ fn stage4_cluster_expansion(@builtin(global_invocation_id) gid: vec3<u32>) {
             var world_center = vec3<f32>(0.0);
             var world_radius: f32 = 0.0;
             var tri_bucket: u32 = 4u;
+            var culling_flags = 0u;
 
             if (uniforms.total_meshlet_count != 0u) {
                 let capped_insts = min(uniforms.instance_count, MAX_INSTANCES);
                 instance_id = find_instance_for_cluster(flat_id, capped_insts);
                 if (instance_id < capped_insts) {
                     let inst = instances[instance_id];
+                    culling_flags = inst.culling_flags;
                     meshlet_idx = inst.meta1.y + (flat_id - inst.meta0.z);
                     if (meshlet_idx < uniforms.total_meshlet_count) {
                         var inst_ok = true;
@@ -626,8 +630,8 @@ fn stage4_cluster_expansion(@builtin(global_invocation_id) gid: vec3<u32>) {
                 store_cluster_vis(flat_id, 1u, meshlet_idx, instance_id,
                                   lod_level, uniforms.frame_index,
                                   world_center, world_radius);
-                // Word 10 (_pad1) carries the 5-tier triangle bucket (word 9 is stage6 scratch).
                 cluster_visibility[base + 10u] = tri_bucket;
+                cluster_visibility[base + 11u] = culling_flags;
             } else {
                 cluster_visibility[base + 0u] = 0u;
             }
@@ -651,7 +655,8 @@ fn stage5_occlusion_culling(@builtin(global_invocation_id) gid: vec3<u32>) {
     // Read cluster_visibility entry.
     let base = cluster_idx * 12u;
     let is_visible = cluster_visibility[base + 0u];
-    if (is_visible == 0u || uniforms.enable_occlusion_culling == 0u) {
+    if (is_visible == 0u || uniforms.enable_occlusion_culling == 0u ||
+        (cluster_visibility[base + 11u] & INSTANCE_SKIP_HZB) != 0u) {
         return;
     }
 
@@ -850,16 +855,10 @@ fn stage6_compact_visible_list(@builtin(global_invocation_id) gid: vec3<u32>) {
     }
 }
 
-// One group owns the entire input. Each lane processes a contiguous slice,
-// so the prefix of 64 counts is also the prefix in Stage 4 input order.
-// The separate entry leaves the original dispatch and bindings unchanged.
-// Each nonempty slice lends one of its first row's three padding
-// words to the scan. This avoids a second resource and a Workgroup
-// array with an explicit ArrayStride in the pinned SPIR-V compiler.
-// Only word 9 is scratch. Stages 4 and 5 own words 0 through 8 and word 10 (tri_bucket).
-fn stage6_offset(first: u32) -> u32 {
-    return first * 12u + 9u;
-}
+// Each lane owns a contiguous slice. Only group totals and their exclusive
+// prefixes need to cross workgroups via visible_counter and Stage 7.
+const COMPACT_LANES: u32 = 64u;
+var<workgroup> wg_counts: array<u32, COMPACT_LANES * 5u>;
 
 fn stage6_id(row: u32) -> u32 {
     let base = row * 12u;
@@ -868,14 +867,14 @@ fn stage6_id(row: u32) -> u32 {
     return select(0xFFFFFFFFu, id, cluster_visibility[base] != 0u && id < id_limit);
 }
 
-@compute @workgroup_size(64, 1, 1)
+@compute @workgroup_size(COMPACT_LANES, 1, 1)
 fn stage6_compact_stable(
     @builtin(local_invocation_index) lane: u32,
     @builtin(workgroup_id) wgid: vec3<u32>)
 {
     let total = min(atomicLoad(&cluster_visibility_counter), uniforms.cluster_count);
 
-    // Stage B1: Multi-WG parallel deterministic 5-bucket compaction (up to 256 WGs x 64 lanes).
+    // Stage B1: Multi-WG parallel deterministic 5-bucket compaction (up to 256 WGs).
     // Phase 0 (visible_counter[11] == 0): parallel per-WG bucket counts -> visible_counter[16 + wg*5 + b].
     // Stage 7 performs the <=256-block exclusive prefix scan, builds 5 indirect commands, sets phase = 1.
     // Phase 1 (visible_counter[11] == 1): parallel intra-WG prefix scan + deterministic scatter.
@@ -889,7 +888,7 @@ fn stage6_compact_stable(
         let wg_start = wg * wg_width;
         let wg_end = min(wg_start + wg_width, total);
         let wg_len = select(0u, wg_end - wg_start, wg_end > wg_start);
-        let lane_width = (wg_len + 63u) / 64u;
+        let lane_width = (wg_len + COMPACT_LANES - 1u) / COMPACT_LANES;
         let first = wg_start + lane * lane_width;
         let limit = min(first + lane_width, wg_end);
 
@@ -908,47 +907,46 @@ fn stage6_compact_stable(
                 else { c4 = c4 + 1u; }
             }
         }
-        let wg_scratch = MULTI_WG_LANE_SCRATCH_BASE + wg * 320u;
-        let sbase = wg_scratch + lane * 5u;
-        store_vc(sbase + 0u, c0);
-        store_vc(sbase + 1u, c1);
-        store_vc(sbase + 2u, c2);
-        store_vc(sbase + 3u, c3);
-        store_vc(sbase + 4u, c4);
-        storageBarrier();
+        let sbase = lane * 5u;
+        wg_counts[sbase + 0u] = c0;
+        wg_counts[sbase + 1u] = c1;
+        wg_counts[sbase + 2u] = c2;
+        wg_counts[sbase + 3u] = c3;
+        wg_counts[sbase + 4u] = c4;
+        workgroupBarrier();
 
         let phase = atomicLoad(&visible_counter[11u]);
         if (lane == 0u) {
             if (phase == 0u) {
                 for (var b: u32 = 0u; b < 5u; b = b + 1u) {
                     var sum: u32 = 0u;
-                    for (var l: u32 = 0u; l < 64u; l = l + 1u) {
-                        sum = sum + atomicLoad(&visible_counter[wg_scratch + l * 5u + b]);
+                    for (var l: u32 = 0u; l < COMPACT_LANES; l = l + 1u) {
+                        sum = sum + wg_counts[l * 5u + b];
                     }
                     store_vc(16u + wg * 5u + b, sum);
                 }
             } else {
                 for (var b: u32 = 0u; b < 5u; b = b + 1u) {
                     var base_off = atomicLoad(&visible_counter[16u + wg * 5u + b]);
-                    for (var l: u32 = 0u; l < 64u; l = l + 1u) {
-                        let slot = wg_scratch + l * 5u + b;
-                        let n = atomicLoad(&visible_counter[slot]);
-                        store_vc(slot, base_off);
+                    for (var l: u32 = 0u; l < COMPACT_LANES; l = l + 1u) {
+                        let slot = l * 5u + b;
+                        let n = wg_counts[slot];
+                        wg_counts[slot] = base_off;
                         base_off = base_off + n;
                     }
                 }
             }
         }
-        storageBarrier();
+        workgroupBarrier();
 
         if (phase == 0u || first >= wg_end) {
             return;
         }
-        var d0 = atomicLoad(&visible_counter[sbase + 0u]);
-        var d1 = atomicLoad(&visible_counter[sbase + 1u]);
-        var d2 = atomicLoad(&visible_counter[sbase + 2u]);
-        var d3 = atomicLoad(&visible_counter[sbase + 3u]);
-        var d4 = atomicLoad(&visible_counter[sbase + 4u]);
+        var d0 = wg_counts[sbase + 0u];
+        var d1 = wg_counts[sbase + 1u];
+        var d2 = wg_counts[sbase + 2u];
+        var d3 = wg_counts[sbase + 3u];
+        var d4 = wg_counts[sbase + 4u];
         for (var i = first; i < limit; i++) {
             let id = stage6_id(i);
             if (id != 0xFFFFFFFFu) {
@@ -964,7 +962,7 @@ fn stage6_compact_stable(
         return;
     }
 
-    let width = (total + 63u) / 64u;
+    let width = (total + COMPACT_LANES - 1u) / COMPACT_LANES;
     let first = lane * width;
     let limit = min(first + width, total);
 
@@ -985,23 +983,23 @@ fn stage6_compact_stable(
                 else { c4 = c4 + 1u; }
             }
         }
-        let sbase = 16u + lane * 5u;
-        store_vc(sbase + 0u, c0);
-        store_vc(sbase + 1u, c1);
-        store_vc(sbase + 2u, c2);
-        store_vc(sbase + 3u, c3);
-        store_vc(sbase + 4u, c4);
-        storageBarrier();
+        let sbase = lane * 5u;
+        wg_counts[sbase + 0u] = c0;
+        wg_counts[sbase + 1u] = c1;
+        wg_counts[sbase + 2u] = c2;
+        wg_counts[sbase + 3u] = c3;
+        wg_counts[sbase + 4u] = c4;
+        workgroupBarrier();
 
         if (lane == 0u) {
             var running: u32 = 0u;
             for (var b: u32 = 0u; b < 5u; b = b + 1u) {
                 let bucket_base = running;
                 var b_sum: u32 = 0u;
-                for (var l: u32 = 0u; l < 64u; l = l + 1u) {
-                    let slot = 16u + l * 5u + b;
-                    let n = atomicLoad(&visible_counter[slot]);
-                    store_vc(slot, bucket_base + b_sum);
+                for (var l: u32 = 0u; l < COMPACT_LANES; l = l + 1u) {
+                    let slot = l * 5u + b;
+                    let n = wg_counts[slot];
+                    wg_counts[slot] = bucket_base + b_sum;
                     b_sum = b_sum + n;
                 }
                 store_vc(1u + b, b_sum);
@@ -1010,14 +1008,14 @@ fn stage6_compact_stable(
             }
             store_vc(0u, running);
         }
-        storageBarrier();
+        workgroupBarrier();
 
         if (first >= total) { return; }
-        var d0 = atomicLoad(&visible_counter[sbase + 0u]);
-        var d1 = atomicLoad(&visible_counter[sbase + 1u]);
-        var d2 = atomicLoad(&visible_counter[sbase + 2u]);
-        var d3 = atomicLoad(&visible_counter[sbase + 3u]);
-        var d4 = atomicLoad(&visible_counter[sbase + 4u]);
+        var d0 = wg_counts[sbase + 0u];
+        var d1 = wg_counts[sbase + 1u];
+        var d2 = wg_counts[sbase + 2u];
+        var d3 = wg_counts[sbase + 3u];
+        var d4 = wg_counts[sbase + 4u];
         for (var i = first; i < limit; i++) {
             let id = stage6_id(i);
             if (id != 0xFFFFFFFFu) {
@@ -1037,21 +1035,20 @@ fn stage6_compact_stable(
     for (var i = first; i < limit; i++) {
         if (stage6_id(i) != 0xFFFFFFFFu) { count++; }
     }
-    if (first < total) { cluster_visibility[stage6_offset(first)] = count; }
-    storageBarrier();
+    wg_counts[lane] = count;
+    workgroupBarrier();
     if (lane == 0u) {
         var prefix = 0u;
-        for (var start = 0u; start < total; start += width) {
-            let at = stage6_offset(start);
-            let n = cluster_visibility[at];
-            cluster_visibility[at] = prefix;
+        for (var l = 0u; l < COMPACT_LANES; l++) {
+            let n = wg_counts[l];
+            wg_counts[l] = prefix;
             prefix += n;
         }
         store_vc(0u, prefix);
     }
-    storageBarrier();
+    workgroupBarrier();
     if (first >= total) { return; }
-    var dst = cluster_visibility[stage6_offset(first)];
+    var dst = wg_counts[lane];
     for (var i = first; i < limit; i++) {
         let id = stage6_id(i);
         if (id != 0xFFFFFFFFu) {

@@ -32,6 +32,8 @@ struct DagTraversalUniforms {
     float4x4 prev_projection_matrix;
 };
 
+constant uint INSTANCE_SKIP_HZB = 0x2u;
+
 struct InstanceData {
     float4x4 world_matrix;
     float4x4 inverse_world_matrix;
@@ -45,7 +47,8 @@ struct InstanceData {
     uint     padding2;
     float3   bounds_center;
     float    bounds_radius;
-    uint     bounds_padding[2];
+    uint     culling_flags;
+    uint     bounds_padding;
     uint     bounds_padding2;
 };
 
@@ -486,7 +489,7 @@ kernel void dag_traverse_bvh4(
         if (proj_err <= uniforms.error_threshold) return;
     }
 
-    bool hzb_enabled = (uniforms.pass_index & K_PASS_FLAG_HZB_OCCLUSION) != 0u;
+    bool hzb_enabled = (uniforms.pass_index & K_PASS_FLAG_HZB_OCCLUSION) != 0u && (inst.culling_flags & INSTANCE_SKIP_HZB) == 0u;
     if (!force_pass && (uniforms.enable_frustum_cull != 0u || hzb_enabled)) {
         float3 box_center = float3(
             as_type<float>(dag_data[cbase + 4u]),
@@ -595,7 +598,7 @@ kernel void dag_eval_clusters(
     bool shadow_mode = (uniforms.pass_index & K_PASS_FLAG_SHADOW_PAIRS) != 0u;
     bool force_lod0 = (uniforms.pass_index & K_PASS_FLAG_FORCE_LOD0) != 0u;
     bool shadow_buckets = (uniforms.pass_index & K_PASS_FLAG_SHADOW_BUCKETS) != 0u;
-    bool hzb_enabled = (uniforms.pass_index & K_PASS_FLAG_HZB_OCCLUSION) != 0u;
+    bool hzb_enabled = (uniforms.pass_index & K_PASS_FLAG_HZB_OCCLUSION) != 0u && (inst.culling_flags & INSTANCE_SKIP_HZB) == 0u;
     uint hzb_dilation_px = (uniforms.pass_index >> 8u) & 0xFFu;
     uint mbase = inst_id * 8u;
     uint group_base = dag_data[mbase + 2u];
@@ -888,7 +891,7 @@ kernel void dag_reseed_occluded(
             float3 local_center = float3(m.center[0], m.center[1], m.center[2]);
             float3 world_center = (inst.world_matrix * float4(local_center, 1.0f)).xyz;
             float world_radius  = m.radius * max_scale;
-            bool hzb_enabled = (uniforms.pass_index & K_PASS_FLAG_HZB_OCCLUSION) != 0u;
+            bool hzb_enabled = (uniforms.pass_index & K_PASS_FLAG_HZB_OCCLUSION) != 0u && (inst.culling_flags & INSTANCE_SKIP_HZB) == 0u;
             uint hzb_dilation_px = (uniforms.pass_index >> 8u) & 0xFFu;
 
             if (hzb_enabled && hzb_occluded_sphere(hzb_texture, world_center, world_radius, uniforms, hzb_dilation_px)) {

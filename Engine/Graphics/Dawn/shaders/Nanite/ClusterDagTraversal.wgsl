@@ -48,6 +48,8 @@ struct DagTraversalUniforms {
     prev_projection_matrix: mat4x4<f32>,
 };
 
+const INSTANCE_SKIP_HZB: u32 = 0x2u;
+
 // Matches RenderSceneSnapshot.h::InstanceData (192 bytes).
 struct InstanceData {
     world_matrix: mat4x4<f32>,
@@ -59,7 +61,7 @@ struct InstanceData {
     bounds_center_z: f32,
     _bounds_pad_v3: f32,
     bounds_radius: f32,
-    _pad_b0: u32,
+    culling_flags: u32,
     _pad_b1: u32,
     _pad_b2: u32,
 };
@@ -530,7 +532,7 @@ fn dag_traverse_bvh4(@builtin(global_invocation_id) gid: vec3<u32>) {
     }
 
     // 2. Conservative 6-plane world AABB-of-OBB frustum cull + 3. Hierarchical MAX-HZB subtree prune.
-    let hzb_enabled = (uniforms.pass_index & K_PASS_FLAG_HZB_OCCLUSION) != 0u;
+    let hzb_enabled = (uniforms.pass_index & K_PASS_FLAG_HZB_OCCLUSION) != 0u && (inst.culling_flags & INSTANCE_SKIP_HZB) == 0u;
     if (!force_pass && (uniforms.enable_frustum_cull != 0u || hzb_enabled)) {
         let box_center = vec3<f32>(
             bitcast<f32>(dag_data[cbase + 4u]),
@@ -634,7 +636,7 @@ fn dag_eval_clusters(
     let shadow_mode = (uniforms.pass_index & K_PASS_FLAG_SHADOW_PAIRS) != 0u;
     let force_lod0 = (uniforms.pass_index & K_PASS_FLAG_FORCE_LOD0) != 0u;
     let shadow_buckets = (uniforms.pass_index & K_PASS_FLAG_SHADOW_BUCKETS) != 0u;
-    let hzb_enabled = (uniforms.pass_index & K_PASS_FLAG_HZB_OCCLUSION) != 0u;
+    let hzb_enabled = (uniforms.pass_index & K_PASS_FLAG_HZB_OCCLUSION) != 0u && (inst.culling_flags & INSTANCE_SKIP_HZB) == 0u;
     let hzb_dilation_px = (uniforms.pass_index >> 8u) & 0xFFu;
     let mbase = inst_id * 8u;
     let group_base = dag_data[mbase + 2u];
@@ -918,7 +920,7 @@ fn dag_reseed_occluded(@builtin(global_invocation_id) gid: vec3<u32>) {
             let local_center = vec3<f32>(m.cone1.w, m.cone2.x, m.cone2.y);
             let world_center = (inst.world_matrix * vec4<f32>(local_center, 1.0)).xyz;
             let world_radius = m.cone2.z * max_scale;
-            let hzb_enabled = (uniforms.pass_index & K_PASS_FLAG_HZB_OCCLUSION) != 0u;
+            let hzb_enabled = (uniforms.pass_index & K_PASS_FLAG_HZB_OCCLUSION) != 0u && (inst.culling_flags & INSTANCE_SKIP_HZB) == 0u;
             let hzb_dilation_px = (uniforms.pass_index >> 8u) & 0xFFu;
 
             if (hzb_enabled && hzb_occluded_sphere(world_center, world_radius, hzb_dilation_px)) {

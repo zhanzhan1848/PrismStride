@@ -5641,12 +5641,13 @@ if(ENABLE_VULKAN OR (APPLE AND NOT IOS))
             "${CMAKE_CURRENT_BINARY_DIR}/StableClusterCompaction/GPUCullingPipeline.spv")
         set(STABLE_COMPACTION_WGSL
             "${CMAKE_SOURCE_DIR}/Engine/Graphics/Dawn/shaders/Nanite/GPUCullingPipeline.wgsl")
+        set(compile_culling "${CMAKE_SOURCE_DIR}/scripts/compile_culling_spv.py")
         add_custom_command(OUTPUT "${STABLE_COMPACTION_TEST_SPV}"
             COMMAND ${CMAKE_COMMAND} -E make_directory
                     "${CMAKE_CURRENT_BINARY_DIR}/StableClusterCompaction"
-            COMMAND "${Python3_EXECUTABLE}" "${compile_wgsl}" "${PRIMAL_NAGA}"
+            COMMAND "${Python3_EXECUTABLE}" "${compile_culling}" "${PRIMAL_NAGA}"
                     "${STABLE_COMPACTION_WGSL}" "${STABLE_COMPACTION_TEST_SPV}"
-            DEPENDS "${compile_wgsl}" "${STABLE_COMPACTION_WGSL}"
+            DEPENDS "${compile_culling}" "${STABLE_COMPACTION_WGSL}"
             VERBATIM)
         add_custom_target(StableClusterCompactionShader DEPENDS "${STABLE_COMPACTION_TEST_SPV}")
         add_dependencies(TestStableClusterCompaction StableClusterCompactionShader)

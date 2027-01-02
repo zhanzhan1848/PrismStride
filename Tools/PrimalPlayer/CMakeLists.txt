@@ -102,6 +102,7 @@ if(ENABLE_VULKAN AND NOT CMAKE_CROSSCOMPILING)
                 "${world_shader_dir}" --naga "${PRIMAL_NAGA}" --glslang "${PRIMAL_GLSLANG}"
         COMMAND "${CMAKE_COMMAND}" -E touch "${world_shader_dir}/built.stamp"
         DEPENDS "${CMAKE_SOURCE_DIR}/scripts/build_player_world_shaders.py"
+                "${CMAKE_SOURCE_DIR}/scripts/compile_culling_spv.py"
                 "${CMAKE_SOURCE_DIR}/scripts/build_surface_transport_spv.py"
                 "${CMAKE_SOURCE_DIR}/scripts/build_vulkan_tangent_frame_spv.py"
                 "${CMAKE_SOURCE_DIR}/scripts/build_builtin_scene_shaders.py"

@@ -2,6 +2,7 @@
 import subprocess
 import argparse
 import json
+import shutil
 from pathlib import Path
 from struct import pack_into, unpack_from
 
@@ -14,7 +15,7 @@ from check_player_window import fixture_env
 from report import capture, raw_bytes
 
 
-def fixture(root, case, cooker=None):
+def fixture(root, case, cooker=None, *, skinned=False):
     root.mkdir(parents=True)
     (root / 'grid.mesh').write_bytes(tile())
     (root / 'marker.mesh').write_bytes(quad(1)[:-52])
@@ -54,13 +55,21 @@ def fixture(root, case, cooker=None):
     scene += entity('panel', '0 0 0', binding)
     scene += entity('behind', '0 0 2', 'scl .25 .25 .25\nmesh "marker.mesh"')
     scene += entity('beside', '2.6 0 0', 'scl .25 .25 .25\nmesh "marker.mesh"')
+    if skinned:
+        # Keep the pose fixed so depth history is valid. The character and
+        # the static marker occupy the same occluded region in batch 1.
+        assets = Path(__file__).resolve().parents[1] / 'CharacterAnimation/fixtures'
+        for name in ('bar.mesh', 'bar.skel', 'bar.anims'):
+            shutil.copyfile(assets / name, root / name)
+        scene += entity('animated', '0 0 2', 'scl .15 .15 .15\nmesh "bar.mesh"\n'
+                        'animation "bar.skel" "bar.anims" 0 0 1')
     (root / 'test.primalrun').write_text(scene)
     world = root / 'test.primalworld'
     world.write_text('# primal-runtime-world v1\nproject hzb\nentry test\nscene test "test.primalrun"\n')
     return world
 
 
-def check(player, world, case, enabled, dag=False):
+def check(player, world, case, enabled, dag=False, *, skinned=False):
     root = world.parent / ('on' if enabled else 'off')
     root.mkdir()
     draw = root / 'draw'
@@ -92,11 +101,14 @@ def check(player, world, case, enabled, dag=False):
         active = 4 - sum(n for _, n, _, _ in commands(order['draw']))
         require(active == int(enabled and case == 'opaque'), 'Unexpected DAG pass 1 membership')
     else:
-        active = sum(n for _, n, _, _ in commands(order['draw-1'])) == 1
+        active = sum(n for _, n, _, _ in commands(order['draw-1'])) == 1 + int(skinned)
         require(active == (enabled and case == 'opaque'), 'Lost visible geometry through a cutout')
-        for i, ids in enumerate(((99999,), (100001,) if active else (100000, 100001))):
+        second = (100001,) if active else (100000, 100001)
+        if skinned:
+            second += (100002,)
+        for i, ids in enumerate(((99999,), second)):
             args = commands(order[f'draw-{i}'])
-            lookup = {(271, 369): 99999, (272, 370): 100000, (273, 370): 100001}
+            lookup = {(271, 369): 99999, (272, 370): 100000, (273, 370): 100001, (274, 371): 100002}
             words = tuple(lookup[unpack_from('<II', order[f'ids-{i}'], j * 8)] for j in range(len(ids)))
             require(sum(n for _, n, _, _ in args) == len(ids) and words == ids, f'Incorrect draw {i}: {args}, {words} in {root}')
     depth, = [r for r in meta['resources'] if r['name'] == 'depth' and r['pass'] == 'GI.GBuffer']
@@ -105,7 +117,7 @@ def check(player, world, case, enabled, dag=False):
     w, h = depth['width'], depth['height']
     center, = unpack_from('<f', data, 4 * (h // 2 * w + w // 2))
     require(0 < center < 1, f'Missing center geometry in {root}')
-    print('dag' if dag else 'batch', case, root.name, 'culled', int(active), 'center', center)
+    print('dag' if dag else 'skinned' if skinned else 'batch', case, root.name, 'culled', int(active), 'center', center)
     return data, center
 
 
@@ -125,3 +137,7 @@ if __name__ == '__main__':
         require(check(args.player.resolve(), world, case, True, dag=True) == reference,
                 f'Two-pass MAX-HZB changed {case} depth')
     require(depths['opaque'] < depths['masked'] == depths['alpha'] == depths['alpha-texture'], 'Cutouts should reveal the rear marker')
+    world = fixture(args.output.resolve() / 'skinned', 'opaque', skinned=True)
+    baseline = check(args.player.resolve(), world, 'opaque', False, skinned=True)
+    require(check(args.player.resolve(), world, 'opaque', True, skinned=True) == baseline,
+            'MAX-HZB changed depth in the mixed skinned batch')

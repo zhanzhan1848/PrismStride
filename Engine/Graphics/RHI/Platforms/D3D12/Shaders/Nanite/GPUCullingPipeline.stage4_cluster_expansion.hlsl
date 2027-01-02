@@ -93,32 +93,33 @@ struct _25
     uint _m3;
 };
 
-static const float4 _119[6] = { 0.0f.xxxx, 0.0f.xxxx, 0.0f.xxxx, 0.0f.xxxx, 0.0f.xxxx, 0.0f.xxxx };
-static const _25 _265 = { 0u, 0u, 0u, 0u };
-static const _25 _923 = { 0u, 0u, 0u, 0u };
-static const _25 _1017 = { 0u, 0u, 0u, 0u };
+static const float4 _123[6] = { 0.0f.xxxx, 0.0f.xxxx, 0.0f.xxxx, 0.0f.xxxx, 0.0f.xxxx, 0.0f.xxxx };
+static const _25 _268 = { 0u, 0u, 0u, 0u };
+static const _25 _925 = { 0u, 0u, 0u, 0u };
 static const _25 _1019 = { 0u, 0u, 0u, 0u };
-static const _25 _1024 = { 0u, 0u, 0u, 0u };
-static const _25 _1123 = { 0u, 0u, 0u, 0u };
-static const _25 _1173 = { 0u, 0u, 0u, 0u };
-static const _25 _1177 = { 0u, 0u, 0u, 0u };
-static const uint _2963[5] = { 24u, 48u, 96u, 192u, 384u };
+static const _25 _1021 = { 0u, 0u, 0u, 0u };
+static const _25 _1026 = { 0u, 0u, 0u, 0u };
+static const _25 _1125 = { 0u, 0u, 0u, 0u };
+static const _25 _1175 = { 0u, 0u, 0u, 0u };
+static const _25 _1179 = { 0u, 0u, 0u, 0u };
+static const uint _2186[320] = { 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u };
+static const uint _2976[5] = { 24u, 48u, 96u, 192u, 384u };
 
-ByteAddressBuffer _39 : register(t0, space0);
-RWByteAddressBuffer _42 : register(u1, space0);
-cbuffer _46_45 : register(b2, space0)
+ByteAddressBuffer _41 : register(t0, space0);
+RWByteAddressBuffer _44 : register(u1, space0);
+cbuffer _48_47 : register(b2, space0)
 {
-    _13 _45_m0 : packoffset(c0);
+    _13 _47_m0 : packoffset(c0);
 };
 
-ByteAddressBuffer _48 : register(t3, space0);
-RWByteAddressBuffer _51 : register(u4, space0);
-RWByteAddressBuffer _54 : register(u5, space0);
-RWByteAddressBuffer _57 : register(u6, space0);
-RWByteAddressBuffer _60 : register(u7, space0);
-RWByteAddressBuffer _65 : register(u9, space0);
-ByteAddressBuffer _68 : register(t11, space0);
-Texture2D<float4> _63 : register(t8, space0);
+ByteAddressBuffer _50 : register(t3, space0);
+RWByteAddressBuffer _53 : register(u4, space0);
+RWByteAddressBuffer _56 : register(u5, space0);
+RWByteAddressBuffer _59 : register(u6, space0);
+RWByteAddressBuffer _62 : register(u7, space0);
+RWByteAddressBuffer _67 : register(u9, space0);
+ByteAddressBuffer _70 : register(t11, space0);
+Texture2D<float4> _65 : register(t8, space0);
 
 static uint3 gl_GlobalInvocationID;
 struct SPIRV_Cross_Input
@@ -126,347 +127,330 @@ struct SPIRV_Cross_Input
     uint3 gl_GlobalInvocationID : SV_DispatchThreadID;
 };
 
-uint _471(uint _472, uint _473)
+groupshared uint _73[320];
+
+uint _474(uint _475, uint _476)
 {
-    bool _475 = _473 == 0u;
-    uint _476 = _475 ? 1u : _473;
-    uint _477 = _472 / _476;
-    return _477;
+    bool _478 = _476 == 0u;
+    uint _479 = _478 ? 1u : _476;
+    uint _480 = _475 / _479;
+    return _480;
 }
 
-_25 _259(uint _258)
+_25 _262(uint _261)
 {
-    _25 _263 = _265;
-    uint _267 = _258 * 4u;
-    uint _268 = _267 + 0u;
-    uint _270 = _42.Load(_268 * 4 + 0);
-    _263._m0 = _270;
-    uint _272 = _267 + 1u;
-    uint _274 = _42.Load(_272 * 4 + 0);
-    _263._m1 = _274;
-    uint _276 = _267 + 2u;
-    uint _278 = _42.Load(_276 * 4 + 0);
-    _263._m2 = _278;
-    uint _280 = _267 + 3u;
-    uint _282 = _42.Load(_280 * 4 + 0);
-    _263._m3 = _282;
-    return _263;
+    _25 _266 = _268;
+    uint _270 = _261 * 4u;
+    uint _271 = _270 + 0u;
+    uint _273 = _44.Load(_271 * 4 + 0);
+    _266._m0 = _273;
+    uint _275 = _270 + 1u;
+    uint _277 = _44.Load(_275 * 4 + 0);
+    _266._m1 = _277;
+    uint _279 = _270 + 2u;
+    uint _281 = _44.Load(_279 * 4 + 0);
+    _266._m2 = _281;
+    uint _283 = _270 + 3u;
+    uint _285 = _44.Load(_283 * 4 + 0);
+    _266._m3 = _285;
+    return _266;
 }
 
-uint _239(uint _238)
+uint _243(uint _242)
 {
-    bool _245 = _238 <= 8u;
-    if (_245)
+    bool _248 = _242 <= 8u;
+    if (_248)
     {
         return 0u;
     }
-    bool _248 = _238 <= 16u;
-    if (_248)
+    bool _251 = _242 <= 16u;
+    if (_251)
     {
         return 1u;
     }
-    bool _251 = _238 <= 32u;
-    if (_251)
+    bool _254 = _242 <= 32u;
+    if (_254)
     {
         return 2u;
     }
-    bool _254 = _238 <= 64u;
-    if (_254)
+    bool _257 = _242 <= 64u;
+    if (_257)
     {
         return 3u;
     }
     return 4u;
 }
 
-float4 _449(float4x4 _447, float4 _448)
+float4 _452(float4x4 _450, float4 _451)
 {
-    float4 _453 = abs(_447[0]);
-    float4 _455 = _453 * _448.x;
-    float4 _457 = abs(_447[1]);
-    float4 _459 = _457 * _448.y;
-    float4 _460 = _455 + _459;
-    float4 _462 = abs(_447[2]);
-    float4 _464 = _462 * _448.z;
-    float4 _465 = _460 + _464;
-    float4 _467 = abs(_447[3]);
-    float4 _469 = _467 * _448.w;
-    float4 _470 = _465 + _469;
-    return _470;
+    float4 _456 = abs(_450[0]);
+    float4 _458 = _456 * _451.x;
+    float4 _460 = abs(_450[1]);
+    float4 _462 = _460 * _451.y;
+    float4 _463 = _458 + _462;
+    float4 _465 = abs(_450[2]);
+    float4 _467 = _465 * _451.z;
+    float4 _468 = _463 + _467;
+    float4 _470 = abs(_450[3]);
+    float4 _472 = _470 * _451.w;
+    float4 _473 = _468 + _472;
+    return _473;
 }
 
-void _358(uint _350, uint _351, uint _352, uint _353, uint _354, uint _355, float3 _356, float _357)
+void _361(uint _353, uint _354, uint _355, uint _356, uint _357, uint _358, float3 _359, float _360)
 {
-    uint _364 = _350 * 12u;
-    uint _365 = _364 + 0u;
-    _51.Store(_365 * 4 + 0, _351);
-    uint _367 = _364 + 1u;
-    _51.Store(_367 * 4 + 0, _352);
-    uint _369 = _364 + 2u;
-    _51.Store(_369 * 4 + 0, _353);
-    uint _371 = _364 + 3u;
-    _51.Store(_371 * 4 + 0, _354);
-    uint _373 = _364 + 4u;
-    _51.Store(_373 * 4 + 0, _355);
-    uint _375 = _364 + 5u;
-    uint _377 = asuint(_356.x);
-    _51.Store(_375 * 4 + 0, _377);
-    uint _379 = _364 + 6u;
-    uint _381 = asuint(_356.y);
-    _51.Store(_379 * 4 + 0, _381);
-    uint _383 = _364 + 7u;
-    uint _385 = asuint(_356.z);
-    _51.Store(_383 * 4 + 0, _385);
-    uint _387 = _364 + 8u;
-    _51.Store(_387 * 4 + 0, asuint(_357));
+    uint _367 = _353 * 12u;
+    uint _368 = _367 + 0u;
+    _53.Store(_368 * 4 + 0, _354);
+    uint _370 = _367 + 1u;
+    _53.Store(_370 * 4 + 0, _355);
+    uint _372 = _367 + 2u;
+    _53.Store(_372 * 4 + 0, _356);
+    uint _374 = _367 + 3u;
+    _53.Store(_374 * 4 + 0, _357);
+    uint _376 = _367 + 4u;
+    _53.Store(_376 * 4 + 0, _358);
+    uint _378 = _367 + 5u;
+    uint _380 = asuint(_359.x);
+    _53.Store(_378 * 4 + 0, _380);
+    uint _382 = _367 + 6u;
+    uint _384 = asuint(_359.y);
+    _53.Store(_382 * 4 + 0, _384);
+    uint _386 = _367 + 7u;
+    uint _388 = asuint(_359.z);
+    _53.Store(_386 * 4 + 0, _388);
+    uint _390 = _367 + 8u;
+    _53.Store(_390 * 4 + 0, asuint(_360));
 }
 
-void _480(uint3 _479)
+void _483(uint3 _482)
 {
-    bool _518 = false;
-    uint _512 = 0u;
-    uint _493 = 0u;
     bool _522 = false;
-    bool _516 = false;
-    float _510 = 0.0f;
-    bool _502 = false;
-    uint _496 = 0u;
-    uint _492 = 0u;
+    uint _516 = 0u;
+    uint _497 = 0u;
+    bool _526 = false;
     bool _520 = false;
-    bool _514 = false;
-    float3 _507 = 0.0f.xxx;
+    float _514 = 0.0f;
+    bool _506 = false;
     uint _500 = 0u;
-    uint _495 = 0u;
-    uint2 _549 = uint2(4294967295u, 4294967295u);
-    uint2 _596 = uint2(4294967295u, 4294967295u);
-    uint2 _660 = uint2(4294967295u, 4294967295u);
-    uint _528 = _45_m0._m23;
-    bool _529 = _528 != 0u;
-    uint _532 = _45_m0._m13;
-    uint _533 = min(_532, 100000u);
-    _493 = _533;
-    if (_529)
+    uint _496 = 0u;
+    bool _524 = false;
+    bool _518 = false;
+    float3 _511 = 0.0f.xxx;
+    uint _504 = 0u;
+    uint _499 = 0u;
+    uint2 _553 = uint2(4294967295u, 4294967295u);
+    uint2 _600 = uint2(4294967295u, 4294967295u);
+    uint2 _664 = uint2(4294967295u, 4294967295u);
+    uint _532 = _47_m0._m23;
+    bool _533 = _532 != 0u;
+    uint _536 = _47_m0._m13;
+    uint _537 = min(_536, 100000u);
+    _497 = _537;
+    if (_533)
     {
-        uint _540 = _45_m0._m14;
-        bool _541 = _479.x >= _540;
-        if (_541)
+        uint _544 = _47_m0._m14;
+        bool _545 = _482.x >= _544;
+        if (_545)
         {
             return;
         }
-        _496 = _493;
+        _500 = _497;
         for (;;)
         {
-            bool2 _552 = bool2(uint2(0u, 0u).x == _549.x, uint2(0u, 0u).y == _549.y);
-            bool _553 = all(_552);
-            if (_553)
+            bool2 _556 = bool2(uint2(0u, 0u).x == _553.x, uint2(0u, 0u).y == _553.y);
+            bool _557 = all(_556);
+            if (_557)
             {
                 break;
             }
-            uint _555 = _549.y;
-            bool _556 = _555 == 0u;
-            uint _557 = uint(_556);
-            uint2 _558 = uint2(_557, 1u);
-            uint2 _559 = _549 - _558;
-            _549 = _559;
-            uint _561 = _492 + 1u;
-            bool _563 = _561 < _496;
-            if (!_563)
+            uint _559 = _553.y;
+            bool _560 = _559 == 0u;
+            uint _561 = uint(_560);
+            uint2 _562 = uint2(_561, 1u);
+            uint2 _563 = _553 - _562;
+            _553 = _563;
+            uint _565 = _496 + 1u;
+            bool _567 = _565 < _500;
+            if (!_567)
             {
                 break;
             }
-            uint _570 = _492 + _496;
-            uint _571 = _471(_570, 2u);
-            uint _574 = _39.Load(_571 * 192 + 136);
-            bool _576 = _574 <= _479.x;
-            if (_576)
+            uint _574 = _496 + _500;
+            uint _575 = _474(_574, 2u);
+            uint _578 = _41.Load(_575 * 192 + 136);
+            bool _580 = _578 <= _482.x;
+            if (_580)
             {
-                _492 = _571;
+                _496 = _575;
             }
             else
             {
-                _496 = _571;
+                _500 = _575;
             }
             continue;
         }
-        uint _581 = _492 + 1u;
-        _493 = _581;
-        _495 = _479.x;
+        uint _585 = _496 + 1u;
+        _497 = _585;
+        _499 = _482.x;
     }
     else
     {
-        bool _584 = _479.x != 0u;
-        if (_584)
+        bool _588 = _482.x != 0u;
+        if (_588)
         {
             return;
         }
     }
-    uint _589 = _45_m0._m15;
-    bool _590 = _589 != 0u;
-    uint _498 = _492;
+    uint _593 = _47_m0._m15;
+    bool _594 = _593 != 0u;
+    uint _502 = _496;
     for (;;)
     {
-        bool2 _599 = bool2(uint2(0u, 0u).x == _596.x, uint2(0u, 0u).y == _596.y);
-        bool _600 = all(_599);
-        if (_600)
+        bool2 _603 = bool2(uint2(0u, 0u).x == _600.x, uint2(0u, 0u).y == _600.y);
+        bool _604 = all(_603);
+        if (_604)
         {
             break;
         }
-        uint _602 = _596.y;
-        bool _603 = _602 == 0u;
-        uint _604 = uint(_603);
-        uint2 _605 = uint2(_604, 1u);
-        uint2 _606 = _596 - _605;
-        _596 = _606;
-        bool _609 = _498 < _493;
-        if (!_609)
+        uint _606 = _600.y;
+        bool _607 = _606 == 0u;
+        uint _608 = uint(_607);
+        uint2 _609 = uint2(_608, 1u);
+        uint2 _610 = _600 - _609;
+        _600 = _610;
+        bool _613 = _502 < _497;
+        if (!_613)
         {
             break;
         }
-        bool _614 = !_590;
-        if (_614)
+        bool _618 = !_594;
+        if (_618)
         {
-            _25 _618 = _259(_498);
-            uint _619 = _618._m0;
-            bool _620 = _619 == 0u;
-            if (_620)
+            _25 _622 = _262(_502);
+            uint _623 = _622._m0;
+            bool _624 = _623 == 0u;
+            if (_624)
             {
-                uint _862 = _498;
-                uint _863 = _862 + 1u;
-                _498 = _863;
+                uint _871 = _502;
+                uint _872 = _871 + 1u;
+                _502 = _872;
                 continue;
             }
         }
-        _8 _625;
-        _625._m0 = asfloat(uint4x4(_39.Load4(_498 * 192 + 0), _39.Load4(_498 * 192 + 16), _39.Load4(_498 * 192 + 32), _39.Load4(_498 * 192 + 48)));
-        _625._m1 = asfloat(uint4x4(_39.Load4(_498 * 192 + 64), _39.Load4(_498 * 192 + 80), _39.Load4(_498 * 192 + 96), _39.Load4(_498 * 192 + 112)));
-        _625._m2 = _39.Load4(_498 * 192 + 128);
-        _625._m3 = _39.Load4(_498 * 192 + 144);
-        _625._m4 = asfloat(_39.Load(_498 * 192 + 160));
-        _625._m5 = asfloat(_39.Load(_498 * 192 + 164));
-        _625._m6 = asfloat(_39.Load(_498 * 192 + 168));
-        _625._m7 = _39.Load(_498 * 192 + 172);
-        _625._m8 = asfloat(_39.Load(_498 * 192 + 176));
-        _625._m9 = _39.Load(_498 * 192 + 180);
-        _625._m10 = _39.Load(_498 * 192 + 184);
-        _625._m11 = _39.Load(_498 * 192 + 188);
-        _500 = 0u;
-        bool _626 = !_590;
-        if (_626)
+        _8 _629;
+        _629._m0 = asfloat(uint4x4(_41.Load4(_502 * 192 + 0), _41.Load4(_502 * 192 + 16), _41.Load4(_502 * 192 + 32), _41.Load4(_502 * 192 + 48)));
+        _629._m1 = asfloat(uint4x4(_41.Load4(_502 * 192 + 64), _41.Load4(_502 * 192 + 80), _41.Load4(_502 * 192 + 96), _41.Load4(_502 * 192 + 112)));
+        _629._m2 = _41.Load4(_502 * 192 + 128);
+        _629._m3 = _41.Load4(_502 * 192 + 144);
+        _629._m4 = asfloat(_41.Load(_502 * 192 + 160));
+        _629._m5 = asfloat(_41.Load(_502 * 192 + 164));
+        _629._m6 = asfloat(_41.Load(_502 * 192 + 168));
+        _629._m7 = _41.Load(_502 * 192 + 172);
+        _629._m8 = asfloat(_41.Load(_502 * 192 + 176));
+        _629._m9 = _41.Load(_502 * 192 + 180);
+        _629._m10 = _41.Load(_502 * 192 + 184);
+        _629._m11 = _41.Load(_502 * 192 + 188);
+        _504 = 0u;
+        bool _630 = !_594;
+        if (_630)
         {
-            _25 _630 = _259(_498);
-            uint _631 = _630._m2;
-            _500 = _631;
+            _25 _634 = _262(_502);
+            uint _635 = _634._m2;
+            _504 = _635;
         }
-        uint4 _632 = _625._m2;
-        uint _633 = _632.w;
-        uint4 _634 = _625._m3;
-        uint _635 = _634.x;
-        uint _637 = _45_m0._m14;
-        bool _638 = _635 > _637;
-        bool _639 = !_638;
-        if (_639)
+        uint4 _636 = _629._m2;
+        uint _637 = _636.w;
+        uint4 _638 = _629._m3;
+        uint _639 = _638.x;
+        uint _641 = _47_m0._m14;
+        bool _642 = _639 > _641;
+        bool _643 = !_642;
+        if (_643)
         {
-            uint _644 = _45_m0._m14;
-            uint _645 = _644 - _635;
-            bool _646 = _633 > _645;
-            _502 = _646;
+            uint _648 = _47_m0._m14;
+            uint _649 = _648 - _639;
+            bool _650 = _637 > _649;
+            _506 = _650;
         }
         else
         {
-            _502 = true;
+            _506 = true;
         }
-        if (_502)
+        if (_506)
         {
-            uint _862 = _498;
-            uint _863 = _862 + 1u;
-            _498 = _863;
+            uint _871 = _502;
+            uint _872 = _871 + 1u;
+            _502 = _872;
             continue;
         }
-        uint _651 = _529 ? _479.x : _635;
-        uint _652 = _635 + _633;
-        uint _654 = _479.x + 1u;
-        uint _655 = _529 ? _654 : _652;
-        uint _505 = _651;
+        uint _655 = _533 ? _482.x : _639;
+        uint _656 = _639 + _637;
+        uint _658 = _482.x + 1u;
+        uint _659 = _533 ? _658 : _656;
+        uint _509 = _655;
         for (;;)
         {
-            bool2 _663 = bool2(uint2(0u, 0u).x == _660.x, uint2(0u, 0u).y == _660.y);
-            bool _664 = all(_663);
-            if (_664)
+            bool2 _667 = bool2(uint2(0u, 0u).x == _664.x, uint2(0u, 0u).y == _664.y);
+            bool _668 = all(_667);
+            if (_668)
             {
                 break;
             }
-            uint _666 = _660.y;
-            bool _667 = _666 == 0u;
-            uint _668 = uint(_667);
-            uint2 _669 = uint2(_668, 1u);
-            uint2 _670 = _660 - _669;
-            _660 = _670;
-            bool _672 = _505 < _655;
-            if (!_672)
+            uint _670 = _664.y;
+            bool _671 = _670 == 0u;
+            uint _672 = uint(_671);
+            uint2 _673 = uint2(_672, 1u);
+            uint2 _674 = _664 - _673;
+            _664 = _674;
+            bool _676 = _509 < _659;
+            if (!_676)
             {
                 break;
             }
-            float _677 = _625._m4;
-            float _678 = _625._m5;
-            float _679 = _625._m6;
-            float3 _680 = float3(_677, _678, _679);
-            _507 = _680;
-            float _681 = _625._m8;
-            _510 = _681;
-            _512 = 4u;
-            uint4 _682 = _625._m3;
-            uint _683 = _682.y;
-            uint _685 = _505 - _635;
-            uint _686 = _683 + _685;
-            uint _689 = _45_m0._m18;
-            bool _690 = _686 < _689;
-            if (_690)
+            float _681 = _629._m4;
+            float _682 = _629._m5;
+            float _683 = _629._m6;
+            float3 _684 = float3(_681, _682, _683);
+            _511 = _684;
+            float _685 = _629._m8;
+            _514 = _685;
+            _516 = 4u;
+            uint4 _686 = _629._m3;
+            uint _687 = _686.y;
+            uint _689 = _509 - _639;
+            uint _690 = _687 + _689;
+            uint _693 = _47_m0._m18;
+            bool _694 = _690 < _693;
+            if (_694)
             {
-                _9 _695;
-                _695._m0 = _68.Load4(_686 * 64 + 0);
-                _695._m1 = asfloat(_68.Load4(_686 * 64 + 16));
-                _695._m2 = asfloat(_68.Load4(_686 * 64 + 32));
-                _695._m3 = asfloat(_68.Load4(_686 * 64 + 48));
-                uint4 _696 = _695._m0;
-                uint _697 = _696.w;
-                uint _698 = _239(_697);
-                _512 = _698;
-                float4 _699 = _695._m2;
-                float _700 = _699.w;
-                float4 _701 = _695._m3;
-                float _702 = _701.x;
-                float4 _703 = _695._m3;
-                float _704 = _703.y;
-                float3 _705 = float3(_700, _702, _704);
-                float4 _706 = _695._m3;
-                float _707 = _706.z;
-                float4x4 _708 = _625._m0;
-                float4 _709 = float4(_705, 1.0f);
-                float4 _710 = mul(_709, _708);
-                float4 _711 = _695._m3;
-                float _712 = _711.w;
-                if (_529)
+                _9 _699;
+                _699._m0 = _70.Load4(_690 * 64 + 0);
+                _699._m1 = asfloat(_70.Load4(_690 * 64 + 16));
+                _699._m2 = asfloat(_70.Load4(_690 * 64 + 32));
+                _699._m3 = asfloat(_70.Load4(_690 * 64 + 48));
+                uint4 _700 = _699._m0;
+                uint _701 = _700.w;
+                uint _702 = _243(_701);
+                _516 = _702;
+                float4 _703 = _699._m2;
+                float _704 = _703.w;
+                float4 _705 = _699._m3;
+                float _706 = _705.x;
+                float4 _707 = _699._m3;
+                float _708 = _707.y;
+                float3 _709 = float3(_704, _706, _708);
+                float4 _710 = _699._m3;
+                float _711 = _710.z;
+                float4x4 _712 = _629._m0;
+                float4 _713 = float4(_709, 1.0f);
+                float4 _714 = mul(_713, _712);
+                float4 _715 = _699._m3;
+                float _716 = _715.w;
+                if (_533)
                 {
-                    bool _716 = !_590;
-                    _514 = _716;
-                }
-                else
-                {
-                    _514 = false;
-                }
-                if (_514)
-                {
-                    float _724 = _45_m0._m24;
-                    bool _725 = _724 > 0.0f;
-                    _516 = _725;
-                }
-                else
-                {
-                    _516 = false;
-                }
-                if (_516)
-                {
-                    bool _730 = _712 > 0.0f;
-                    _518 = _730;
+                    bool _720 = !_594;
+                    _518 = _720;
                 }
                 else
                 {
@@ -474,146 +458,169 @@ void _480(uint3 _479)
                 }
                 if (_518)
                 {
-                    float4x4 _736 = _45_m0._m1;
-                    float4x4 _738 = _45_m0._m0;
-                    float4 _739 = mul(_710, _738);
-                    float4 _740 = mul(_739, _736);
-                    float4x4 _742 = _45_m0._m2;
-                    float4x4 _743 = _625._m0;
-                    float4x4 _744 = mul(_743, _742);
-                    float4x4 _745 = transpose(_744);
-                    float4x4 _746 = _625._m0;
-                    float3 _747 = abs(_705);
-                    float3 _748 = _712.xxx;
-                    float3 _749 = _747 + _748;
-                    float4 _750 = float4(_749, 1.0f);
-                    float4 _751 = _449(_746, _750);
-                    float4x4 _753 = _45_m0._m0;
-                    float4 _754 = _449(_753, _751);
-                    float4x4 _756 = _45_m0._m1;
-                    float4 _757 = _449(_756, _754);
-                    float4 _758 = _757 * 3.814697265625e-06f;
-                    float4 _759 = _745[3];
-                    float3 _760 = _759.xyz;
-                    float _761 = length(_760);
-                    float _762 = _712 * _761;
-                    float _763 = _758.w;
-                    float _764 = _762 + _763;
-                    float4 _765 = _745[0];
-                    float3 _766 = _765.xyz;
-                    float _767 = length(_766);
-                    float4 _768 = _745[1];
-                    float3 _769 = _768.xyz;
-                    float _770 = length(_769);
-                    float2 _771 = float2(_767, _770);
-                    float2 _772 = _771 * _712;
-                    float2 _773 = _758.xy;
-                    float2 _774 = _772 + _773;
-                    float _776 = _45_m0._m24;
-                    float _779 = _45_m0._m25;
-                    float2 _780 = float2(_776, _779);
-                    float _781 = _740.w;
-                    bool _782 = _781 > _764;
-                    if (_782)
-                    {
-                        float2 _786 = _740.xy;
-                        float2 _787 = abs(_786);
-                        float _788 = _740.w;
-                        float _789 = _788 + _764;
-                        float2 _790 = _780 * _789;
-                        float2 _791 = _790 + _774;
-                        bool2 _792 = bool2(_787.x > _791.x, _787.y > _791.y);
-                        bool _793 = any(_792);
-                        _520 = _793;
-                    }
-                    else
-                    {
-                        _520 = false;
-                    }
-                    if (_520)
-                    {
-                        uint _860 = _505;
-                        uint _861 = _860 + 1u;
-                        _505 = _861;
-                        continue;
-                    }
+                    float _728 = _47_m0._m24;
+                    bool _729 = _728 > 0.0f;
+                    _520 = _729;
                 }
-                float3 _797 = _710.xyz;
-                _507 = _797;
-                float4x4 _798 = _625._m0;
-                float4 _799 = _798[0];
-                float3 _800 = _799.xyz;
-                float _801 = length(_800);
-                float4x4 _802 = _625._m0;
-                float4 _803 = _802[1];
-                float3 _804 = _803.xyz;
-                float _805 = length(_804);
-                float4x4 _806 = _625._m0;
-                float4 _807 = _806[2];
-                float3 _808 = _807.xyz;
-                float _809 = length(_808);
-                float _810 = max(_801, _805);
-                float _811 = max(_810, _809);
-                float _812 = _707 * _811;
-                _510 = _812;
-            }
-            _522 = true;
-            bool _813 = !_590;
-            if (_813)
-            {
-                float4x4 _817 = _45_m0._m0;
-                float4 _819 = float4(_507, 1.0f);
-                float4 _820 = mul(_819, _817);
-                float _821 = _820.z;
-                float _824 = _45_m0._m19;
-                float _825 = _821 * _824;
-                float _827 = _45_m0._m5;
-                float _829 = _827 + _510;
-                bool _830 = _825 > _829;
-                if (_830)
+                else
+                {
+                    _520 = false;
+                }
+                if (_520)
+                {
+                    bool _734 = _716 > 0.0f;
+                    _522 = _734;
+                }
+                else
                 {
                     _522 = false;
                 }
-            }
-            if (_522)
-            {
-                uint _838 = _45_m0._m14;
-                bool _839 = _495 >= _838;
-                if (_839)
+                if (_522)
                 {
-                    uint _860 = _505;
-                    uint _861 = _860 + 1u;
-                    _505 = _861;
+                    float4x4 _740 = _47_m0._m1;
+                    float4x4 _742 = _47_m0._m0;
+                    float4 _743 = mul(_714, _742);
+                    float4 _744 = mul(_743, _740);
+                    float4x4 _746 = _47_m0._m2;
+                    float4x4 _747 = _629._m0;
+                    float4x4 _748 = mul(_747, _746);
+                    float4x4 _749 = transpose(_748);
+                    float4x4 _750 = _629._m0;
+                    float3 _751 = abs(_709);
+                    float3 _752 = _716.xxx;
+                    float3 _753 = _751 + _752;
+                    float4 _754 = float4(_753, 1.0f);
+                    float4 _755 = _452(_750, _754);
+                    float4x4 _757 = _47_m0._m0;
+                    float4 _758 = _452(_757, _755);
+                    float4x4 _760 = _47_m0._m1;
+                    float4 _761 = _452(_760, _758);
+                    float4 _762 = _761 * 3.814697265625e-06f;
+                    float4 _763 = _749[3];
+                    float3 _764 = _763.xyz;
+                    float _765 = length(_764);
+                    float _766 = _716 * _765;
+                    float _767 = _762.w;
+                    float _768 = _766 + _767;
+                    float4 _769 = _749[0];
+                    float3 _770 = _769.xyz;
+                    float _771 = length(_770);
+                    float4 _772 = _749[1];
+                    float3 _773 = _772.xyz;
+                    float _774 = length(_773);
+                    float2 _775 = float2(_771, _774);
+                    float2 _776 = _775 * _716;
+                    float2 _777 = _762.xy;
+                    float2 _778 = _776 + _777;
+                    float _780 = _47_m0._m24;
+                    float _783 = _47_m0._m25;
+                    float2 _784 = float2(_780, _783);
+                    float _785 = _744.w;
+                    bool _786 = _785 > _768;
+                    if (_786)
+                    {
+                        float2 _790 = _744.xy;
+                        float2 _791 = abs(_790);
+                        float _792 = _744.w;
+                        float _793 = _792 + _768;
+                        float2 _794 = _784 * _793;
+                        float2 _795 = _794 + _778;
+                        bool2 _796 = bool2(_791.x > _795.x, _791.y > _795.y);
+                        bool _797 = any(_796);
+                        _524 = _797;
+                    }
+                    else
+                    {
+                        _524 = false;
+                    }
+                    if (_524)
+                    {
+                        uint _869 = _509;
+                        uint _870 = _869 + 1u;
+                        _509 = _870;
+                        continue;
+                    }
+                }
+                float3 _801 = _714.xyz;
+                _511 = _801;
+                float4x4 _802 = _629._m0;
+                float4 _803 = _802[0];
+                float3 _804 = _803.xyz;
+                float _805 = length(_804);
+                float4x4 _806 = _629._m0;
+                float4 _807 = _806[1];
+                float3 _808 = _807.xyz;
+                float _809 = length(_808);
+                float4x4 _810 = _629._m0;
+                float4 _811 = _810[2];
+                float3 _812 = _811.xyz;
+                float _813 = length(_812);
+                float _814 = max(_805, _809);
+                float _815 = max(_814, _813);
+                float _816 = _711 * _815;
+                _514 = _816;
+            }
+            _526 = true;
+            bool _817 = !_594;
+            if (_817)
+            {
+                float4x4 _821 = _47_m0._m0;
+                float4 _823 = float4(_511, 1.0f);
+                float4 _824 = mul(_823, _821);
+                float _825 = _824.z;
+                float _828 = _47_m0._m19;
+                float _829 = _825 * _828;
+                float _831 = _47_m0._m5;
+                float _833 = _831 + _514;
+                bool _834 = _829 > _833;
+                if (_834)
+                {
+                    _526 = false;
+                }
+            }
+            if (_526)
+            {
+                uint _842 = _47_m0._m14;
+                bool _843 = _499 >= _842;
+                if (_843)
+                {
+                    uint _869 = _509;
+                    uint _870 = _869 + 1u;
+                    _509 = _870;
                     continue;
                 }
-                uint4 _844 = _625._m3;
-                uint _845 = _844.w;
-                uint _846 = _529 ? _845 : _498;
-                uint _849 = _45_m0._m6;
-                _358(_495, 1u, _686, _846, _500, _849, _507, _510);
-                uint _854 = _495 * 12u;
-                uint _855 = _854 + 10u;
-                _51.Store(_855 * 4 + 0, _512);
-                uint _859 = _495 + 1u;
-                _495 = _859;
+                uint4 _848 = _629._m3;
+                uint _849 = _848.w;
+                uint _850 = _533 ? _849 : _502;
+                uint _853 = _47_m0._m6;
+                _361(_499, 1u, _690, _850, _504, _853, _511, _514);
+                uint _858 = _499 * 12u;
+                uint _859 = _858 + 10u;
+                _53.Store(_859 * 4 + 0, _516);
+                uint _863 = _499 * 12u;
+                uint _864 = _863 + 11u;
+                uint _865 = _629._m9;
+                _53.Store(_864 * 4 + 0, _865);
+                uint _868 = _499 + 1u;
+                _499 = _868;
             }
-            uint _860 = _505;
-            uint _861 = _860 + 1u;
-            _505 = _861;
+            uint _869 = _509;
+            uint _870 = _869 + 1u;
+            _509 = _870;
             continue;
         }
-        uint _862 = _498;
-        uint _863 = _862 + 1u;
-        _498 = _863;
+        uint _871 = _502;
+        uint _872 = _871 + 1u;
+        _502 = _872;
         continue;
     }
-    bool _865 = _479.x == 0u;
-    if (_865)
+    bool _874 = _482.x == 0u;
+    if (_874)
     {
-        uint _871 = _45_m0._m14;
-        uint _872 = _529 ? _871 : _495;
-        uint _3189;
-        _65.InterlockedExchange(0, _872, _3189);
+        uint _880 = _47_m0._m14;
+        uint _881 = _533 ? _880 : _499;
+        uint _3203;
+        _67.InterlockedExchange(0, _881, _3203);
         return;
     }
     else
@@ -622,68 +629,68 @@ void _480(uint3 _479)
     }
 }
 
-uint _393(uint _391, uint _392)
+uint _396(uint _394, uint _395)
 {
-    uint _397 = 0u;
-    uint _398 = 0u;
-    uint2 _405 = uint2(4294967295u, 4294967295u);
-    _398 = _392;
+    uint _400 = 0u;
+    uint _401 = 0u;
+    uint2 _408 = uint2(4294967295u, 4294967295u);
+    _401 = _395;
     for (;;)
     {
-        bool2 _408 = bool2(uint2(0u, 0u).x == _405.x, uint2(0u, 0u).y == _405.y);
-        bool _409 = all(_408);
-        if (_409)
+        bool2 _411 = bool2(uint2(0u, 0u).x == _408.x, uint2(0u, 0u).y == _408.y);
+        bool _412 = all(_411);
+        if (_412)
         {
             break;
         }
-        uint _411 = _405.y;
-        bool _412 = _411 == 0u;
-        uint _413 = uint(_412);
-        uint2 _414 = uint2(_413, 1u);
-        uint2 _415 = _405 - _414;
-        _405 = _415;
-        bool _418 = _397 < _398;
-        if (!_418)
+        uint _414 = _408.y;
+        bool _415 = _414 == 0u;
+        uint _416 = uint(_415);
+        uint2 _417 = uint2(_416, 1u);
+        uint2 _418 = _408 - _417;
+        _408 = _418;
+        bool _421 = _400 < _401;
+        if (!_421)
         {
             break;
         }
-        uint _426 = _398 - _397;
-        uint _427 = _426 >> 1u;
-        uint _428 = _397 + _427;
-        _8 _431;
-        _431._m0 = asfloat(uint4x4(_39.Load4(_428 * 192 + 0), _39.Load4(_428 * 192 + 16), _39.Load4(_428 * 192 + 32), _39.Load4(_428 * 192 + 48)));
-        _431._m1 = asfloat(uint4x4(_39.Load4(_428 * 192 + 64), _39.Load4(_428 * 192 + 80), _39.Load4(_428 * 192 + 96), _39.Load4(_428 * 192 + 112)));
-        _431._m2 = _39.Load4(_428 * 192 + 128);
-        _431._m3 = _39.Load4(_428 * 192 + 144);
-        _431._m4 = asfloat(_39.Load(_428 * 192 + 160));
-        _431._m5 = asfloat(_39.Load(_428 * 192 + 164));
-        _431._m6 = asfloat(_39.Load(_428 * 192 + 168));
-        _431._m7 = _39.Load(_428 * 192 + 172);
-        _431._m8 = asfloat(_39.Load(_428 * 192 + 176));
-        _431._m9 = _39.Load(_428 * 192 + 180);
-        _431._m10 = _39.Load(_428 * 192 + 184);
-        _431._m11 = _39.Load(_428 * 192 + 188);
-        uint4 _432 = _431._m2;
-        uint _433 = _432.z;
-        uint4 _434 = _431._m2;
-        uint _435 = _434.w;
-        bool _436 = _391 < _433;
-        if (_436)
+        uint _429 = _401 - _400;
+        uint _430 = _429 >> 1u;
+        uint _431 = _400 + _430;
+        _8 _434;
+        _434._m0 = asfloat(uint4x4(_41.Load4(_431 * 192 + 0), _41.Load4(_431 * 192 + 16), _41.Load4(_431 * 192 + 32), _41.Load4(_431 * 192 + 48)));
+        _434._m1 = asfloat(uint4x4(_41.Load4(_431 * 192 + 64), _41.Load4(_431 * 192 + 80), _41.Load4(_431 * 192 + 96), _41.Load4(_431 * 192 + 112)));
+        _434._m2 = _41.Load4(_431 * 192 + 128);
+        _434._m3 = _41.Load4(_431 * 192 + 144);
+        _434._m4 = asfloat(_41.Load(_431 * 192 + 160));
+        _434._m5 = asfloat(_41.Load(_431 * 192 + 164));
+        _434._m6 = asfloat(_41.Load(_431 * 192 + 168));
+        _434._m7 = _41.Load(_431 * 192 + 172);
+        _434._m8 = asfloat(_41.Load(_431 * 192 + 176));
+        _434._m9 = _41.Load(_431 * 192 + 180);
+        _434._m10 = _41.Load(_431 * 192 + 184);
+        _434._m11 = _41.Load(_431 * 192 + 188);
+        uint4 _435 = _434._m2;
+        uint _436 = _435.z;
+        uint4 _437 = _434._m2;
+        uint _438 = _437.w;
+        bool _439 = _394 < _436;
+        if (_439)
         {
-            _398 = _428;
+            _401 = _431;
         }
         else
         {
-            uint _440 = _433 + _435;
-            bool _441 = _391 >= _440;
-            if (_441)
+            uint _443 = _436 + _438;
+            bool _444 = _394 >= _443;
+            if (_444)
             {
-                uint _445 = _428 + 1u;
-                _397 = _445;
+                uint _448 = _431 + 1u;
+                _400 = _448;
             }
             else
             {
-                return _428;
+                return _431;
             }
         }
         continue;
@@ -691,118 +698,118 @@ uint _393(uint _391, uint _392)
     return 4294967295u;
 }
 
-float4 _85(float4 _84)
+float4 _89(float4 _88)
 {
-    float _93 = _84.xyz.x;
-    float _94 = _84.xyz.x;
-    float _95 = _93 * _94;
-    float _96 = _84.xyz.y;
-    float _97 = _84.xyz.y;
-    float _98 = _96 * _97;
-    float _99 = _95 + _98;
-    float _100 = _84.xyz.z;
-    float _101 = _84.xyz.z;
+    float _97 = _88.xyz.x;
+    float _98 = _88.xyz.x;
+    float _99 = _97 * _98;
+    float _100 = _88.xyz.y;
+    float _101 = _88.xyz.y;
     float _102 = _100 * _101;
     float _103 = _99 + _102;
-    float _104 = sqrt(_103);
-    bool _105 = _104 > 9.9999999747524270787835121154785e-07f;
-    if (_105)
+    float _104 = _88.xyz.z;
+    float _105 = _88.xyz.z;
+    float _106 = _104 * _105;
+    float _107 = _103 + _106;
+    float _108 = sqrt(_107);
+    bool _109 = _108 > 9.9999999747524270787835121154785e-07f;
+    if (_109)
     {
-        float3 _108 = _104.xxx;
-        float3 _109 = _84.xyz / _108;
-        float _111 = _84.w / _104;
-        float4 _112 = float4(_109, _111);
-        return _112;
+        float3 _112 = _108.xxx;
+        float3 _113 = _88.xyz / _112;
+        float _115 = _88.w / _108;
+        float4 _116 = float4(_113, _115);
+        return _116;
     }
     return float4(0.0f, 0.0f, 0.0f, 1.0f);
 }
 
-void _115(out float4 spvReturnValue[6], float4x4 _114)
+void _119(out float4 spvReturnValue[6], float4x4 _118)
 {
-    float4 _117[6] = _119;
-    float _122 = _114[0].x;
-    float _124 = _114[1].x;
-    float _126 = _114[2].x;
-    float _128 = _114[3].x;
-    float4 _129 = float4(_122, _124, _126, _128);
-    float _131 = _114[0].y;
-    float _133 = _114[1].y;
-    float _135 = _114[2].y;
-    float _137 = _114[3].y;
-    float4 _138 = float4(_131, _133, _135, _137);
-    float _140 = _114[0].z;
-    float _142 = _114[1].z;
-    float _144 = _114[2].z;
-    float _146 = _114[3].z;
-    float4 _147 = float4(_140, _142, _144, _146);
-    float _149 = _114[0].w;
-    float _151 = _114[1].w;
-    float _153 = _114[2].w;
-    float _155 = _114[3].w;
-    float4 _156 = float4(_149, _151, _153, _155);
-    float4 _158 = _156 + _129;
-    float4 _159 = _85(_158);
-    _117[0u] = _159;
-    float4 _161 = _156 - _129;
-    float4 _162 = _85(_161);
-    _117[1u] = _162;
-    float4 _164 = _156 + _138;
-    float4 _165 = _85(_164);
-    _117[2u] = _165;
-    float4 _167 = _156 - _138;
-    float4 _168 = _85(_167);
-    _117[3u] = _168;
-    float4 _171 = _85(_147);
-    _117[4u] = _171;
-    float4 _173 = _156 - _147;
-    float4 _174 = _85(_173);
-    _117[5u] = _174;
-    spvReturnValue = _117;
+    float4 _121[6] = _123;
+    float _126 = _118[0].x;
+    float _128 = _118[1].x;
+    float _130 = _118[2].x;
+    float _132 = _118[3].x;
+    float4 _133 = float4(_126, _128, _130, _132);
+    float _135 = _118[0].y;
+    float _137 = _118[1].y;
+    float _139 = _118[2].y;
+    float _141 = _118[3].y;
+    float4 _142 = float4(_135, _137, _139, _141);
+    float _144 = _118[0].z;
+    float _146 = _118[1].z;
+    float _148 = _118[2].z;
+    float _150 = _118[3].z;
+    float4 _151 = float4(_144, _146, _148, _150);
+    float _153 = _118[0].w;
+    float _155 = _118[1].w;
+    float _157 = _118[2].w;
+    float _159 = _118[3].w;
+    float4 _160 = float4(_153, _155, _157, _159);
+    float4 _162 = _160 + _133;
+    float4 _163 = _89(_162);
+    _121[0u] = _163;
+    float4 _165 = _160 - _133;
+    float4 _166 = _89(_165);
+    _121[1u] = _166;
+    float4 _168 = _160 + _142;
+    float4 _169 = _89(_168);
+    _121[2u] = _169;
+    float4 _171 = _160 - _142;
+    float4 _172 = _89(_171);
+    _121[3u] = _172;
+    float4 _175 = _89(_151);
+    _121[4u] = _175;
+    float4 _177 = _160 - _151;
+    float4 _178 = _89(_177);
+    _121[5u] = _178;
+    spvReturnValue = _121;
 }
 
-bool _181(float3 _178, float _179, float4 _180[6])
+bool _185(float3 _182, float _183, float4 _184[6])
 {
-    uint _186 = 0u;
-    uint2 _198 = uint2(4294967295u, 4294967295u);
+    uint _190 = 0u;
+    uint2 _202 = uint2(4294967295u, 4294967295u);
     for (;;)
     {
-        bool2 _201 = bool2(uint2(0u, 0u).x == _198.x, uint2(0u, 0u).y == _198.y);
-        bool _202 = all(_201);
-        if (_202)
+        bool2 _205 = bool2(uint2(0u, 0u).x == _202.x, uint2(0u, 0u).y == _202.y);
+        bool _206 = all(_205);
+        if (_206)
         {
             break;
         }
-        uint _204 = _198.y;
-        bool _205 = _204 == 0u;
-        uint _206 = uint(_205);
-        uint2 _207 = uint2(_206, 1u);
-        uint2 _208 = _198 - _207;
-        _198 = _208;
-        bool _210 = _186 < 6u;
-        if (!_210)
+        uint _208 = _202.y;
+        bool _209 = _208 == 0u;
+        uint _210 = uint(_209);
+        uint2 _211 = uint2(_210, 1u);
+        uint2 _212 = _202 - _211;
+        _202 = _212;
+        bool _214 = _190 < 6u;
+        if (!_214)
         {
             break;
         }
-        float4 _216[6] = _180;
-        float4 _218 = _216[_186];
-        float3 _219 = _218.xyz;
-        float3 _220 = _218.xyz;
-        float _221 = dot(_219, _220);
-        bool _222 = _221 > 0.25f;
-        if (_222)
+        float4 _220[6] = _184;
+        float4 _222 = _220[_190];
+        float3 _223 = _222.xyz;
+        float3 _224 = _222.xyz;
+        float _225 = dot(_223, _224);
+        bool _226 = _225 > 0.25f;
+        if (_226)
         {
-            float3 _225 = _218.xyz;
-            float _226 = dot(_225, _178);
-            float _229 = _216[_186].w;
-            float _230 = _226 + _229;
-            bool _232 = _230 < (-_179);
-            if (_232)
+            float3 _229 = _222.xyz;
+            float _230 = dot(_229, _182);
+            float _233 = _220[_190].w;
+            float _234 = _230 + _233;
+            bool _236 = _234 < (-_183);
+            if (_236)
             {
                 return false;
             }
         }
-        uint _236 = _186 + 1u;
-        _186 = _236;
+        uint _240 = _190 + 1u;
+        _190 = _240;
         continue;
     }
     return true;
@@ -810,170 +817,173 @@ bool _181(float3 _178, float _179, float4 _180[6])
 
 void comp_main()
 {
-    uint _1260 = 4u;
-    uint _1257 = 0u;
-    bool _1253 = false;
-    bool _1249 = false;
-    bool _1261 = true;
-    float3 _1258 = 0.0f.xxx;
-    uint _1254 = 0u;
-    uint _1251 = 0u;
-    float _1259 = 0.0f;
+    uint _1261 = 4u;
+    uint _1258 = 0u;
+    bool _1254 = false;
+    bool _1250 = false;
+    uint _1262 = 0u;
+    float3 _1259 = 0.0f.xxx;
     uint _1255 = 0u;
-    bool _1252 = false;
-    uint _1264 = _45_m0._m23;
-    bool _1265 = _1264 != 0u;
-    bool _1266 = !_1265;
-    if (_1266)
+    uint _1252 = 0u;
+    bool _1263 = true;
+    float _1260 = 0.0f;
+    uint _1256 = 0u;
+    bool _1253 = false;
+    uint _1266 = _47_m0._m23;
+    bool _1267 = _1266 != 0u;
+    bool _1268 = !_1267;
+    if (_1268)
     {
-        uint _1271 = _45_m0._m20;
-        uint _1272 = _1271 & 1u;
-        bool _1273 = _1272 == 0u;
-        _1249 = _1273;
+        uint _1273 = _47_m0._m20;
+        uint _1274 = _1273 & 1u;
+        bool _1275 = _1274 == 0u;
+        _1250 = _1275;
     }
     else
     {
-        _1249 = true;
+        _1250 = true;
     }
-    if (_1249)
+    if (_1250)
     {
-        _480(gl_GlobalInvocationID);
+        _483(gl_GlobalInvocationID);
         return;
     }
-    uint _1279 = _45_m0._m15;
-    bool _1280 = _1279 != 0u;
-    uint _1282 = _45_m0._m20;
-    uint _1283 = _1282 & 1u;
-    bool _1284 = _1283 != 0u;
-    if (_1284)
+    uint _1281 = _47_m0._m15;
+    bool _1282 = _1281 != 0u;
+    uint _1284 = _47_m0._m20;
+    uint _1285 = _1284 & 1u;
+    bool _1286 = _1285 != 0u;
+    if (_1286)
     {
-        uint _1287 = gl_GlobalInvocationID.x;
-        bool _1288 = _1287 == 0u;
-        if (_1288)
+        uint _1289 = gl_GlobalInvocationID.x;
+        bool _1290 = _1289 == 0u;
+        if (_1290)
         {
-            uint _1292 = _45_m0._m14;
-            _1251 = _1292;
-            _1252 = true;
+            uint _1294 = _47_m0._m14;
+            _1252 = _1294;
+            _1253 = true;
         }
-        uint _1294 = _45_m0._m14;
-        bool _1295 = _1287 < _1294;
-        if (_1295)
+        uint _1296 = _47_m0._m14;
+        bool _1297 = _1289 < _1296;
+        if (_1297)
         {
-            uint _1298 = _1287 * 12u;
-            _1255 = _1287;
-            uint _1300 = _45_m0._m18;
-            bool _1301 = _1300 != 0u;
-            if (_1301)
+            uint _1300 = _1289 * 12u;
+            _1256 = _1289;
+            uint _1302 = _47_m0._m18;
+            bool _1303 = _1302 != 0u;
+            if (_1303)
             {
-                uint _1305 = _45_m0._m13;
-                uint _1306 = min(_1305, 100000u);
-                uint _1307 = _393(_1287, _1306);
-                _1254 = _1307;
-                bool _1309 = _1254 < _1306;
-                if (_1309)
+                uint _1307 = _47_m0._m13;
+                uint _1308 = min(_1307, 100000u);
+                uint _1309 = _396(_1289, _1308);
+                _1255 = _1309;
+                bool _1311 = _1255 < _1308;
+                if (_1311)
                 {
-                    _8 _1314;
-                    _1314._m0 = asfloat(uint4x4(_39.Load4(_1254 * 192 + 0), _39.Load4(_1254 * 192 + 16), _39.Load4(_1254 * 192 + 32), _39.Load4(_1254 * 192 + 48)));
-                    _1314._m1 = asfloat(uint4x4(_39.Load4(_1254 * 192 + 64), _39.Load4(_1254 * 192 + 80), _39.Load4(_1254 * 192 + 96), _39.Load4(_1254 * 192 + 112)));
-                    _1314._m2 = _39.Load4(_1254 * 192 + 128);
-                    _1314._m3 = _39.Load4(_1254 * 192 + 144);
-                    _1314._m4 = asfloat(_39.Load(_1254 * 192 + 160));
-                    _1314._m5 = asfloat(_39.Load(_1254 * 192 + 164));
-                    _1314._m6 = asfloat(_39.Load(_1254 * 192 + 168));
-                    _1314._m7 = _39.Load(_1254 * 192 + 172);
-                    _1314._m8 = asfloat(_39.Load(_1254 * 192 + 176));
-                    _1314._m9 = _39.Load(_1254 * 192 + 180);
-                    _1314._m10 = _39.Load(_1254 * 192 + 184);
-                    _1314._m11 = _39.Load(_1254 * 192 + 188);
-                    uint4 _1315 = _1314._m3;
-                    uint _1316 = _1315.y;
-                    uint4 _1317 = _1314._m2;
-                    uint _1318 = _1317.z;
-                    uint _1319 = _1287 - _1318;
-                    uint _1320 = _1316 + _1319;
-                    _1255 = _1320;
-                    uint _1323 = _45_m0._m18;
-                    bool _1324 = _1255 < _1323;
-                    if (_1324)
+                    _8 _1316;
+                    _1316._m0 = asfloat(uint4x4(_41.Load4(_1255 * 192 + 0), _41.Load4(_1255 * 192 + 16), _41.Load4(_1255 * 192 + 32), _41.Load4(_1255 * 192 + 48)));
+                    _1316._m1 = asfloat(uint4x4(_41.Load4(_1255 * 192 + 64), _41.Load4(_1255 * 192 + 80), _41.Load4(_1255 * 192 + 96), _41.Load4(_1255 * 192 + 112)));
+                    _1316._m2 = _41.Load4(_1255 * 192 + 128);
+                    _1316._m3 = _41.Load4(_1255 * 192 + 144);
+                    _1316._m4 = asfloat(_41.Load(_1255 * 192 + 160));
+                    _1316._m5 = asfloat(_41.Load(_1255 * 192 + 164));
+                    _1316._m6 = asfloat(_41.Load(_1255 * 192 + 168));
+                    _1316._m7 = _41.Load(_1255 * 192 + 172);
+                    _1316._m8 = asfloat(_41.Load(_1255 * 192 + 176));
+                    _1316._m9 = _41.Load(_1255 * 192 + 180);
+                    _1316._m10 = _41.Load(_1255 * 192 + 184);
+                    _1316._m11 = _41.Load(_1255 * 192 + 188);
+                    uint _1317 = _1316._m9;
+                    _1262 = _1317;
+                    uint4 _1318 = _1316._m3;
+                    uint _1319 = _1318.y;
+                    uint4 _1320 = _1316._m2;
+                    uint _1321 = _1320.z;
+                    uint _1322 = _1289 - _1321;
+                    uint _1323 = _1319 + _1322;
+                    _1256 = _1323;
+                    uint _1326 = _47_m0._m18;
+                    bool _1327 = _1256 < _1326;
+                    if (_1327)
                     {
-                        bool _1327 = !_1280;
-                        if (_1327)
+                        bool _1330 = !_1282;
+                        if (_1330)
                         {
-                            _25 _1331 = _259(_1254);
-                            uint _1332 = _1331._m0;
-                            bool _1333 = _1332 != 0u;
-                            _1261 = _1333;
-                            uint _1334 = _1331._m2;
-                            _1257 = _1334;
+                            _25 _1334 = _262(_1255);
+                            uint _1335 = _1334._m0;
+                            bool _1336 = _1335 != 0u;
+                            _1263 = _1336;
+                            uint _1337 = _1334._m2;
+                            _1258 = _1337;
                         }
-                        if (_1261)
+                        if (_1263)
                         {
-                            _9 _1340;
-                            _1340._m0 = _68.Load4(_1255 * 64 + 0);
-                            _1340._m1 = asfloat(_68.Load4(_1255 * 64 + 16));
-                            _1340._m2 = asfloat(_68.Load4(_1255 * 64 + 32));
-                            _1340._m3 = asfloat(_68.Load4(_1255 * 64 + 48));
-                            float4 _1341 = _1340._m2;
-                            float _1342 = _1341.w;
-                            float4 _1343 = _1340._m3;
-                            float _1344 = _1343.x;
-                            float4 _1345 = _1340._m3;
-                            float _1346 = _1345.y;
-                            float3 _1347 = float3(_1342, _1344, _1346);
-                            float4 _1348 = _1340._m3;
-                            float _1349 = _1348.z;
-                            float4x4 _1350 = _1314._m0;
-                            float4 _1351 = float4(_1347, 1.0f);
-                            float4 _1352 = mul(_1351, _1350);
-                            float3 _1353 = _1352.xyz;
-                            _1258 = _1353;
-                            float4x4 _1354 = _1314._m0;
-                            float4 _1355 = _1354[0];
+                            _9 _1343;
+                            _1343._m0 = _70.Load4(_1256 * 64 + 0);
+                            _1343._m1 = asfloat(_70.Load4(_1256 * 64 + 16));
+                            _1343._m2 = asfloat(_70.Load4(_1256 * 64 + 32));
+                            _1343._m3 = asfloat(_70.Load4(_1256 * 64 + 48));
+                            float4 _1344 = _1343._m2;
+                            float _1345 = _1344.w;
+                            float4 _1346 = _1343._m3;
+                            float _1347 = _1346.x;
+                            float4 _1348 = _1343._m3;
+                            float _1349 = _1348.y;
+                            float3 _1350 = float3(_1345, _1347, _1349);
+                            float4 _1351 = _1343._m3;
+                            float _1352 = _1351.z;
+                            float4x4 _1353 = _1316._m0;
+                            float4 _1354 = float4(_1350, 1.0f);
+                            float4 _1355 = mul(_1354, _1353);
                             float3 _1356 = _1355.xyz;
-                            float _1357 = length(_1356);
-                            float4x4 _1358 = _1314._m0;
-                            float4 _1359 = _1358[1];
-                            float3 _1360 = _1359.xyz;
-                            float _1361 = length(_1360);
-                            float4x4 _1362 = _1314._m0;
-                            float4 _1363 = _1362[2];
-                            float3 _1364 = _1363.xyz;
-                            float _1365 = length(_1364);
-                            float _1366 = max(_1357, _1361);
-                            float _1367 = max(_1366, _1365);
-                            float _1368 = _1349 * _1367;
-                            _1259 = _1368;
-                            uint4 _1369 = _1340._m0;
-                            uint _1370 = _1369.w;
-                            uint _1371 = _239(_1370);
+                            _1259 = _1356;
+                            float4x4 _1357 = _1316._m0;
+                            float4 _1358 = _1357[0];
+                            float3 _1359 = _1358.xyz;
+                            float _1360 = length(_1359);
+                            float4x4 _1361 = _1316._m0;
+                            float4 _1362 = _1361[1];
+                            float3 _1363 = _1362.xyz;
+                            float _1364 = length(_1363);
+                            float4x4 _1365 = _1316._m0;
+                            float4 _1366 = _1365[2];
+                            float3 _1367 = _1366.xyz;
+                            float _1368 = length(_1367);
+                            float _1369 = max(_1360, _1364);
+                            float _1370 = max(_1369, _1368);
+                            float _1371 = _1352 * _1370;
                             _1260 = _1371;
-                            _1253 = true;
-                            bool _1372 = !_1280;
-                            if (_1372)
+                            uint4 _1372 = _1343._m0;
+                            uint _1373 = _1372.w;
+                            uint _1374 = _243(_1373);
+                            _1261 = _1374;
+                            _1254 = true;
+                            bool _1375 = !_1282;
+                            if (_1375)
                             {
-                                float4x4 _1376 = _45_m0._m0;
-                                float4 _1378 = float4(_1258, 1.0f);
-                                float4 _1379 = mul(_1378, _1376);
-                                float _1380 = _1379.z;
-                                float _1382 = _45_m0._m19;
-                                float _1383 = _1380 * _1382;
-                                float _1385 = _45_m0._m5;
-                                float _1387 = _1385 + _1259;
-                                bool _1388 = _1383 > _1387;
-                                if (_1388)
+                                float4x4 _1379 = _47_m0._m0;
+                                float4 _1381 = float4(_1259, 1.0f);
+                                float4 _1382 = mul(_1381, _1379);
+                                float _1383 = _1382.z;
+                                float _1385 = _47_m0._m19;
+                                float _1386 = _1383 * _1385;
+                                float _1388 = _47_m0._m5;
+                                float _1390 = _1388 + _1260;
+                                bool _1391 = _1386 > _1390;
+                                if (_1391)
                                 {
-                                    _1253 = false;
+                                    _1254 = false;
                                 }
                                 else
                                 {
-                                    float4x4 _1393 = _45_m0._m2;
-                                    float4 _1394[6];
-                                    _115(_1394, _1393);
-                                    bool _1397 = _181(_1258, _1259, _1394);
-                                    bool _1398 = !_1397;
-                                    if (_1398)
+                                    float4x4 _1396 = _47_m0._m2;
+                                    float4 _1397[6];
+                                    _119(_1397, _1396);
+                                    bool _1400 = _185(_1259, _1260, _1397);
+                                    bool _1401 = !_1400;
+                                    if (_1401)
                                     {
-                                        _1253 = false;
+                                        _1254 = false;
                                     }
                                 }
                             }
@@ -981,24 +991,26 @@ void comp_main()
                     }
                 }
             }
-            if (_1253)
+            if (_1254)
             {
-                uint _1409 = _45_m0._m6;
-                _358(_1287, 1u, _1255, _1254, _1257, _1409, _1258, _1259);
-                uint _1413 = _1298 + 10u;
-                _51.Store(_1413 * 4 + 0, _1260);
+                uint _1412 = _47_m0._m6;
+                _361(_1289, 1u, _1256, _1255, _1258, _1412, _1259, _1260);
+                uint _1416 = _1300 + 10u;
+                _53.Store(_1416 * 4 + 0, _1261);
+                uint _1419 = _1300 + 11u;
+                _53.Store(_1419 * 4 + 0, _1262);
             }
             else
             {
-                uint _1416 = _1298 + 0u;
-                _51.Store(_1416 * 4 + 0, 0u);
+                uint _1422 = _1300 + 0u;
+                _53.Store(_1422 * 4 + 0, 0u);
             }
         }
     }
-    if (_1252)
+    if (_1253)
     {
-        uint _3190;
-        _65.InterlockedExchange(0, _1251, _3190);
+        uint _3204;
+        _67.InterlockedExchange(0, _1252, _3204);
         return;
     }
     else

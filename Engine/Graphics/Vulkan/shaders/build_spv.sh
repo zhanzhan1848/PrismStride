@@ -126,6 +126,10 @@ freshness_candidates_for_spv() {
         ShadowMerge.spv)
             printf '%s\n' "$DEST_DIR/ShadowMerge.comp"
             ;;
+        Nanite/GPUCullingPipeline.spv)
+            printf '%s\n' "$ENGINE_DAWN_DIR/Nanite/GPUCullingPipeline.wgsl" "$DEST_DIR/../../../../scripts/compile_culling_spv.py"
+            return
+            ;;
         Nanite/ShadowDepthMasked.spv)
             printf '%s\n' "$ENGINE_DAWN_DIR/Nanite/ShadowDepth.wgsl" "$DEST_DIR/Nanite/WorldSurfaceMaterial.wgsl" "$DEST_DIR/Nanite/build_world_surface.py"
             return
@@ -475,7 +479,11 @@ for s in "${NANITE_SHADERS[@]}"; do
     tmpdir="$(mktemp -d)"
     tmp="$tmpdir/$s.wgsl"
     inline_includes "$src" > "$tmp"
-    if naga "$tmp" "$DEST_DIR/Nanite/$s.spv" 2>"$tmpdir/err"; then
+    compiler=(naga)
+    if [ "$s" = GPUCullingPipeline ]; then
+        compiler=("$SHADER_PYTHON" "$DEST_DIR/../../../../scripts/compile_culling_spv.py" naga)
+    fi
+    if "${compiler[@]}" "$tmp" "$DEST_DIR/Nanite/$s.spv" 2>"$tmpdir/err"; then
         sz=$(wc -c < "$DEST_DIR/Nanite/$s.spv")
         printf "OK    Nanite/%-30s (%d bytes)\n" "$s.spv" "$sz"
     else

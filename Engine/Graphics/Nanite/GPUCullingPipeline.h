@@ -118,8 +118,8 @@ public:
     static constexpr u32 kDrawBucketMaxTris[kDrawBucketCount]  = { 8u, 16u, 32u, 64u, 128u };
     static constexpr u32 kDrawBucketMaxVerts[kDrawBucketCount] = { 24u, 48u, 96u, 192u, 384u };
     static constexpr u32 kMaxCompactWorkgroups = 256u;
-    static constexpr u32 kVisibleCounterWords = 16u + kMaxCompactWorkgroups * kDrawBucketCount +
-                                                 kMaxCompactWorkgroups * 64u * kDrawBucketCount;
+    // Header plus per-workgroup totals/prefixes. Lane scans stay in shared memory.
+    static constexpr u32 kVisibleCounterWords = 16u + kMaxCompactWorkgroups * kDrawBucketCount;
 
     // Bitmask stored in CullingConstants::b1_flags (0 = legacy ABI/behavior).
     static constexpr u32 kCullFlagParallelExpand     = 1u << 0;

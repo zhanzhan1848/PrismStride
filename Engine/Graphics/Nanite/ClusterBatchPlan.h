@@ -40,7 +40,6 @@ struct ClusterBatch {
                 u64(bases[part.source_instance]) + part.first_in_asset + part.count > totalMeshlets) return false;
             inst.meshlet_base = bases[part.source_instance] + part.first_in_asset;
             inst.source_instance_index = part.source_instance;
-            inst.culling_flags = 0;
         }
         return true;
     }

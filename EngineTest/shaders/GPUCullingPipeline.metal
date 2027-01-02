@@ -20,7 +20,8 @@ struct InstanceData {
     packed_float3 bounds_center;             // 12 bytes at offset 160
     uint bounds_center_padding;              // 4 bytes at offset 172 (padding to match C++ 16-byte simd_float3)
     float bounds_radius;                     // 4 bytes at offset 176
-    uint bounds_padding[2];                  // 8 bytes at offset 180
+    uint culling_flags;                      // 4 bytes at offset 180
+    uint bounds_padding;                     // 4 bytes at offset 184
     uint bounds_padding2;                    // 4 bytes at offset 188 → Total 192 ✓
 };
 
@@ -109,7 +110,9 @@ struct ClusterVisibility {
     // 🔥 NEW: Add cluster bounds for HZB occlusion culling
     packed_float3 cluster_center;
     float cluster_radius;
-    uint padding[3];
+    uint reserved;
+    uint tri_bucket;
+    uint culling_flags;
 };
 static_assert(sizeof(ClusterVisibility) == 12 * sizeof(uint), "cluster visibility stride");
 
@@ -157,6 +160,7 @@ constant uint MAX_CLUSTERS = 1000000; // GPUCullingPipeline::FitsDispatch
 constant uint MAX_COMPACT_WORKGROUPS = 256u;
 constant uint CULL_FLAG_PARALLEL_EXPAND      = 1u;
 constant uint CULL_FLAG_DRAW_BUCKETS         = 2u;
+constant uint INSTANCE_SKIP_HZB = 0x2u;
 constant uint CULL_FLAG_CONSERVATIVE_MAX_HZB = 4u;
 constant uint CULL_FLAG_MULTI_WG_COMPACT     = 8u;
 constant uint MAX_DEBUG_ENTRIES = 1000;
@@ -947,8 +951,9 @@ kernel void stage4_cluster_expansion(
 
                     cluster_visibility[write_pos].is_visible = 1;
                     cluster_visibility[write_pos].cluster_index = meshlet_id;
-                    cluster_visibility[write_pos].padding[1] = meshlet_id < uniforms.total_meshlet_count ?
+                    cluster_visibility[write_pos].tri_bucket = meshlet_id < uniforms.total_meshlet_count ?
                         compute_tri_bucket(meshlets[meshlet_id].triangle_count) : 4u;
+                    cluster_visibility[write_pos].culling_flags = instance.culling_flags;
                     cluster_visibility[write_pos].instance_index = batch ? instance.source_instance_index : instance_id;
                     cluster_visibility[write_pos].lod_level = lod_level;
                     cluster_visibility[write_pos].frame_index = uniforms.frame_index;
@@ -1036,12 +1041,13 @@ kernel void stage4_cluster_expansion(
 
         cluster_visibility[flat_id].is_visible = 1u;
         cluster_visibility[flat_id].cluster_index = meshlet_idx;
+        cluster_visibility[flat_id].culling_flags = instance.culling_flags;
         cluster_visibility[flat_id].instance_index = instance_id;
         cluster_visibility[flat_id].lod_level = lod_level;
         cluster_visibility[flat_id].frame_index = uniforms.frame_index;
         cluster_visibility[flat_id].cluster_center = world_center;
         cluster_visibility[flat_id].cluster_radius = world_radius;
-        cluster_visibility[flat_id].padding[1] = compute_tri_bucket(meshlet.triangle_count);
+        cluster_visibility[flat_id].tri_bucket = compute_tri_bucket(meshlet.triangle_count);
         return;
     }
 
@@ -1185,7 +1191,8 @@ kernel void stage5_occlusion_culling(
     }
 
     // Skip if already culled or occlusion culling disabled
-    if (cluster_visibility[cluster_idx].is_visible == 0 || !uniforms.enable_occlusion_culling) {
+    if (cluster_visibility[cluster_idx].is_visible == 0 || !uniforms.enable_occlusion_culling ||
+        (cluster_visibility[cluster_idx].culling_flags & INSTANCE_SKIP_HZB) != 0u) {
         return;
     }
 
@@ -1445,8 +1452,8 @@ kernel void stage6_compact_visible_list(
     }
 }
 
-// Mirrors the Vulkan entry. Exactly one 64-lane group owns the whole
-// packed input. No lane can return before both prefix barriers.
+// Shared lane counts serve all three scans. Only the per-group totals and
+// their exclusive prefixes cross threadgroups via Stage 7.
 kernel void stage6_compact_stable(
     device const ClusterVisibility* rows [[buffer(4)]],
     device atomic_uint* visible_counter [[buffer(5)]],
@@ -1460,9 +1467,9 @@ kernel void stage6_compact_stable(
                      min(uniforms.cluster_count, MAX_CLUSTERS));
     const uint id_limit = (uniforms.total_meshlet_count != 0u) ? uniforms.total_meshlet_count : 0xffffffffu;
 
+    threadgroup uint wg_counts[64 * 5];
     // Stage B1: Multi-WG parallel deterministic 5-bucket compaction (up to 256 WGs x 64 lanes).
     if ((uniforms.b1_flags & CULL_FLAG_MULTI_WG_COMPACT) != 0u) {
-        threadgroup uint wg_counts[64 * 5];
         const uint num_groups = min(MAX_COMPACT_WORKGROUPS, max(1u, (uniforms.cluster_count + 63u) / 64u));
         const uint wg = wgid.x;
         if (wg >= num_groups) {
@@ -1480,7 +1487,7 @@ kernel void stage6_compact_stable(
         for (uint i = first; i < limit; ++i) {
             uint id = rows[i].cluster_index;
             if (rows[i].is_visible && id < id_limit) {
-                uint b = min(rows[i].padding[1], 4u);
+                uint b = min(rows[i].tri_bucket, 4u);
                 if (b == 0u) ++c0;
                 else if (b == 1u) ++c1;
                 else if (b == 2u) ++c2;
@@ -1532,7 +1539,7 @@ kernel void stage6_compact_stable(
             uint id = rows[i].cluster_index;
             if (rows[i].is_visible && id < id_limit) {
                 uint inst_id = rows[i].instance_index;
-                uint b = min(rows[i].padding[1], 4u);
+                uint b = min(rows[i].tri_bucket, 4u);
                 if (b == 0u) { visible_cluster_list[d0 * 2u + 0u] = inst_id; visible_cluster_list[d0 * 2u + 1u] = id; ++d0; }
                 else if (b == 1u) { visible_cluster_list[d1 * 2u + 0u] = inst_id; visible_cluster_list[d1 * 2u + 1u] = id; ++d1; }
                 else if (b == 2u) { visible_cluster_list[d2 * 2u + 0u] = inst_id; visible_cluster_list[d2 * 2u + 1u] = id; ++d2; }
@@ -1549,12 +1556,11 @@ kernel void stage6_compact_stable(
 
     // Stage B1: 5-bucket deterministic compaction.
     if ((uniforms.b1_flags & CULL_FLAG_DRAW_BUCKETS) != 0u) {
-        threadgroup uint wg_counts[64 * 5];
         uint c0 = 0u, c1 = 0u, c2 = 0u, c3 = 0u, c4 = 0u;
         for (uint i = first; i < limit; ++i) {
             uint id = rows[i].cluster_index;
             if (rows[i].is_visible && id < id_limit) {
-                uint b = min(rows[i].padding[1], 4u);
+                uint b = min(rows[i].tri_bucket, 4u);
                 if (b == 0u) ++c0;
                 else if (b == 1u) ++c1;
                 else if (b == 2u) ++c2;
@@ -1598,7 +1604,7 @@ kernel void stage6_compact_stable(
             uint id = rows[i].cluster_index;
             if (rows[i].is_visible && id < id_limit) {
                 uint inst_id = rows[i].instance_index;
-                uint b = min(rows[i].padding[1], 4u);
+                uint b = min(rows[i].tri_bucket, 4u);
                 if (b == 0u) { visible_cluster_list[d0 * 2u + 0u] = inst_id; visible_cluster_list[d0 * 2u + 1u] = id; ++d0; }
                 else if (b == 1u) { visible_cluster_list[d1 * 2u + 0u] = inst_id; visible_cluster_list[d1 * 2u + 1u] = id; ++d1; }
                 else if (b == 2u) { visible_cluster_list[d2 * 2u + 0u] = inst_id; visible_cluster_list[d2 * 2u + 1u] = id; ++d2; }
@@ -1609,24 +1615,23 @@ kernel void stage6_compact_stable(
         return;
     }
 
-    threadgroup uint offsets[64];
     uint count = 0;
     for (uint i = first; i < limit; ++i) {
         if (rows[i].is_visible && rows[i].cluster_index < id_limit) ++count;
     }
-    offsets[lane] = count;
+    wg_counts[lane] = count;
     threadgroup_barrier(mem_flags::mem_threadgroup);
     if (lane == 0) {
         uint prefix = 0;
         for (uint j = 0; j < 64; ++j) {
-            uint n = offsets[j];
-            offsets[j] = prefix;
+            uint n = wg_counts[j];
+            wg_counts[j] = prefix;
             prefix += n;
         }
         atomic_store_explicit(&visible_counter[0], prefix, memory_order_relaxed);
     }
     threadgroup_barrier(mem_flags::mem_threadgroup);
-    uint dst = offsets[lane];
+    uint dst = wg_counts[lane];
     for (uint i = first; i < limit; ++i) {
         uint id = rows[i].cluster_index;
         if (rows[i].is_visible && id < id_limit) {

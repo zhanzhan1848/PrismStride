@@ -384,8 +384,7 @@ bool GPUCullingPipeline::CreateBuffers() {
 
         // Visible counter (atomic)
         rhi::BufferDesc counterDesc{};
-        counterDesc.size = sizeof(u32) * (compaction_group_size_ == 256
-            ? 16u + kMaxCompactWorkgroups * kDrawBucketCount * 257u : kVisibleCounterWords);
+        counterDesc.size = sizeof(u32) * kVisibleCounterWords;
         counterDesc.type = rhi::BufferType::Structured;
         counterDesc.memoryUsage = rhi::GPUMemoryUsage::Dynamic;
         counterDesc.bindFlags = static_cast<u32>(rhi::ResourceUsage::UnorderedAccess) | static_cast<u32>(rhi::BufferUsageFlags::TransferDst);
@@ -843,6 +842,7 @@ GPUCullingPipeline::BatchPreparation GPUCullingPipeline::PrepareBatches(
         if (!localInstances) return mapFailed("instances");
         const bool packed = batch.Pack(instances, meshlets, gpuDrawPipeline_->GetTotalMeshletCount(),
                                        {localInstances, count});
+        if (packed) gpuDrawPipeline_->MarkSkinnedInstances({localInstances, count});
         device_->UnmapBuffer(storage.instances);
         if (!packed) return false;
         storage.instanceCount = count;
@@ -1920,9 +1920,9 @@ GPUCullingPipeline::CullingConstants GPUCullingPipeline::MakeCullingConstants(
     }
     constants.frame_index = frame_index;
     constants.total_meshlet_count = gpuDrawPipeline_ ? gpuDrawPipeline_->GetCullingMeshletCount(snapshot) : 0u;
-    // Skinned vertices may move independently of the scene revision.
+    // Stage 5 skips deforming owners individually. Keep all history checks.
     constants.enable_occlusion_culling = constants.total_meshlet_count && !force_pass_all_debug_ && config_.enable_occlusion_culling &&
-        !gpuDrawPipeline_->HasMergedSkinning() && hzb_system_ &&
+        hzb_system_ &&
         hzb_system_->HasValidMaxHistory() && hzb_system_->CanCull({view_projection, snapshot.GetDepthIdentity(), jitter});
     constants.b1_flags = draw_buckets_ ? kCullFlagDrawBuckets | kCullFlagMultiWgCompact : 0;
     if (constants.enable_occlusion_culling) {

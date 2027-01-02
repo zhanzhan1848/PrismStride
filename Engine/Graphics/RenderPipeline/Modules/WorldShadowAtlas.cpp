@@ -410,7 +410,6 @@ WorldShadowPages WorldShadowAtlas::AddPass(RenderGraph& graph, nanite::GPUDriven
                 PRIMAL_LOG_STREAM(Info, "Render") << "[WorldLightShadowRaster] pages=" << count
                     << " caster_clusters=" << ranges[0].casters << " pipeline=" << pipeline
                     << " draws_per_page=" << (ranges[0].count ? 1 + (ranges[0].count - 1) / batchSize : 0);
-            auto bound = handles::INVALID_PIPELINE;
             for (u32 i=0; i<count; ++i) {
                 if ((dirty & (1u<<i))==0) continue;
                 const u32 x = (i % kColumns)*kPageSize, y = (i / kColumns)*kPageSize;
@@ -419,7 +418,9 @@ WorldShadowPages WorldShadowAtlas::AddPass(RenderGraph& graph, nanite::GPUDriven
                 cmd->SetScissor({{s32(x),s32(y)},{kPageSize,kPageSize}});
                 const auto& range = ranges[i];
                 if (!range.count) continue;
-                cmd->BindDescriptorSets(PipelineBindPoint::Graphics, layout, 0, 1, &sets[i], 0, nullptr);
+                // Vulkan resolves the descriptor layout from the bound pipeline.
+                // Each page needs its own set even when its first PSO is unchanged.
+                auto bound = handles::INVALID_PIPELINE;
                 for (u32 side = 0; side < 2; ++side) {
                     const auto offset = range.first + (side ? range.opaqueStart : 0u);
                     const auto next = side ? opaque : pipeline;
@@ -428,6 +429,7 @@ WorldShadowPages WorldShadowAtlas::AddPass(RenderGraph& graph, nanite::GPUDriven
                         if (!args[1]) continue;
                         if (bound != next) {
                             cmd->BindGraphicsPipeline(next);
+                            cmd->BindDescriptorSets(PipelineBindPoint::Graphics, layout, 0, 1, &sets[i], 0, nullptr);
                             bound = next;
                         }
                         for (u32 base = 0; base < args[1];) {

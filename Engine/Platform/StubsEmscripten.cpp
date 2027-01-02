@@ -203,6 +203,8 @@ std::shared_ptr<const graphics::WorldSurfaceMaterial> get_mesh_surface(id::id_ty
     return get_mesh_surface_binding(id).surface;
 }
 
+void preload_rhi_mesh_blas(const std::vector<id::id_type>&) {}
+
 // The browser owns the decoded mesh in this table. Build the same BLAS
 // as native once per mesh, without a disk cache in MEMFS.
 std::shared_ptr<const graphics::ray_geometry::MeshBLAS> get_rhi_mesh_blas(id::id_type id, bool) {

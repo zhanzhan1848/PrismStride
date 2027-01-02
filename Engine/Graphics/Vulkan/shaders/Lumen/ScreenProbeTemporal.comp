@@ -149,6 +149,12 @@ void screen_probe_temporal() {
                     if (hNorm.w > 0.0 && curNorm.w > 0.0 &&
                         dot(curNorm.xyz, curNorm.xyz) > 1e-8 && dot(hNorm.xyz, hNorm.xyz) > 1e-8 &&
                         dot(normalize(curNorm.xyz), normalize(hNorm.xyz)) < params.normalThreshold) continue;
+#ifdef PRIMAL_SURFACE_TRANSPORT
+                    // Reject nearby parallel layers even inside the 0.5 m motion gate.
+                    vec3 delta = hPos.xyz - curPos.xyz;
+                    float gap = max(abs(dot(curNorm.xyz, delta)), abs(dot(hNorm.xyz, delta)));
+                    if (gap > 0.08) continue;
+#endif
                     uint hb = hIdx * 4u;
                     if (historySH.data[hb].w <= 0.0) continue;  // invalid history entry
                     float w = ((dx == 0) ? (1.0 - fr.x) : fr.x)
@@ -225,10 +231,17 @@ void screen_probe_temporal() {
     // single-frame SH difference selects noisy bright samples and kills EMA.
     // Mode 1 retains the neighborhood variance clamp above; reset uses alpha=1.
     float alpha = clamp(params.baseAlpha, 0.0, 1.0);
+#ifdef PRIMAL_SURFACE_TRANSPORT
+    // Only accepted history reaches this blend. Keep resets instantaneous.
+    if (alpha < 1.0 && params.stabilizeConfidence > 0.5) alpha *= 0.55;
+    const float confidenceAlpha = 0.12;
+#else
+    const float confidenceAlpha = 0.2;
+#endif
     // The confidence controls a second blend with DDGI. Varying it
     // independently of radiance makes a stationary receiver flicker.
     if (params.stabilizeConfidence > 0.5)
-        probeConfidence = mix(clamp(histSH[0].w, 0.0, 1.0), probeConfidence, max(alpha, 0.2));
+        probeConfidence = mix(clamp(histSH[0].w, 0.0, 1.0), probeConfidence, max(alpha, confidenceAlpha));
     for (int b = 0; b < 4; b++) {
         vec4 cur = currentSH.data[base + uint(b)];
         vec3 blended = mix(histSH[b].rgb, cur.rgb, alpha);

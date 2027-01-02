@@ -422,14 +422,15 @@ void screen_probe_trace_finalize() {
     uint raysPerProbe = uint(global.grid_params.w);
 
     // P2/P4: compacted slot indirection + per-slot tier gate (see HZB).
-    // Tier-gated rays are zero-filled here (Average treats w == 0 as an
+    // Negative weights now encode borrowed light. Inactive slots and
+    // tier-gated rays must be zero-filled (Average treats w == 0 as an
     // inactive lane); their hit_buffer entries are never consumed.
     uint probeIdx;
     uint rayIdx;
     if (global.tier_params.x > 0.5) {
         probeIdx = compactList.data[global_id / raysPerProbe];
         if (probeIdx == 0xFFFFFFFFu) {
-            probeRadiance.data[global_id] = vec4(0.0, 0.0, 0.0, -1.0);
+            probeRadiance.data[global_id] = vec4(0.0);
             return;
         }
         rayIdx = global_id % raysPerProbe;
@@ -450,7 +451,7 @@ void screen_probe_trace_finalize() {
     vec4 posData = probePositions.data[probeIdx];
     vec4 normData = probeNormals.data[probeIdx];
     if (posData.w <= 0.0) {
-        probeRadiance.data[global_id] = vec4(0.0, 0.0, 0.0, -1.0);
+        probeRadiance.data[global_id] = vec4(0.0);
         return;
     }
 
@@ -955,7 +956,13 @@ void screen_probe_trace_finalize() {
                     if (tw <= 0.0) continue;
                     ivec3 pc = ivec3(mix(b0, b1, ivec3(x, y, z)));
                     uint pidx = uint(pc.x) + uint(counts.x) * (uint(pc.y) + uint(counts.y) * uint(pc.z));
+#ifdef PRIMAL_SURFACE_TRANSPORT
+                    // A coincident anchor has no preferred direction.
+                    vec3 offset = org + vec3(pc) * spacing - probePos;
+                    vec3 toProbe = dot(offset, offset) > 1e-10 ? normalize(offset) : vec3(0.0);
+#else
                     vec3 toProbe = normalize((org + vec3(pc) * spacing) - probePos);
+#endif
                     // Soft directional preference: probes lying along the ray
                     // carry the bounce this ray is looking for.
                     float dirW = 0.25 + 0.75 * clamp(dot(toProbe, rayDir) * 0.5 + 0.5, 0.0, 1.0);
@@ -970,9 +977,21 @@ void screen_probe_trace_finalize() {
                             ? (measuredOrigin ? relocated.xyz : org + vec3(pc) * spacing)
                             : (relocated.w > 0.0 ? relocated.xyz : org + vec3(pc) * spacing);
                         vec3 delta = probePos - anchor;
+#ifdef PRIMAL_SURFACE_TRANSPORT
+                        // Preserve rejected taps in unoccludedWsum. Renormalising
+                        // the survivors would erase visibility at a thin wall.
+                        if (measuredVisibility && dot(probeNormal, delta) >= 0.0) continue;
+#endif
                         float distanceToProbe = length(delta);
                         vec3 direction = measuredVisibility && !(distanceToProbe > 0.0001)
                             ? probeNormal : delta / max(distanceToProbe, 0.0001);
+#ifdef PRIMAL_SURFACE_TRANSPORT
+                        // A launch-cell SDF stop with no usable card does not
+                        // identify an emitter. Only borrow from DDGI anchors
+                        // along the outgoing ray, using their relocated positions.
+                        if (measuredVisibility && hit.w == 2.0 && hit.x == 0.0)
+                            w *= max(dot(-direction, rayDir), 0.0);
+#endif
                         vec2 oct = direction.xy / max(dot(abs(direction), vec3(1.0)), 0.0001);
                         if (direction.z < 0.0)
                             oct = (1.0 - abs(oct.yx)) * mix(vec2(-1.0), vec2(1.0), greaterThanEqual(oct, vec2(0.0)));

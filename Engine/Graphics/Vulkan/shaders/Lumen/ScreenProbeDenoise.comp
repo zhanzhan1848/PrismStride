@@ -103,22 +103,26 @@ void screen_probe_denoise() {
 
     if (pixel_pos.x >= width || pixel_pos.y >= height) return;
 
+#ifdef PRIMAL_SURFACE_TRANSPORT
+    vec4 centerGI     = texelFetch(giInput, ivec2(pixel_pos), 0);
+    float centerDepth = texelFetch(depthTexture, ivec2(pixel_pos), 0).r;
+    vec3 centerNormal = decodeNormal(vec4(texelFetch(normalTexture, ivec2(pixel_pos), 0).rgb, 0.0));
+#else
     vec2 invRes = 1.0 / vec2(width, height);
     vec2 centerUV = (vec2(pixel_pos) + 0.5) * invRes;
 
     vec4 centerGI     = sampleBilinearRGBA(giInput, centerUV);
     float centerDepth = texelFetch(depthTexture, ivec2(pixel_pos), 0).r;
     vec3 centerNormal = decodeNormal(vec4(sampleBilinearRGB(normalTexture, centerUV), 0.0));
-
+#endif
     // Early out for sky pixels
     if (centerDepth <= 0.0001 || centerDepth >= 0.999) {
         imageStore(giOutput, ivec2(pixel_pos), vec4(0.0, 0.0, 0.0, 0.0));
         return;
     }
 
-    // Low/zero-radiance pixels must still enter the bilateral pass.  They are
-    // exactly the holes produced when a sparse probe does not match a curved
-    // column or cloth fold; returning early made those holes permanent.
+    // Filter uncertain samples too. The measured path preserves the receiver's
+    // confidence bound so an unsupported pixel still falls back to DDGI.
     uint radius = min(params.kernel_radius, 2u);
 
     vec3 filteredGI = vec3(0.0);
@@ -135,6 +139,19 @@ void screen_probe_denoise() {
                 continue;
             }
 
+#ifdef PRIMAL_SURFACE_TRANSPORT
+            vec4 sampleGI = texelFetch(giInput, samplePos, 0);
+
+            float sampleDepth  = texelFetch(depthTexture, samplePos, 0).r;
+            vec3 sampleNormal = decodeNormal(vec4(texelFetch(normalTexture, samplePos, 0).rgb, 0.0));
+
+            // Depth weight
+            if (sampleDepth >= 0.999 || sampleDepth <= 0.0001) continue;
+            // Perspective depth changes roughly as 1/z. Compare relative
+            // view distance so two distant surfaces cannot blur together.
+            float depthDiff = abs(centerDepth - sampleDepth) / max(1.0 - min(centerDepth, sampleDepth), 1e-6);
+            if (depthDiff >= 0.12) continue;
+#else
             vec2 sampleUV = (vec2(samplePos) + 0.5) * invRes;
             vec4 sampleGI = sampleBilinearRGBA(giInput, sampleUV);
 
@@ -143,6 +160,7 @@ void screen_probe_denoise() {
 
             // Depth weight
             float depthDiff = abs(centerDepth - sampleDepth);
+#endif
             float w_depth = exp(-depthDiff * params.sigma_depth);
 
             // Normal weight
@@ -176,6 +194,12 @@ void screen_probe_denoise() {
         filteredConfidence = centerConfidence;
     }
 
+#ifdef PRIMAL_SURFACE_TRANSPORT
+    // Filtering cannot restore support rejected by the receiver plane test.
+    imageStore(giOutput, ivec2(pixel_pos),
+               vec4(filteredGI, min(centerConfidence, filteredConfidence)));
+#else
     imageStore(giOutput, ivec2(pixel_pos),
                vec4(filteredGI, max(centerConfidence, filteredConfidence)));
+#endif
 }

@@ -144,8 +144,14 @@ void screen_probe_trace_hzb() {
         rayDir = spgiJitterRotation(probeIdx, global.camera_position.w) * rayDir;
         rayDir = orientAroundNormalTBN(rayDir, probeNormal);
     }
+#ifdef PRIMAL_SURFACE_TRANSPORT
+    // Match the origin used by the SDF continuation and hit reconstruction.
+    vec3 origin = probePos + probeNormal * global.sdf_voxel_sizes[0].x * 0.25;
+
+#else
     vec3 origin = probePos + probeNormal * global.sdf_voxel_sizes[0].x * 2.0;
 
+#endif
     float near = global.hzb_params.x;
     float far = global.hzb_params.y;
     uint mipLevels = max(uint(global.hzb_params.z), 1u);

@@ -133,14 +133,21 @@ void screen_probe_gather() {
     vec2 invRes = 1.0 / vec2(renderW, renderH);
     vec2 pixelUV = (vec2(tid) + 0.5) * invRes;
 
+#ifdef PRIMAL_SURFACE_TRANSPORT
+    float depth = texelFetch(depthTexture, ivec2(tid), 0).r;
+#else
     float depth = sampleBilinearRGBA(depthTexture, pixelUV).r;
-
+#endif
     if (depth <= 0.0001 || depth >= 0.999) {
         imageStore(outputTexture, ivec2(tid), vec4(0.0, 0.0, 0.0, 0.0));
         return;
     }
 
+#ifdef PRIMAL_SURFACE_TRANSPORT
+    vec4 normalEncoded = texelFetch(normalTexture, ivec2(tid), 0);
+#else
     vec4 normalEncoded = sampleBilinearRGBA(normalTexture, pixelUV);
+#endif
     vec3 surfaceNormal = normalize(normalEncoded.xyz * 2.0 - 1.0);
 
     // Compare actual receiver/probe surface positions, not only screen
@@ -162,6 +169,12 @@ void screen_probe_gather() {
     vec3 irradianceSum = vec3(0.0);
     float confidenceOut = 0.0;
     float weightSum     = 0.0;
+#ifdef PRIMAL_SURFACE_TRANSPORT
+    // The 4x4 tent sums to 4 before rejection. Keep its unnormalised
+    // support (full trust at 0.8 tap units) so a single nearly rejected tap
+    // cannot regain full confidence when irradiance is normalised.
+    float support = 0.0;
+#else
     // Keep an un-rejected fallback for curved/thin geometry.  A screen probe
     // represents incident radiance around its placement point; disagreement
     // between the placement normal and the receiver normal should reduce its
@@ -170,6 +183,7 @@ void screen_probe_gather() {
     float fallbackConfidenceOut = 0.0;
     float fallbackWeightSum = 0.0;
 
+#endif
     for (int i = 0; i < 16; ++i) {
         ivec2 npc = baseProbe + ivec2(i % 4 - 1, i / 4 - 1);
         vec2 tent = max(vec2(0.0), 1.0 - abs(vec2(npc) - probeCoord) * 0.5);
@@ -195,8 +209,19 @@ void screen_probe_gather() {
             vec4 posData = probePositions.data[candIdx];
             if (posData.w <= 0.0) continue;
             vec3 surfaceDelta = posData.xyz - receiverPos;
+#ifdef PRIMAL_SURFACE_TRANSPORT
+            vec4 probeN = probeNormals.data[candIdx];
+            if (probeN.w <= 0.0) continue;
+            float agreement = dot(probeN.xyz, surfaceNormal);
+            if (agreement <= 0.0) continue;
+            float planeDistance = max(abs(dot(surfaceDelta, surfaceNormal)),
+                                      abs(dot(surfaceDelta, probeN.xyz)));
+            float geometryWeight = exp(-0.5 * planeDistance * planeDistance / (planeSigma * planeSigma));
+            geometryWeight *= smoothstep(0.0, 0.8, agreement);
+#else
             float planeDistance = abs(dot(surfaceDelta, surfaceNormal));
             float geometryWeight = exp(-0.5 * planeDistance * planeDistance / (planeSigma * planeSigma));
+#endif
             if (geometryWeight > bestGeomW) {
                 bestGeomW = geometryWeight;
                 bestSlot = candIdx;
@@ -223,6 +248,13 @@ void screen_probe_gather() {
         vec3 irr = evalSHIrradiance(sh0, sh1, sh2, sh3, surfaceNormal);   // B1
         irr = max(irr, vec3(0.0));
 
+#ifdef PRIMAL_SURFACE_TRANSPORT
+        // Preserve the fraction of the footprint supported by the same
+        // surface independently of its lighting confidence.
+        float coverage = spatialWeight * geometryWeight;
+        support += coverage;
+        float w = coverage * sh0w;
+#else
         float baseWeight = spatialWeight * geometryWeight * sh0w;
         fallbackIrradianceSum += irr * baseWeight;
         fallbackConfidenceOut += sh0w * baseWeight;
@@ -241,23 +273,30 @@ void screen_probe_gather() {
         }
 
         float w = baseWeight * normalWeight;
+#endif
         irradianceSum += irr * w;
         confidenceOut += sh0w * w;
         weightSum += w;
     }
 
+#ifndef PRIMAL_SURFACE_TRANSPORT
     if (weightSum <= 1e-6 && fallbackWeightSum > 1e-6) {
         irradianceSum = fallbackIrradianceSum;
         confidenceOut = fallbackConfidenceOut;
         weightSum = fallbackWeightSum;
     }
 
+#endif
     if (weightSum <= 1e-6) {
         imageStore(outputTexture, ivec2(tid), vec4(0.0, 0.0, 0.0, 0.0));
         return;
     }
 
     vec3 finalIrr = irradianceSum / weightSum;
+#ifdef PRIMAL_SURFACE_TRANSPORT
+    float finalConf = (confidenceOut / weightSum) * smoothstep(0.0, 0.8, support);
+#else
     float finalConf = confidenceOut / weightSum;
+#endif
     imageStore(outputTexture, ivec2(tid), vec4(max(finalIrr, vec3(0.0)), finalConf));
 }

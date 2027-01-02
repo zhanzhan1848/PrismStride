@@ -822,6 +822,15 @@ void ScreenProbeGIPass::CreatePipelines() {
         return shader;
     };
 
+    // These Vulkan variants preserve the descriptor layout and entry names.
+    // Keep the legacy shader set for all other paths, including native backends.
+    const bool surfaceTransport = params_.require_measured_transport &&
+                                  device_->GetPlatform() == RHIPlatform::Vulkan;
+    auto CompileTransportShader = [&](const char* name, const char* entry) {
+        const std::string variant = std::string(name) + (surfaceTransport ? "_transport" : "");
+        return CompileShader(variant.c_str(), entry);
+    };
+
     auto placeShader = CompileShader("ScreenProbePlace", "screen_probe_place");
     auto traceShader = CompileShader("ScreenProbeTraceRays", "screen_probe_trace_rays");
     auto avgShader = CompileShader("ScreenProbeAverage", "screen_probe_average");
@@ -829,10 +838,10 @@ void ScreenProbeGIPass::CreatePipelines() {
         PRIMAL_LOG_STREAM(Error, "Render") << "[ScreenProbeGI] Average shader compilation failed" << std::endl;
         return;
     }
-    auto gatherShader = CompileShader("ScreenProbeGather", "screen_probe_gather");
-    auto temporalShader = CompileShader("ScreenProbeTemporal", "screen_probe_temporal");
+    auto gatherShader = CompileTransportShader("ScreenProbeGather", "screen_probe_gather");
+    auto temporalShader = CompileTransportShader("ScreenProbeTemporal", "screen_probe_temporal");
     auto spatialShader = CompileShader("ScreenProbeSpatialFilter", "screen_probe_spatial_filter");
-    auto denoiseShader = CompileShader("ScreenProbeDenoise", "screen_probe_denoise");
+    auto denoiseShader = CompileTransportShader("ScreenProbeDenoise", "screen_probe_denoise");
 
     // T5.1 hybrid split trace — HZB near (2a) + SDF far (2b) + finalize (2c).
     // Vulkan: separate SPIR-V files per kernel; Metal: entries in
@@ -844,9 +853,9 @@ void ScreenProbeGIPass::CreatePipelines() {
     ShaderHandle sdfTraceShader = handles::INVALID_SHADER;
     ShaderHandle finalizeShader = handles::INVALID_SHADER;
     if (isVk) {
-        hzbTraceShader = CompileShader("ScreenProbeTraceHZB", "screen_probe_trace_hzb");
+        hzbTraceShader = CompileTransportShader("ScreenProbeTraceHZB", "screen_probe_trace_hzb");
         sdfTraceShader = CompileShader("ScreenProbeTraceSDF", "screen_probe_trace_sdf");
-        finalizeShader = CompileShader("ScreenProbeTraceFinalize", "screen_probe_trace_finalize");
+        finalizeShader = CompileTransportShader("ScreenProbeTraceFinalize", "screen_probe_trace_finalize");
     } else {
         hzbTraceShader = CompileShader("ScreenProbeTraceRays", "screen_probe_trace_hzb");
         sdfTraceShader = CompileShader("ScreenProbeTraceRays", "screen_probe_trace_sdf");
@@ -1792,6 +1801,10 @@ ScreenProbeGIOutput ScreenProbeGIPass::AddPass(
     if (params_.require_measured_transport &&
         (!gbuffer_depth.IsValid() || !gbuffer_normal.IsValid() || !prev_frame_color.IsValid() ||
          !ddgi_fallback_available_ || !ddgi_measured_visibility_ ||
+         (device_->GetPlatform() == RHIPlatform::Vulkan &&
+          (hzb_trace_pipeline_ == handles::INVALID_PIPELINE ||
+           temporal_pipeline_ == handles::INVALID_PIPELINE ||
+           denoise_pipeline_ == handles::INVALID_PIPELINE)) ||
          place_pipeline_ == handles::INVALID_PIPELINE || avg_pipeline_ == handles::INVALID_PIPELINE ||
          gather_pipeline_ == handles::INVALID_PIPELINE || sdf_trace_pipeline_ == handles::INVALID_PIPELINE ||
          finalize_pipeline_ == handles::INVALID_PIPELINE || hit_distance_buffer_ == handles::INVALID_RESOURCE ||

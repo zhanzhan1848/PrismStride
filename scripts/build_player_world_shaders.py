@@ -290,6 +290,7 @@ def main():
         subprocess.run([args.naga, source, out / 'Nanite' / name], check=True)
     for name, entry in (('SSGITrace', 'ssgi_trace'), ('SSGIFilter', 'ssgi_filter'),
                         ('SSGITemporal', 'ssgi_temporal'),
+                        ('ScreenProbeTraceFinalize', 'screen_probe_trace_finalize'),
                         ('SSRTrace', 'ssr_trace'), ('SSRComposite', 'ssr_composite'),
                         ('SSAOFilter', 'ssao_filter'),
                         ('SurfaceCachePageClear', 'surface_cache_page_clear'),

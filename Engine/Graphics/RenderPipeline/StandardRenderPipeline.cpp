@@ -1402,14 +1402,15 @@ bool StandardRenderPipeline::PublishPlayerWorld() {
 bool StandardRenderPipeline::OnSceneChanged(const RenderScene& scene, bool first_bind) {
     if (!first_bind && !scene_reset_pending_ && last_bound_scene_id_ == scene.SceneIdentity()) return true;
     if (!first_bind && !scene_reset_pending_) {
-        // Detach the old pool against its real last use before the shared
-        // probe fields are drained. A retry must not unload another generation.
+        auto& draw = nanite::GPUDrivenDrawPipeline::Get();
+        draw.CancelDagStreaming();
+        if (!DrainResourceSubmissions()) return false;
+        draw.FinishDagSceneAfterDrain();
         if (streaming_manager_ && track_resource_submissions_ &&
             !streaming_manager_->BeginSceneUnload(frameCount_, 0, 0)) return false;
         scene_reset_pending_ = true;
     }
     if (scene_reset_pending_) {
-        if (!DrainResourceSubmissions()) return false;
         InvalidatePlacementField();
         // Two worlds can have the same local revision and camera. Neither
         // the previous depth pyramid nor its distance field belongs here.
@@ -1751,7 +1752,11 @@ void StandardRenderPipeline::Shutdown() { (void)TryShutdown(); }
 
 bool StandardRenderPipeline::TryShutdown() {
     if (!device_) return true;
-    if (!DrainResourceSubmissions() || (streaming_manager_ && !streaming_manager_->Shutdown())) {
+    auto& draw = nanite::GPUDrivenDrawPipeline::Get();
+    draw.CancelDagStreaming();
+    if (!DrainResourceSubmissions()) return false;
+    draw.FinishDagSceneAfterDrain();
+    if (streaming_manager_ && !streaming_manager_->Shutdown()) {
         PRIMAL_LOG_STREAM(Error, "Render") << "Pipeline shutdown deferred while resource use is pending";
         return false;
     }
@@ -2979,6 +2984,7 @@ bool StandardRenderPipeline::ResolveOffscreenSubmission(u32 slot, CommandBufferH
                                                          bool submitted, bool completed) {
     if (shadow_module_) shadow_module_->CompleteAfterWait(slot, submitted && completed);
     if (completed) {
+        if (submitted) nanite::GPUDrivenDrawPipeline::Get().CompleteDagUploadsAfterWait();
         if (submitted && !track_resource_submissions_ && !borrowed_light_slots_ && !editor_mode_ &&
             surface_cache_pass_ && device_->GetPlatform() == RHIPlatform::Vulkan)
             surface_cache_pass_->CompleteGeometryRead(slot);
@@ -3742,10 +3748,22 @@ void StandardRenderPipeline::InitializeSubsystems() {
         nanite::NaniteStreamingConfig streamCfg{};
         streamCfg.on_demand_page_pool = track_resource_submissions_ && p1_candidate_requested_.onDemandNanite;
         streamCfg.enable_meshlet_page_draw = track_resource_submissions_ && meshlet_page_draw_;
+#if !defined(__EMSCRIPTEN__) || defined(__EMSCRIPTEN_PTHREADS__)
+        const char* dagStreamingEnv = std::getenv("PRIMAL_DAG_STREAMING");
+        const bool wantDagStreaming = dagStreamingEnv && std::strcmp(dagStreamingEnv, "1") == 0;
+        if (wantDagStreaming && device_->GetPlatform() != rhi::RHIPlatform::Dawn) {
+            streamCfg.enable_dag_streaming = true;
+            if (const char* budgetMb = std::getenv("PRIMAL_DAG_STREAM_BUDGET_MB")) {
+                const int mb = std::atoi(budgetMb);
+                if (mb > 0) streamCfg.dag_payload_budget_bytes = static_cast<u64>(mb) * 1024ull * 1024ull;
+            }
+        }
+#endif
         auto manager = std::make_unique<nanite::NaniteStreamingManager>();
         manager->SetResourceLedger(&resource_ledger_);
         if (manager->Initialize(device_, streamCfg)) {
             streaming_manager_ = manager.release();
+            gpuDraw.SetDagStreamingManager(streaming_manager_);
         } else {
             PRIMAL_LOG_STREAM(Error, "Render") << "Nanite streaming initialization failed, using global meshlets";
         }
@@ -3801,7 +3819,7 @@ void StandardRenderPipeline::InitializeSubsystems() {
         voxResources.meshlet_buffer = gpuDraw.GetGlobalMeshletBuffer();
         voxResources.meshlet_vertices_buffer = gpuDraw.GetGlobalMeshletVerticesBuffer();
         voxResources.meshlet_triangles_buffer = gpuDraw.GetGlobalMeshletTrianglesBuffer();
-        voxResources.instance_data_buffer = gpuDraw.GetGlobalInstanceDataBuffer();
+        voxResources.instance_data_buffer = gpuDraw.GetVoxelInstanceBuffer();
         voxResources.num_instances = 0;
         PRIMAL_LOG_STREAM(Error, "Render") << "[SDF_INIT] vb=" << voxResources.vertex_buffer
                   << " mb=" << voxResources.meshlet_buffer
@@ -4175,6 +4193,7 @@ void StandardRenderPipeline::ShutdownSubsystems() {
     if (color_history_) { color_history_->Shutdown(); color_history_.reset(); }
     if (depth_history_) { depth_history_->Shutdown(); depth_history_.reset(); }
     if (hzb_system_) { hzb_system_->Shutdown(); hzb_system_.reset(); }
+    nanite::GPUDrivenDrawPipeline::Get().SetDagStreamingManager(nullptr);
     delete streaming_manager_;
     streaming_manager_ = nullptr;
 
@@ -5056,6 +5075,11 @@ bool StandardRenderPipeline::BeginMainCommand(FrameCommand& command, CommandGpuT
     return true;
 }
 
+void StandardRenderPipeline::PrefetchDagCameraCut(const math::m4x4& target, u32 framesUntilCut) {
+    if (streaming_manager_ && streaming_manager_->GetConfig().enable_dag_streaming)
+        nanite::GPUDrivenDrawPipeline::Get().PrefetchDagCameraCut(target, framesUntilCut);
+}
+
 bool StandardRenderPipeline::UpdatePerFrame(RenderScene& scene, RenderView& view, bool lightingGraph, u32 slot,
                                             FrameCommand* command) {
     if (surface_cache_pass_) {
@@ -5193,6 +5217,7 @@ bool StandardRenderPipeline::UpdatePerFrame(RenderScene& scene, RenderView& view
                     if (renderGraph_) renderGraph_->CompleteTrackedResourcesAfterWait(false);
                 } else if (!DrainResourceSubmissions()) return false;
             }
+            nanite::GPUDrivenDrawPipeline::Get().CompleteDagUploadsAfterWait();
             const auto previousPose = scene_snapshot_->GetDepthIdentity();
             u32 missingGeometry = 0;
             auto* missing = product_world_gi_ && !editor_mode_ ? &missingGeometry : nullptr;
@@ -5221,7 +5246,12 @@ bool StandardRenderPipeline::UpdatePerFrame(RenderScene& scene, RenderView& view
                                    !track_resource_submissions_;
             if (cpu_stall_audit::Scope phase("render.draw_geometry");
                 geometry.IsInitialized() &&
-                !geometry.TryUpdateGeometryData(*scene_snapshot_, true, patchDraw ? &previousPose : nullptr)) {
+                !geometry.TryUpdateGeometryData(*scene_snapshot_, true, patchDraw ? &previousPose : nullptr,
+                    [&] {
+                        if (!frameCount_ && culling_pipeline_)
+                            culling_pipeline_->RequestDagStreaming(*scene_snapshot_, candidateView,
+                                                                   view.GetProjectionMatrix(), true);
+                    })) {
                 if (surface_cache_pass_) surface_cache_pass_->InvalidateGeometryScene();
                 scene_snapshot_->MarkFullRebuild();
                 return useForwardFallback();
@@ -5933,6 +5963,8 @@ bool StandardRenderPipeline::UpdatePerFrame(RenderScene& scene, RenderView& view
     }
 
     LatchFrameCamera(candidateView, view.GetProjectionMatrix(), candidatePosition, source);
+    if (culling_pipeline_ && scene_snapshot_ && streaming_manager_ && streaming_manager_->GetConfig().enable_dag_streaming)
+        culling_pipeline_->RequestDagStreaming(*scene_snapshot_, view_matrix_, proj_matrix_, camera_cut_this_frame_);
     if (streaming_manager_) streaming_manager_->UpdateLRU(frameCount_, camera_position_);
     return true;
 }
@@ -7095,7 +7127,7 @@ bool StandardRenderPipeline::BuildRenderGraph(ResourceHandle backBuffer, u32 cbI
                     voxResources.meshlet_buffer = gpuDraw.GetGlobalMeshletBuffer();
                     voxResources.meshlet_vertices_buffer = gpuDraw.GetGlobalMeshletVerticesBuffer();
                     voxResources.meshlet_triangles_buffer = gpuDraw.GetGlobalMeshletTrianglesBuffer();
-                    voxResources.instance_data_buffer = gpuDraw.GetGlobalInstanceDataBuffer();
+                    voxResources.instance_data_buffer = gpuDraw.GetVoxelInstanceBuffer();
                     voxResources.num_instances = static_cast<u32>(data.scene_snapshot->ActiveInstances().size());
                     globalSDF.SetVoxelizationResources(voxResources);
 
@@ -10242,7 +10274,7 @@ void StandardRenderPipeline::RenderWithCommandBuffer(
     }
 
     recorded_temporal_ = true;
-    if (gpuDraw.IsInitialized() && scene_snapshot_ && !gpuDraw.UpdateMergedSkinning(*scene_snapshot_)) {
+    if (gpuDraw.IsInitialized() && !gpuDraw.IsDagStreaming() && scene_snapshot_ && !gpuDraw.UpdateMergedSkinning(*scene_snapshot_)) {
         RejectNaniteRecording(cbIdx);
         return;
     }
@@ -10331,7 +10363,7 @@ void StandardRenderPipeline::RenderWithCommandBuffer(
             voxResources.meshlet_buffer = gpuDraw.GetGlobalMeshletBuffer();
             voxResources.meshlet_vertices_buffer = gpuDraw.GetGlobalMeshletVerticesBuffer();
             voxResources.meshlet_triangles_buffer = gpuDraw.GetGlobalMeshletTrianglesBuffer();
-            voxResources.instance_data_buffer = gpuDraw.GetGlobalInstanceDataBuffer();
+            voxResources.instance_data_buffer = gpuDraw.GetVoxelInstanceBuffer();
             voxResources.num_instances = scene_snapshot_ ? static_cast<u32>(scene_snapshot_->ActiveInstances().size()) : 0;
             globalSDF.SetVoxelizationResources(voxResources);
 
@@ -12443,7 +12475,7 @@ void StandardRenderPipeline::Render(RenderScene& scene, RenderView& view,
             device.DestroyCommandBuffer(handle);
         }
     } skin{*device_};
-    const bool hasSkin = gpuDraw.IsInitialized() && scene_snapshot_ && gpuDraw.HasMergedSkinning();
+    const bool hasSkin = gpuDraw.IsInitialized() && !gpuDraw.IsDagStreaming() && scene_snapshot_ && gpuDraw.HasMergedSkinning();
     const bool recordSkin = hasSkin && (device_->GetPlatform() == RHIPlatform::Vulkan ||
                                         device_->GetPlatform() == RHIPlatform::Metal);
     const bool separate = recordSkin && device_->GetPlatform() == RHIPlatform::Vulkan &&
@@ -12462,7 +12494,7 @@ void StandardRenderPipeline::Render(RenderScene& scene, RenderView& view,
             skin_command_timing_.End(*skin.cmd);
             built = skin.pending = skin.cmd->End() && skin.cmd->Submit(0);
         }
-    } else if (!recordSkin && gpuDraw.IsInitialized() && scene_snapshot_) {
+    } else if (!recordSkin && gpuDraw.IsInitialized() && !gpuDraw.IsDagStreaming() && scene_snapshot_) {
         built = gpuDraw.UpdateMergedSkinning(*scene_snapshot_);
     }
     if (built) built = prepare();

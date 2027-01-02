@@ -102,6 +102,9 @@
 #include <stdexcept>
 #include <unordered_map>
 #include <map>
+#if defined(__APPLE__)
+#include "DagColdProbe.h"
+#endif
 
 using namespace prism::graphics;
 using namespace prism::graphics::rhi;
@@ -1291,19 +1294,9 @@ bool TestVulkanSponzaRenderGraph::LoadSponzaScene() {
     // env 命中时贴图落在同一覆盖目录，cwd 探测命中时为相对仓库的路径。
     const std::string baseDir =
         modelPath.substr(0, modelPath.size() - modelName.size());
-    std::ifstream file(modelPath, std::ios::binary | std::ios::ate);
-    if (!file.is_open()) {
-        std::cerr << "[Part30.4] Failed to open " << modelPath << std::endl;
-        return false;
-    }
-    std::streamsize modelSize = file.tellg();
-    file.seekg(0, std::ios::beg);
-    std::vector<char> modelBuffer(static_cast<size_t>(modelSize));
-    if (!file.read(modelBuffer.data(), modelSize)) {
-        std::cerr << "[Part30.4] Failed to read " << modelName << std::endl;
-        return false;
-    }
-
+#if defined(__APPLE__)
+    dag_probe::Start(modelPath);
+#endif
     if (EnvEnabled("SC_BOUNDARY_INDEX_SELFTEST") && !RunSCBoundaryIndexTest(device_)) return false;
     if (EnvEnabled("SC_GEOMETRY_SELFTEST") && !RunSCGeometryFirstHitTest(device_)) return false;
 
@@ -1311,14 +1304,17 @@ bool TestVulkanSponzaRenderGraph::LoadSponzaScene() {
     auto* audit = upload_audit::active;
     if (audit) audit->geometry = true;
     const auto geometryStart = upload_audit::Start(audit);
-    sceneMeshes_ = adapter.LoadRenderItemData(
-        device_, modelBuffer.data(), (u32)modelBuffer.size(), std::getenv("PRIMAL_TEST_LIGHT_FILE") != nullptr);
+    sceneMeshes_ = adapter.LoadRenderItemFile(
+        device_, modelPath, std::getenv("PRIMAL_TEST_LIGHT_FILE") != nullptr);
     if (audit) {
         audit->geometryNs = upload_audit::Now() - geometryStart;
         audit->geometry = false;
     }
+#if defined(__APPLE__)
+    dag_probe::Finish("load");
+#endif
     if (sceneMeshes_.empty()) {
-        std::cerr << "[Part30.4] LoadRenderItemData returned 0 meshes" << std::endl;
+        std::cerr << "[Part30.4] LoadRenderItemFile returned 0 meshes" << std::endl;
         return false;
     }
     std::cout << "[Part30.4] Loaded " << sceneMeshes_.size()
@@ -2941,6 +2937,23 @@ void TestVulkanSponzaRenderGraph::Run() {
     }();
     if (!graphCpuQosReady) std::_Exit(7);
 #endif
+    const bool camScript = std::getenv("SPONZA_CAM_SCRIPT") != nullptr;
+    static const bool loopCamera = EnvEnabled("SPONZA_DAG_LOOP");
+    bool requireScript = loopCamera;
+#if defined(__APPLE__)
+    requireScript |= dag_probe::measureCut;
+#endif
+    if (requireScript && (!camScript || std::getenv("SPONZA_DAG_CUT_LEAD"))) {
+        PRIMAL_LOG_STREAM(Error, "Render") << "[CamScript] DAG loop / cold cut requires the unannounced camera script";
+        std::exit(2);
+    }
+    const u32 cameraFrame = loopCamera ? u32(frameCount_ % 422) : u32(frameCount_);
+#if defined(__APPLE__)
+    // The loop wrap is also a teleport. Evict the private test file in
+    // both directions without announcing either destination to streaming.
+    const bool probeCut = camScript && (cameraFrame == 360 || (loopCamera && frameCount_ && !cameraFrame));
+    if (probeCut) dag_probe::BeforeCut();
+#endif
     prism::graphics::cpu_stall_audit::RunGuard cpuAudit(frameCount_);
     prism::graphics::rendergraph::cpu_timing::Frame graphCpuTiming(frameCount_);
     using FrameClock = std::chrono::steady_clock;
@@ -3175,9 +3188,20 @@ void TestVulkanSponzaRenderGraph::Run() {
     //   360    切镜（瞬移庭院对侧——view 矩阵 delta>1 触发管线自动判切，
     //          复位 TAA/探针历史；此机制本身是被验证对象，不手动 reset）
     //   361-420 静止收敛窗（切镜后第 1/2/4/8/16/60 帧各存 cut PPM）
-    const bool camScript = std::getenv("SPONZA_CAM_SCRIPT") != nullptr;
     if (camScript) {
-        const u32 f = (u32)frameCount_;
+        const u32 f = cameraFrame;
+        // Optional sequencer hint. The default replay is an unannounced
+        // teleport. Both modes use exactly the same trajectory and captures.
+        const prism::math::v3 destination{10.0f, 2.5f, -6.0f};
+        const prism::math::v3 orientation{10.0f, 178.0f, 0.0f};
+        if (const auto* lead = std::getenv("SPONZA_DAG_CUT_LEAD")) {
+            const auto frames = std::strtoul(lead, nullptr, 10);
+            if (pipeline_ && frames > 0 && frames <= 360 && f == 360 - frames) {
+                rhi::RHICamera target;
+                target.Initialize(destination, orientation);
+                pipeline_->PrefetchDagCameraCut(target.GetViewMatrix(), static_cast<u32>(frames));
+            }
+        }
         // 参考机位（SponzaReference.h 同值）
         const float bx = -12.5f, by = 1.7f, bz = -0.7f;
         const float bpitch = 14.0f, byaw0 = 2.0f;
@@ -4468,13 +4492,16 @@ void TestVulkanSponzaRenderGraph::Run() {
         if (!submitted) ++upload_audit::active->errors;
         upload_audit::End(*static_cast<VulkanDevice*>(device_));
     }
+#if defined(__APPLE__)
+    if (probeCut) dag_probe::Finish("cut");
+#endif
     if (timingEnabled) {
         const auto& f=renderSystem_.GetFrameTiming();const auto& s=pipeline_->GetStats();
         const auto& t=s.passExecutionTimes;
         const auto value=[&](const char* name){auto it=t.find(name);return it==t.end()?-1.0:it->second;};
         double total=0.0;for(const auto& [name,ms]:t){(void)name;total+=ms;}
-        const int phase = !camScript ? -1 : frameCount_<120 ? 0 : frameCount_<240 ? 1 :
-            frameCount_<300 ? 2 : frameCount_<360 ? 3 : 4;
+        const int phase = !camScript ? -1 : cameraFrame<120 ? 0 : cameraFrame<240 ? 1 :
+            cameraFrame<300 ? 2 : cameraFrame<360 ? 3 : 4;
         std::cout << "[FRAME_TIMING] frame=" << frameCount_ << " slot=" << frameIdx
                   << " phase=" << phase << " timing_only=" << timingOnly
                   << " interval_ms=" << intervalMs << " begin_ms=" << beginMs

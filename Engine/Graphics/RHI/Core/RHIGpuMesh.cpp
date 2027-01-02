@@ -252,7 +252,7 @@ namespace prism::graphics::rhi
         {
             // std::cout << "RHIGpuMesh: Creating element buffer, size=" << asset.element_buffer.size() << std::endl;
             if (!upload.Buffer(asset.element_buffer.data(), asset.element_buffer.size(), element_buffer_, BufferUsageFlags::Vertex, "MeshElementBuffer")) return false;
-        } else {
+        } else if (!asset.vertex_pages) {
             PRIMAL_LOG_STREAM(Info, "RHI") << "RHIGpuMesh: WARNING - element_buffer is EMPTY! num_vertices=" << asset.num_vertices << ", elements_type=" << asset.elements_type << std::endl;
         }
 

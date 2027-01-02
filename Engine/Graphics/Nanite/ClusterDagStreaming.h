@@ -204,6 +204,7 @@ struct DagViewHint {
 // One worker per active scene at most. It alone mutates the page cache. A
 // failed read or stale request cannot expose an incomplete cut to any view.
 struct DagGeometryStream {
+    utl::vector<rhi::RHIMeshlet> bindHeaders;
     using Clock = std::chrono::steady_clock;
     struct Page {
         std::shared_ptr<const rhi::DagPageSource> source;
@@ -425,8 +426,9 @@ struct DagGeometryStream {
     // voxelization. A failed detail read or upload must still try the roots.
     template<class Publish>
     bool PublishInitial(const utl::vector<rhi::RHIMeshlet>& meshlets, std::vector<u32> pinned,
-                        u64 rootGeneration, std::vector<u32> selected, u64 generation, Publish publish) {
-        if (generation != rootGeneration && selected.size() == pages.size()) {
+                        u64 rootGeneration, std::vector<u32> selected, u64 generation, Publish publish,
+                        bool rootsFirst = false) {
+        if (!rootsFirst && generation != rootGeneration && selected.size() == pages.size()) {
             auto detail = Build(meshlets, std::move(selected), generation);
             if (detail.valid && publish(std::move(detail))) return true;
         }

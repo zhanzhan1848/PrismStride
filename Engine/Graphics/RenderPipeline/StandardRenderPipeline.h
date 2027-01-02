@@ -80,6 +80,7 @@ class OfflineSDFMerger;
 class StandardRenderPipeline : public RenderPipeline {
 public:
     StandardRenderPipeline() = default;
+    void PrefetchDagCameraCut(const math::m4x4& target, u32 framesUntilCut);
     explicit StandardRenderPipeline(bool product_world_gi, bool editor_world_lights = false);
     // Hosts can create a pipeline before their first scene is loaded.
     bool WorldGIReady(bool allowPendingFit = false) const;

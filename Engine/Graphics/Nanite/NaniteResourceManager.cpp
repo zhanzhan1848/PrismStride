@@ -161,6 +161,12 @@ rhi::AABB ComputeLocalBounds(const rhi::AABB& vertices, const rhi::RHIGpuMesh* m
 // Planar meshes may have a zero extent along one axis.
 rhi::AABB ComputeVertexBounds(const rhi::RHIMeshAsset& asset) {
     rhi::AABB box;
+    if (asset.vertex_pages && asset.cluster_dag.HasDag()) {
+        // The wire bounds cover the same vertices without reading every page.
+        const auto* lo = asset.cluster_dag.mesh_aabb_min;
+        const auto* hi = asset.cluster_dag.mesh_aabb_max;
+        return {math::v3{lo[0], lo[1], lo[2]}, math::v3{hi[0], hi[1], hi[2]}};
+    }
     constexpr u64 stride = 3 * sizeof(f32);
     if (u64(asset.num_vertices) * stride > asset.position_buffer.size()) return {};
     for (u32 i = 0; i < asset.num_vertices; ++i) {

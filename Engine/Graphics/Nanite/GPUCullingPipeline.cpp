@@ -977,6 +977,15 @@ bool GPUCullingPipeline::ExecuteBatched(rhi::RHICommandBuffer* cmd, const Render
     return true;
 }
 
+void GPUCullingPipeline::RequestDagStreaming(const RenderSceneSnapshot& snapshot, const math::m4x4& view,
+                                              const math::m4x4& projection, bool cameraCut) {
+    if (initialized_ && gpuDrawPipeline_) {
+        gpuDrawPipeline_->RequestDagStreaming(snapshot, view, projection, execute_call_count_ + 1u,
+                                              dag_pixel_error_ * config_.lod_bias, cameraCut);
+        gpuDrawPipeline_->ScheduleDagCut();
+    }
+}
+
 bool GPUCullingPipeline::Execute(rhi::RHICommandBuffer* cmdBuffer,
                  const RenderSceneSnapshot& snapshot,
                  const math::m4x4& viewMatrix,
@@ -1066,6 +1075,13 @@ bool GPUCullingPipeline::Execute(rhi::RHICommandBuffer* cmdBuffer,
             ReadIndirectCount(bufferIndex, *count, false);
     }
 
+    if (gpuDrawPipeline_ &&
+        !gpuDrawPipeline_->PrepareDagStreaming(snapshot, streamingManager, viewMatrix, projectionMatrix,
+                                               execute_call_count_,
+                                               dag_pixel_error_ * config_.lod_bias, bufferIndex, *cmdBuffer)) {
+        PRIMAL_LOG_STREAM(Error, "Render") << "GPUCullingPipeline: ClusterDAG streaming prepare failed" << std::endl;
+        return false;
+    }
     if (!UploadSnapshot(cmdBuffer, snapshot)) return false;
 
     // An old pair may be retired by the draw pass later in this recording.

@@ -1124,21 +1124,8 @@ bool TestModularPipeline::LoadSponzaScene() {
 
     // Load .model file
     {
-        std::ifstream file(modelPath, std::ios::binary | std::ios::ate);
-        if (!file.is_open()) {
-            std::cerr << "[TestModularPipeline] Failed to open: " << modelPath << std::endl;
-            return false;
-        }
-        std::streamsize size = file.tellg();
-        file.seekg(0, std::ios::beg);
-        std::vector<char> buffer(size);
-        if (!file.read(buffer.data(), size)) {
-            std::cerr << "[TestModularPipeline] Failed to read: " << modelPath << std::endl;
-            return false;
-        }
-
         prism::graphics::SceneDataAdapter adapter;
-        sceneMeshes_ = adapter.LoadRenderItemData(device_.get(), buffer.data(), (uint32_t)buffer.size());
+        sceneMeshes_ = adapter.LoadRenderItemFile(device_.get(), modelPath);
         if (sceneMeshes_.empty()) {
             std::cerr << "[TestModularPipeline] No meshes loaded!" << std::endl;
             return false;

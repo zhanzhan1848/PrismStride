@@ -1,0 +1,32 @@
+# primal-runtime-scene v2
+scene "Bistro CDAG plus animated robot"
+env 0.05 0.05 0.06 1.0 0 0 0 10 100 0 0 0.4 0.6 0.9 1 0 1.0 0 0 0 0 0 0 0
+entity
+name "Panel"
+mesh "{model}"
+pos 0 0 0
+rot 0 0 0
+scl 1 1 1
+end
+entity
+name "Sun"
+pos 0 10 0
+rot 0.7 1.57 0
+scl 1 1 1
+light 0 3.0 1 0.95 0.9 0 45 5 1
+end
+entity
+name "Camera"
+pos -12.5 1.7 -0.7
+rot -0.244346 1.53589 0
+scl 1 1 1
+camera 0 65 0.1 300 1
+end
+entity
+name "AnimatedRobot"
+pos -9.5 1.2 -0.65
+rot 0 -1.57 0
+scl 1 1 1
+mesh "{mesh}"
+{animation}
+end

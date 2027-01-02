@@ -1,3 +1,4 @@
+#include "ClusterDagStreaming.h"
 #include "Graphics/MaterialInstance.h"
 #include "GPUDrivenDrawPipeline.h"
 #include "GPUMaterialRegistry.h"
@@ -2292,7 +2293,32 @@ bool GPUDrivenDrawPipeline::CreateDescriptorSets() {
     return true;
 }
 
+void GPUDrivenDrawPipeline::CancelDagStreaming() {
+    if (dag_stream_) dag_stream_->cancel.store(true, std::memory_order_relaxed);
+}
+
+void GPUDrivenDrawPipeline::FinishDagSceneAfterDrain() {
+    if (!dag_stream_) return;
+    // The pipeline confirmed completion before joining the page reader.
+    // Its mapped spare must be unmapped before any bank is destroyed.
+    dag_stream_.reset();
+    ReleaseRetiredDagBuffers(true, true);
+    DestroyGlobalGeometryBuffers();
+}
+
 void GPUDrivenDrawPipeline::DestroyGlobalGeometryBuffers() {
+    CancelDagStreaming();
+    dag_stream_.reset();
+    if (dag_voxel_instances_ != rhi::handles::INVALID_RESOURCE) device_->DestroyBuffer(dag_voxel_instances_);
+    dag_voxel_instances_ = rhi::handles::INVALID_RESOURCE;
+    if (!retired_dag_buffers_.empty()) ReleaseRetiredDagBuffers(true);
+    active_dag_layout_.reset();
+    dag_instance_group_count_.clear();
+    dag_group_resident_bits_.clear();
+    cpu_packed_dag_.clear();
+    dag_streaming_generation_applied_ = dag_requested_generation_ = 0;
+    if (dag_streaming_active_ && dag_streaming_manager_) dag_streaming_manager_->ClearDagGroups();
+    dag_streaming_active_ = false;
     // [PassDebugView 排查] 几何集签名重建用：销毁一次构建的全局几何缓冲。
     // 材质数据缓冲（editor_material_buffer_）不在此列——记录索引随
     // 注册递增，与几何集无关。
@@ -2325,6 +2351,706 @@ void GPUDrivenDrawPipeline::DestroyGlobalGeometryBuffers() {
     merged_geometry_valid_ = false;
     results_ = {};
 }
+
+void GPUDrivenDrawPipeline::ReleaseRetiredDagBuffers(bool shutdown, bool waited) {
+    if (shutdown) active_dag_layout_.reset();
+    const auto& fences = device_->FrameSlotCompletions();
+    for (auto it = retired_dag_buffers_.begin(); it != retired_dag_buffers_.end();) {
+        if (waited || fences.Serial(it->slot) > it->serial) it->complete = true;
+        // A layout denotes a recyclable native bank. Keep it in place
+        // until the generation targeting that layout is published. A CPU
+        // plan can use immutable offsets before the GPU releases the bank.
+        if (shutdown) it->layout.reset();
+        if (it->layout || !it->complete) { ++it; continue; }
+        for (auto h : it->buffers)
+            if (h != rhi::handles::INVALID_RESOURCE) device_->DestroyBuffer(h);
+        it = retired_dag_buffers_.erase(it);
+    }
+}
+
+bool GPUDrivenDrawPipeline::PublishDagCut(DagCompactCut&& cut, u32 slot) {
+    if (!cut.valid || cut.resident.size() != cpu_dag_cache_.groups.size()) return false;
+    if (cut.headers.empty() && (!skinned_vertex_ranges_.empty() || !cut.base || cut.base->resident != cut.resident ||
+                                !cut.patches.empty() || !cut.headerRanges.empty())) return false;
+    const auto start = DagGeometryStream::Clock::now();
+    const size_t resOff = global_dag_layout_.clusters_word_offset +
+        size_t(global_dag_layout_.cluster_count) * (sizeof(rhi::RHIDagClusterMeta) / sizeof(u32));
+    const size_t metadataWords = (resOff + cut.resident.size() + 3) & ~size_t(3);
+    auto& stream = *dag_stream_;
+    std::array<rhi::ResourceHandle*, 6> outputs{
+        &global_dag_layout_.buffer, &global_meshlet_buffer_, &global_meshlet_vertices_buffer_,
+        &global_meshlet_triangles_buffer_, &global_vertex_buffer_, &global_element_buffer_};
+    const bool first = global_meshlet_buffer_ == rhi::handles::INVALID_RESOURCE;
+    const bool replacePositions = first || stream.compactPositions;
+    const bool delta = cut.base != nullptr;
+    for (const auto& range : skinned_vertex_ranges_) {
+        const u32 end = range.first_meshlet + range.meshlets;
+        if (end > cut.headers.size()) return false;
+        for (u32 i = range.first_meshlet; i < end; ++i)
+            cut.headers[i].radius = cpu_meshlet_cache_[i].radius;
+    }
+    if (cut.donor && (first || cut.donor != active_dag_layout_)) return false;
+    const auto restore = [&]() {
+        if (!cut.donor) return true;
+        // These dynamic buffers on Apple silicon are host visible. Only
+        // read the immutable, CPU-uploaded suffix. Skinning writes the
+        // disjoint eager prefix. No mapped address escapes this scope.
+        const auto& cap = cut.donor->capacity;
+        const auto* refs = static_cast<const u32*>(device_->MapBuffer(*outputs[2]));
+        const auto* pos = static_cast<const DagPosition*>(device_->MapBuffer(*outputs[4]));
+        const auto* attr = static_cast<const DagVertexElement*>(device_->MapBuffer(*outputs[5]));
+        const bool ok = refs && pos && attr &&
+            cut.RestoreStaticRows({refs, cap.index}, {pos, cap.vertex}, {attr, cap.vertex});
+        if (attr) device_->UnmapBuffer(*outputs[5]);
+        if (pos) device_->UnmapBuffer(*outputs[4]);
+        if (refs) device_->UnmapBuffer(*outputs[2]);
+        if (!ok) return false;
+        cut.copies.clear();
+        cut.retained.reset();
+        return true;
+    };
+    if (delta && !restore()) return false;
+    const u64 metadataBytes = u64(metadataWords) * sizeof(u32);
+    // An exact static revisit omits the CPU copy, but every bank still
+    // owns the complete header buffer including the duplicate root rows.
+    const u64 headerCount = cut.headers.empty() ? cpu_meshlet_cache_.size() + stream.roots.size()
+                                                : cut.headers.size();
+    const u64 headerBytes = headerCount * sizeof(rhi::RHIMeshlet);
+    bool reuseDense = false;
+    RetiredDagBuffers next{};
+    next.buffers.fill(rhi::handles::INVALID_RESOURCE);
+    if (delta || cut.repack) {
+        if (first || !cut.layout || retired_dag_buffers_.empty()) return false;
+        auto& spare = retired_dag_buffers_.front();
+        if (!spare.complete || !spare.layout || (delta && cut.base != spare.layout)) return false;
+        // Fragmentation may require dense offsets even when the completed
+        // bank is large enough. Reuse all six handles together and overwrite
+        // all live ranges. A failed write still discards the whole spare.
+        if (!delta && stream.compactPositions) {
+            const DagRegion have = spare.layout->capacity;
+            const std::array<u64, 6> sizes{metadataBytes, headerBytes, u64(have.index) * sizeof(u32),
+                have.triangle, u64(have.vertex) * sizeof(DagPosition), u64(have.vertex) * sizeof(DagVertexElement)};
+            reuseDense = cut.layout->FitsDense(have);
+            for (size_t i = 0; reuseDense && i < sizes.size(); ++i) {
+                u64 bytes = 0;
+                reuseDense = device_->GetBufferByteSize(spare.buffers[i], bytes) && bytes >= sizes[i];
+            }
+            if (reuseDense) cut.layout->capacity = have;
+        }
+        if (delta || reuseDense) next = std::move(spare);
+        else for (auto h : spare.buffers) device_->DestroyBuffer(h);
+        retired_dag_buffers_.erase(retired_dag_buffers_.begin());
+    }
+
+    u64 uploaded = 0;
+    const auto write = [&](size_t i, const void* data, u64 bytes, u64 offset, u64 capacity) {
+        if (!data || !bytes || offset > capacity || bytes > capacity - offset ||
+            ((bytes | offset) & 3u)) return false;
+        uploaded += bytes;
+        return device_->UpdateBufferData(next.buffers[i], data, bytes, offset);
+    };
+    const auto upload = [&](size_t i, const auto& data, const char* name, u64 count = 0,
+                            const void* prefix = nullptr, u64 prefixBytes = 0) {
+        rhi::BufferDesc desc{};
+        const bool gather = cut.gatherDense && (i == 4 || i == 5);
+        const u64 bytes = gather ? u64(cut.layout->live.vertex - cut.layout->pinned.vertex) * sizeof(*data.data())
+                                 : u64(data.size()) * sizeof(*data.data());
+        desc.size = count ? count * sizeof(*data.data()) : bytes;
+        desc.bindFlags = u32(rhi::BufferUsageFlags::Storage) | u32(rhi::ResourceUsage::UnorderedAccess);
+        desc.usage = rhi::GPUMemoryUsage::Dynamic;
+        if (device_->GetPlatform() == rhi::RHIPlatform::Metal) desc.memoryUsage = desc.usage;
+        desc.name = name;
+        auto& h = next.buffers[i];
+        if (!reuseDense) h = device_->CreateBuffer(desc);
+        if (h == rhi::handles::INVALID_RESOURCE) return false;
+        if (prefixBytes || gather) {
+            const bool leased = (i==4 || i==5) && stream.pinnedVertices.count;
+            if ((prefixBytes && !leased && !prefix) || prefixBytes > desc.size || bytes > desc.size - prefixBytes) return false;
+            if (void* mapped = device_->MapBuffer(h)) {
+                bool ok = true;
+                if (gather) {
+                    const auto old = *outputs[i];
+                    const void* source = device_->MapBuffer(old);
+                    ok = cut.GatherDenseRows(mapped, data.data(), source, sizeof(*data.data()),
+                                             data.size(), cut.layout->live.vertex);
+                    if (source) device_->UnmapBuffer(old);
+                } else if (bytes) {
+                    std::memcpy(static_cast<u8*>(mapped) + prefixBytes, data.data(), bytes);
+                }
+                // The static suffix is already in the mapped bank. Retire
+                // its staging before touching the large animated prefix.
+                if (ok && leased) {
+                    if (i == 5) { cut.elements = {}; cut.elementStorage.reset(); }
+                    else { cut.positions = {}; cut.positionStorage.reset(); }
+                    stream.pinnedVertices.Write(mapped, i == 5);
+                } else if (ok && prefixBytes) {
+                    std::memcpy(mapped, prefix, prefixBytes);
+                }
+                device_->UnmapBuffer(h);
+                if (!ok) return false;
+                uploaded += prefixBytes + bytes;
+                return true;
+            }
+            if (gather) return false; // Never upload sparse slices as contiguous data.
+            std::unique_ptr<u8[]> scratch;
+            if (leased) {
+                scratch = std::unique_ptr<u8[]>(new u8[static_cast<std::size_t>(prefixBytes)]);
+                stream.pinnedVertices.Write(scratch.get(), i==5);
+                prefix = scratch.get();
+            }
+            return write(i, prefix, prefixBytes, 0, desc.size) &&
+                   (!bytes || write(i, data.data(), bytes, prefixBytes, desc.size));
+        }
+        if (device_->GetPlatform() == rhi::RHIPlatform::Dawn)
+            return write(i, data.data(), bytes, 0, desc.size);
+        uploaded += bytes;
+        return UploadGeometryBuffer(*device_, h, data.data(), bytes, desc.size);
+    };
+    // Retain the static starting view without speculative space. Mixed
+    // cuts can return with a different vertex count even for the same
+    // camera, so their first bank also needs the suffix growth reserve.
+    const bool exactStart = first && !stream.pinEagerVertices;
+    if (cut.layout && (exactStart || (device_->GetPlatform() != rhi::RHIPlatform::Metal &&
+                                      device_->GetPlatform() != rhi::RHIPlatform::Vulkan)))
+        cut.layout->capacity = cut.layout->live;
+    const DagRegion capacity = cut.layout ? cut.layout->capacity : DagRegion{};
+    const DagRegion prefix = cut.layout ? cut.layout->pinned : DagRegion{};
+    const auto initializeMetadata = [&] {
+        rhi::BufferDesc desc{};
+        desc.name = "Dag.Metadata";
+        desc.size = metadataBytes;
+        desc.bindFlags = u32(rhi::BufferUsageFlags::Storage) | u32(rhi::ResourceUsage::UnorderedAccess);
+        desc.usage = rhi::GPUMemoryUsage::Dynamic;
+        if (device_->GetPlatform() == rhi::RHIPlatform::Metal) desc.memoryUsage = desc.usage;
+        const auto buffer = next.buffers[0] = device_->CreateBuffer(desc);
+        if (buffer == rhi::handles::INVALID_RESOURCE) return false;
+        const auto pack = [&](u32* dst) {
+            return WriteDagMetadata({dst, metadataWords}, cpu_dag_cache_.instance_meta,
+                cpu_dag_cache_.nodes, cpu_dag_cache_.groups, cpu_dag_cache_.cluster_meta, cut.resident);
+        };
+        if (device_->GetPlatform() != rhi::RHIPlatform::Dawn) {
+            if (void* mapped = device_->MapBuffer(buffer)) {
+                const bool ok = pack(static_cast<u32*>(mapped));
+                device_->UnmapBuffer(buffer);
+                uploaded += metadataBytes;
+                return ok;
+            }
+        }
+        // Only unmappable buffers require a linear upload source.
+        cpu_packed_dag_.resize(metadataWords);
+        return pack(cpu_packed_dag_.data()) &&
+               write(0, cpu_packed_dag_.data(), metadataBytes, 0, metadataBytes);
+    };
+    const auto update = [&]() {
+        // Completed banks already contain this scene's immutable hierarchy,
+        // including when we have to repack their geometry densely.
+        if ((delta || reuseDense) && !write(0, cut.resident.data(), cut.resident.size() * sizeof(u32),
+                                            resOff * sizeof(u32), metadataBytes)) return false;
+        if (!delta) {
+            if ((!reuseDense && !initializeMetadata()) ||
+                !upload(1, cut.headers, "Dag.Meshlets") ||
+                !upload(2, cut.indices, "Dag.Indices", capacity.index, stream.eagerIndices.data(),
+                        u64(prefix.index) * sizeof(u32))) return false;
+            // Dense uploads consume their sources synchronously. Once the layout
+            // owns the live counts, release staging before allocating the next
+            // buffer. Failed generations are discarded, never retried in place.
+            if (cut.layout) { cut.indices = {}; cut.indexStorage.reset(); }
+            if (!upload(3, cut.triangles, "Dag.Triangles", capacity.triangle,
+                        stream.eagerTriangles.data(), prefix.triangle)) return false;
+            if (cut.layout) { cut.triangles = {}; cut.triangleStorage.reset(); }
+            // The live donor remains bound until all uploads succeed.
+            // Fill retained rows only once the temporary index and
+            // triangle arrays have been released.
+            if (!restore()) return false;
+            if (!replacePositions) return true;
+            if (!stream.compactPositions)
+                return upload(4, stream.positions, "Dag.Positions") && upload(5, stream.elements, "Dag.Elements");
+            if (!upload(5, cut.elements, "Dag.Elements", capacity.vertex, stream.elements.data(),
+                        u64(prefix.vertex) * sizeof(DagVertexElement))) return false;
+            cut.elements = {};
+            cut.elementStorage.reset();
+            return upload(4, cut.positions, "Dag.Positions", capacity.vertex, stream.positions.data(),
+                          u64(prefix.vertex) * sizeof(DagPosition));
+        }
+        for (const auto& range : skinned_vertex_ranges_) {
+            constexpr u64 stride = sizeof(rhi::RHIMeshlet);
+            if (!write(1, cut.headers.data() + range.first_meshlet, range.meshlets * stride,
+                       range.first_meshlet * stride, headerBytes)) return false;
+        }
+        for (const auto& [begin, end] : cut.headerRanges) {
+            constexpr u64 stride = sizeof(rhi::RHIMeshlet);
+            if (begin >= end || end > cut.headers.size() ||
+                !write(1, cut.headers.data() + begin, (end - begin) * stride, begin * stride, headerBytes))
+                return false;
+        }
+        const auto transfer = [&](const auto& patch, auto&& store) {
+            const auto& region = cut.layout->meshes[patch.mesh];
+            const auto& src = patch.staging;
+            const auto& dst = region.offset;
+            const auto& n = region.count;
+            const auto range = [&](size_t i, const auto& data, u32 from, u32 to, u32 length, u32 limit) {
+                if (!length) return true;
+                if (u64(from) + length > data.size()) return false;
+                const u64 stride = sizeof(*data.data());
+                return store(i, data.data() + from, length * stride, to * stride, limit * stride);
+            };
+            if (!range(2, cut.indices, src.index, dst.index, n.index, capacity.index) ||
+                !range(3, cut.triangles, src.triangle, dst.triangle, n.triangle, capacity.triangle) ||
+                !range(4, cut.positions, src.vertex, dst.vertex, n.vertex, capacity.vertex) ||
+                !range(5, cut.elements, src.vertex, dst.vertex, n.vertex, capacity.vertex)) return false;
+            return true;
+        };
+#if defined(__APPLE__) && defined(__aarch64__)
+        // Large deltas target a completed, unpublished bank. Map only on
+        // the render thread. Each patch owns a disjoint region of every
+        // destination, and all copies join before unmapping or publishing.
+        if (cut.coldBatch && cut.patches.size() >= DagGeometryStream::ParallelBatchSize &&
+            (device_->GetPlatform() == rhi::RHIPlatform::Vulkan ||
+             device_->GetPlatform() == rhi::RHIPlatform::Metal)) {
+            std::array<std::byte*, 6> mapped{};
+            const std::array<u64, 6> limits{0, 0, u64(capacity.index) * sizeof(u32),
+                capacity.triangle, u64(capacity.vertex) * sizeof(DagPosition),
+                u64(capacity.vertex) * sizeof(DagVertexElement)};
+            size_t count = 2;
+            for (; count < mapped.size(); ++count) {
+                u64 size = 0;
+                if (!device_->GetBufferByteSize(next.buffers[count], size) || size < limits[count]) break;
+                mapped[count] = static_cast<std::byte*>(device_->MapBuffer(next.buffers[count]));
+                if (!mapped[count]) break;
+            }
+            const bool ready = count == mapped.size();
+            std::atomic<bool> failed{};
+            std::array<u64, DagGeometryStream::MaxLanes> copied{};
+            if (ready) {
+                stream.RunBatch(cut.patches.size(), [&](u32 lane, size_t j) {
+                    if (!transfer(cut.patches[j], [&](size_t i, const void* src, u64 n, u64 offset, u64 limit) {
+                        if (!src || !n || offset > limit || n > limit - offset || ((n | offset) & 3u))
+                            return false;
+                        std::memcpy(mapped[i] + offset, src, n);
+                        copied[lane] += n;
+                        return true;
+                    })) failed.store(true, std::memory_order_relaxed);
+                }, 0, 4);
+            }
+            while (count > 2) device_->UnmapBuffer(next.buffers[--count]);
+            if (ready) {
+                for (auto n : copied) uploaded += n;
+                return !failed.load(std::memory_order_relaxed);
+            }
+        }
+#endif
+        for (const auto& patch : cut.patches)
+            if (!transfer(patch, write)) return false;
+        return true;
+    };
+    if (!update()) {
+        // Writes may already have modified the spare. Discard its layout and
+        // handles together. No published handle or residency bit was touched.
+        for (auto h : next.buffers)
+            if (h != rhi::handles::INVALID_RESOURCE) device_->DestroyBuffer(h);
+        return false;
+    }
+    for (size_t i = 0; i < (replacePositions ? 6u : 4u); ++i)
+        std::swap(*outputs[i], next.buffers[i]);
+    stream.ObservePublication(active_dag_layout_);
+    next.layout = std::move(active_dag_layout_);
+    if (device_->GetPlatform() == rhi::RHIPlatform::Vulkan || device_->GetPlatform() == rhi::RHIPlatform::Metal)
+        active_dag_layout_ = cut.layout;
+    if (!first) {
+        next.complete = false;
+        next.slot = slot;
+        next.serial = device_->FrameSlotCompletions().Serial(slot);
+        retired_dag_buffers_.push_back(std::move(next));
+    }
+    dag_group_resident_bits_.assign(cut.resident.begin(), cut.resident.end());
+    ++dag_cut_serial_;
+    dag_streaming_generation_applied_ = cut.generation;
+    const DagRegion live = cut.layout ? cut.layout->live :
+        DagRegion{static_cast<u32>(cut.indices.size()), static_cast<u32>(cut.triangles.size()),
+                  static_cast<u32>(stream.compactPositions ? cut.positions.size() : stream.positions.size())};
+    total_meshlet_vertex_count_ = live.index;
+    total_meshlet_triangle_count_ = live.triangle;
+    total_vertex_count_ = live.vertex;
+    const double publishMs = DagGeometryStream::Ms(start);
+
+    if (first || std::getenv("PRIMAL_DAG_STREAM_STATS")) {
+        u64 bankBytes = (cut.layout ? capacity : live).Bytes() + headerBytes + metadataBytes;
+        for (const auto& item : retired_dag_buffers_)
+            if (item.layout) bankBytes += item.layout->capacity.Bytes() + headerBytes + metadataBytes;
+        u64 headerUpload = delta ? 0 : headerBytes;
+        for (const auto& range : cut.headerRanges) headerUpload += (range.end - range.begin) * sizeof(rhi::RHIMeshlet);
+        PRIMAL_LOG_STREAM(Info, "Render") << "[DagStream] generation=" << cut.generation
+            << " resident=" << std::count(cut.resident.begin(), cut.resident.end(), 1u)
+            << " reads=" << cut.reads << " evicted=" << cut.evictions
+            << " read_bytes=" << cut.bytesRead << " cache_bytes=" << cut.pageBytes
+            << " index_bytes=" << u64(live.index) * sizeof(u32) + live.triangle
+            << " positions=" << total_vertex_count_ << " source_positions=" << stream.positions.size() + stream.pinnedVertices.count + stream.leasedPositions
+            << " copied_meshes=" << std::count_if(cut.patches.begin(), cut.patches.end(),
+                [&](const auto& patch) { return cut.donor && cut.copyMesh[patch.mesh]; })
+            << " pinned_source=" << stream.pinnedVertices.count
+            << " leased_positions=" << stream.leasedPositions
+            << " remap_bytes=" << cut.remapBytes + (stream.localRemap.capacity() + stream.remap.capacity()) * sizeof(u32)
+            << " attribute_scratch=" << cut.attributeScratchBytes
+            << " attribute_bytes=" << u64(total_vertex_count_) * (sizeof(DagPosition) + sizeof(DagVertexElement))
+            << " read_ms=" << cut.readMs << " compact_ms=" << cut.buildMs << " publish_ms=" << publishMs
+            << " vertex_read_ms=" << cut.vertexReadMs << " vertex_read_bytes=" << cut.vertexReadBytes
+            << " upload_bytes=" << uploaded << " delta=" << u32(delta) << " repack=" << u32(cut.repack)
+            << " reused_bank=" << u32(reuseDense) << " reused_meshes=" << cut.reusedMeshes << " rebuilt_meshes=" << cut.patches.size()
+            << " live_bytes=" << live.Bytes() << " capacity_bytes=" << (cut.layout ? capacity : live).Bytes()
+            << " cold_batch=" << int(cut.coldBatch) << " bank_bytes=" << bankBytes << " worker_ms=" << cut.readMs + cut.buildMs
+            << " header_bytes=" << headerUpload << " header_total=" << headerBytes
+            << " header_ranges=" << cut.headerRanges.size()
+            << " retiring=" << retired_dag_buffers_.size() << std::endl;
+    }
+    return true;
+}
+
+void GPUDrivenDrawPipeline::PrefetchDagCameraCut(const math::m4x4& target, u32 framesUntilCut) {
+#if !defined(__EMSCRIPTEN__) || defined(__EMSCRIPTEN_PTHREADS__)
+    if (dag_streaming_active_ && dag_stream_) {
+        dag_stream_->hint.target = target;
+        dag_stream_->hint.remaining = framesUntilCut;
+    }
+#else
+    (void)target;
+    (void)framesUntilCut;
+#endif
+}
+
+void GPUDrivenDrawPipeline::RequestDagStreaming(const RenderSceneSnapshot& scene_snapshot,
+                                                const math::m4x4& currentView,
+                                                const math::m4x4& projection_matrix,
+                                                u64 frame, f32 pixel_error, bool cameraCut) {
+    if (!dag_streaming_active_ || !dag_streaming_manager_ || !cpu_dag_cache_.IsValid()) return;
+    auto& stream = *dag_stream_;
+    if (stream.requestedFrame == frame) return;
+    const auto& instances = scene_snapshot.GetInstanceData();
+    if (instances.size() != cpu_dag_cache_.instance_meta.size()) return;
+    // Hint selection also marks expiry and cancellation as discontinuities
+    // to discard obsolete jobs. Only an actual view cut may wait for pages.
+    const bool actualCut = cameraCut;
+    const bool predicted = stream.hint.Select(currentView, cameraCut);
+    const auto& view_matrix = predicted ? stream.hint.target : currentView;
+    const math::m4x4 invView = rhi::math::Inverse(view_matrix);
+    const f32 camPos[3] = {
+        math::elem(invView, 3, 0), math::elem(invView, 3, 1), math::elem(invView, 3, 2)};
+    const f32 projY = std::max(1e-4f, std::fabs(math::elem(projection_matrix, 1, 1)));
+    const f32 errThreshold = std::max(0.0f, pixel_error) /
+        static_cast<f32>(std::max(1u, visibility_config_.height));
+
+    auto maxScale = [](const math::m4x4& w) -> f32 {
+        const f32 c0 = std::sqrt(math::elem(w, 0, 0) * math::elem(w, 0, 0) +
+                                 math::elem(w, 0, 1) * math::elem(w, 0, 1) +
+                                 math::elem(w, 0, 2) * math::elem(w, 0, 2));
+        const f32 c1 = std::sqrt(math::elem(w, 1, 0) * math::elem(w, 1, 0) +
+                                 math::elem(w, 1, 1) * math::elem(w, 1, 1) +
+                                 math::elem(w, 1, 2) * math::elem(w, 1, 2));
+        const f32 c2 = std::sqrt(math::elem(w, 2, 0) * math::elem(w, 2, 0) +
+                                 math::elem(w, 2, 1) * math::elem(w, 2, 1) +
+                                 math::elem(w, 2, 2) * math::elem(w, 2, 2));
+        return std::max(std::max(c0, c1), c2);
+    };
+
+    // Demand is per group. The manager closes it over *all* coarser parents.
+    // Expand the side planes a little to prefetch before the next camera turn.
+    const f32 projX = std::abs(math::elem(projection_matrix, 0, 0));
+    const f32 forward = math::elem(projection_matrix, 2, 3) > 0.f ? 1.f : -1.f;
+    constexpr f32 margin = 1.1f;
+    // A queued view can be several frames old when it is published.
+    // Shift only the spare frustum margin toward the incoming edge. The
+    // current frustum remains covered even if the turn stops or reverses.
+    constexpr f32 guard = margin - 1.f;
+    const auto sweep = [&](u32 axis, f32 projection) {
+        if (cameraCut || stream.requestedFrame == UINT64_MAX || frame <= stream.requestedFrame ||
+            std::abs(math::elem(projection_matrix, 2, 3)) < 1.e-4f)
+            return 0.f;
+        return DagGeometryStream::GuardShift(stream.requestedView, currentView, axis, projection,
+                                             forward, guard, math::elem(projection_matrix, 2, axis));
+    };
+    const float dx = sweep(0, projX), dy = sweep(1, projY);
+    const bool previousTurn = stream.turning && frame > 0 && stream.requestedFrame == frame - 1;
+    stream.turning = std::max(std::abs(dx), std::abs(dy)) > guard / rhi::MAX_FRAMES_IN_FLIGHT;
+    // While panning, incoming clusters may be on screen by the time
+    // the new cut is published. Keep the swept guard at equal priority.
+    const bool prioritizeVisible = !stream.turning;
+    struct Plane { f32 slope, scale; };
+    const auto plane = [](f32 proj, f32 slope) {
+        return Plane{slope, std::sqrt(proj * proj + slope * slope)};
+    };
+    const f32 visibleX = plane(projX, 1.f).scale, visibleY = plane(projY, 1.f).scale;
+    const Plane left = plane(projX, margin - dx), right = plane(projX, margin + dx);
+    const Plane bottom = plane(projY, margin - dy), top = plane(projY, margin + dy);
+    for (u32 i = 0; i < instances.size(); ++i) {
+        const auto& meta = cpu_dag_cache_.instance_meta[i];
+        if ((meta.flags & 1u) == 0u) continue;
+        const auto& world = instances[i].world_matrix;
+        const f32 scale = maxScale(world);
+        const auto localToView = view_matrix * world;
+        for (u32 j = 0; j < dag_instance_group_count_[i]; ++j) {
+            const u32 index = meta.group_base + j;
+            const auto& group = cpu_dag_cache_.groups[index];
+            const auto* c = group.lod_center;
+            const auto v = localToView * math::v4{c[0], c[1], c[2], 1.f};
+            const f32 z = forward * v.z;
+            const f32 radius = group.lod_radius * scale;
+            if (z + radius < 0.f || v.x * projX > right.slope * z + right.scale * radius ||
+                -v.x * projX > left.slope * z + left.scale * radius ||
+                 v.y * projY > top.slope * z + top.scale * radius ||
+                -v.y * projY > bottom.slope * z + bottom.scale * radius) continue;
+            const f32 error = rhi::ComputeDagPerspectiveProjectedError(
+                c, group.lod_radius, group.simplified_error, world, scale, camPos, projY, 0.1f);
+            if (error > errThreshold) {
+                // Keep the first moving view on its original ordering.
+                // On sustained turns, rank refinements by their projected
+                // size, page cost and coverage. Keep a nonzero floor
+                // for refinements that have yet to enter the swept view.
+                float score = error;
+                if (stream.turning) {
+                    if (previousTurn) {
+                        // Simplification spheres can extend far past the
+                        // incoming edge. Rank the covered fraction using
+                        // the constituent meshlets and the swept frustum.
+                        u32 covered = 0, fine = 0;
+                        for (u32 k = 0; k < group.cluster_count; ++k) {
+                            const auto& h = cpu_meshlet_cache_[meta.cluster_base + group.first_cluster + k];
+                            const auto a = localToView * math::v4{h.center[0], h.center[1], h.center[2], 1.f};
+                            const float depth = forward * a.z, r = h.radius * scale;
+                            if (depth + r >= 0.f && std::abs(a.x * projX - dx * depth) <= depth + r * visibleX &&
+                                std::abs(a.y * projY - dy * depth) <= depth + r * visibleY) {
+                                ++covered;
+                                if (r * 4.f < radius && r * projY < 0.025f * depth) ++fine;
+                            }
+                        }
+                        const float fraction = float(covered) / std::max(1u, u32(group.cluster_count));
+                        const float angular = radius * projY / std::max(0.1f, z);
+                        const float coverage = std::clamp(angular, 0.375f, 1.f);
+                        // Use the covered fraction directly so a barely
+                        // intersecting mesh cannot crowd out small visible
+                        // details. The angular floor bounds the size bias.
+                        const float weight = 0.0625f + 0.9375f * fraction;
+                        score = error * std::sqrt(coverage) * weight / stream.pages[index].pageCost;
+                        // Compact groups of many small meshlets lose thin silhouettes
+                        // together. Favor their intermediate cut before leaf detail.
+                        if (group.depth > 0 && group.cluster_count >= 8 && angular < 0.125f)
+                            score *= 1.f + 3.f * float(fine) / float(group.cluster_count);
+                    } else {
+                        score /= std::sqrt(float(std::max(1u, u32(group.cluster_count))));
+                    }
+                }
+                const u32 priority = static_cast<u32>(std::min(score * 1000000.f, 1000000000.f));
+                // Guard-only requests may populate spare capacity, but must
+                // not displace a visible refinement under pressure. Parents
+                // inherit the maximum priority across all requesting views.
+                const bool visible = std::abs(v.x) * projX <= z + radius * visibleX &&
+                                     std::abs(v.y) * projY <= z + radius * visibleY;
+                // A simplified group sphere can extend far beyond the
+                // actual clusters. Test their bounds before spending the
+                // visible priority tier, without suppressing guard requests.
+                bool onScreen = false;
+                if (prioritizeVisible && visible) {
+                    for (u32 k = 0; k < group.cluster_count; ++k) {
+                        const auto& h = cpu_meshlet_cache_[meta.cluster_base + group.first_cluster + k];
+                        const auto a = localToView * math::v4{h.center[0], h.center[1], h.center[2], 1.f};
+                        const f32 depth = forward * a.z, r = h.radius * scale;
+                        if (depth + r >= 0.f && std::abs(a.x) * projX <= depth + r * visibleX &&
+                            std::abs(a.y) * projY <= depth + r * visibleY) {
+                            onScreen = true;
+                            break;
+                        }
+                    }
+                }
+                const u32 demand = std::max(1u, priority) | (onScreen ? 0x40000000u : 0u);
+                auto& stored = dag_request_priorities_[index];
+                if (!stored) dag_request_touched_.push_back(index);
+                stored = std::max(stored, demand);
+            }
+        }
+    }
+
+    stream.requestedProjection = projection_matrix;
+    dag_request_batch_.clear();
+    for (u32 index : dag_request_touched_) {
+        dag_request_batch_.push_back({index, dag_request_priorities_[index]});
+        dag_request_priorities_[index] = 0;
+    }
+    dag_request_touched_.clear();
+    const auto generation = dag_streaming_manager_->SubmitDagRequestsAndProcess(
+        frame, dag_request_batch_, nullptr, dag_requested_bits_);
+    dag_requested_generation_ = generation;
+    stream.ObserveView(currentView, frame, generation, cameraCut);
+    stream.MarkView(frame, generation, actualCut);
+    if (cameraCut) {
+        if (std::getenv("PRIMAL_DAG_STREAM_STATS"))
+            PRIMAL_LOG_STREAM(Info, "Render") << "[DagDemand] cull=" << frame << " generation=" << generation
+                << " predicted=" << predicted << " applied=" << dag_streaming_generation_applied_;
+        // A pan may accept partial progress. A discontinuous view must never
+        // publish an in-flight generation from the other side of the cut.
+#if !defined(__EMSCRIPTEN__) || defined(__EMSCRIPTEN_PTHREADS__)
+        if (stream.pending.valid() && stream.pendingGeneration != generation) {
+            stream.cancel.store(true, std::memory_order_relaxed);
+            stream.discardPending = true;
+        }
+#endif
+    }
+}
+
+void GPUDrivenDrawPipeline::ScheduleDagCut() {
+    if (dag_stream_ && global_meshlet_buffer_ != rhi::handles::INVALID_RESOURCE)
+        QueueDagCut(dag_stream_->requestedFrame, dag_requested_generation_);
+}
+
+void GPUDrivenDrawPipeline::QueueDagCut(u64 frame, u64 generation) {
+#if !defined(__EMSCRIPTEN__) || defined(__EMSCRIPTEN_PTHREADS__)
+    auto& stream = *dag_stream_;
+    if (stream.discardPending && stream.pending.wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
+        stream.pending.get();
+        stream.mappedTriangles.reset();
+        stream.discardPending = false;
+    }
+    if (stream.pending.valid() || generation == dag_streaming_generation_applied_ || frame < stream.retryAfter) return;
+    const auto& bits = dag_requested_bits_;
+    if (std::equal(bits.begin(), bits.end(), dag_group_resident_bits_.begin())) {
+        stream.firstDeferred = UINT64_MAX;
+        dag_streaming_generation_applied_ = generation;
+        return;
+    }
+    stream.cancel.store(false, std::memory_order_relaxed);
+    stream.pendingGeneration = generation;
+    ReleaseRetiredDagBuffers(false);
+    // Select only between generations. Move handles, offsets and their
+    // completion serial together. Publication still checks the front fence.
+    const bool urgent = stream.IsCut(frame, generation);
+    auto& retired = retired_dag_buffers_;
+    if (retired.size() == 2 && retired[0].layout && retired[1].layout) {
+        if (urgent && retired[0].complete != retired[1].complete) {
+            if (retired[1].complete) std::swap(retired[0], retired[1]);
+        } else if (stream.PreferSecond(*retired[0].layout, *retired[1].layout, bits, urgent)) {
+            std::swap(retired[0], retired[1]);
+        }
+    }
+    if (retired.size() == 2 && retired.back().layout && retired.back().layout == stream.settled.lock() &&
+        (stream.DeferMotion(frame, !retired.front().complete) ||
+         stream.CoalesceSmallChange(frame, bits, dag_group_resident_bits_))) return;
+    // Never allocate a fourth bank. A normal update may plan with a bank
+    // still in flight, but cannot write it until its slot has completed.
+    const bool preserve = !urgent && retired.size() == 1 && retired.front().layout &&
+                          retired.front().layout == stream.settled.lock();
+    stream.targetingBank = !retired.empty() && retired.front().layout && !preserve &&
+                           (retired.front().complete || retired.size() >= 2);
+    auto base = stream.targetingBank ? retired.front().layout : nullptr;
+    std::shared_ptr<const DagResidentLayout> donor;
+#if defined(__APPLE__) && defined(__aarch64__)
+    // Retained corners can be recovered from the immutable displayed
+    // suffix even when the destination is a different, completed bank.
+    if ((urgent && stream.pinnedVertices.count) || (skinned_vertex_ranges_.empty() && !stream.pinEagerVertices))
+        donor = active_dag_layout_;
+#endif
+    const bool staticRevisit = urgent && skinned_vertex_ranges_.empty();
+    std::span<const u8> bankTriangles;
+#if defined(__APPLE__) && defined(__aarch64__)
+    // Only map a fence-complete, matching static bank. An unavailable
+    // mapping leaves the original two-stream disk path in place.
+    if (staticRevisit && base && retired.front().complete && base->resident == bits &&
+        (device_->GetPlatform() == rhi::RHIPlatform::Vulkan ||
+         device_->GetPlatform() == rhi::RHIPlatform::Metal)) {
+        const auto handle = retired.front().buffers[3];
+        u64 bytes = 0;
+        if (device_->GetBufferByteSize(handle, bytes) && bytes >= base->capacity.triangle) {
+            if (auto* p = static_cast<const u8*>(device_->MapBuffer(handle))) {
+                stream.mappedTriangles = {p, [dev = device_, handle](const u8*) { dev->UnmapBuffer(handle); }};
+                bankTriangles = {p, base->capacity.triangle};
+            }
+        }
+    }
+#endif
+    stream.pending = std::async(std::launch::async, [this, &stream, bankTriangles, donor,
+                                                     bits = std::vector<u32>(bits), generation, staticRevisit,
+                                                     urgent, base = std::move(base)]() mutable {
+#if defined(__APPLE__)
+        // A real cut blocks first-frame culling. Only its short-lived async
+        // worker carries user-initiated QoS into the two synchronous batches.
+        if (urgent) pthread_set_qos_class_self_np(QOS_CLASS_USER_INITIATED, 0);
+#else
+        (void)urgent;
+#endif
+        const auto& headers = stream.bindHeaders.empty() ? cpu_meshlet_cache_ : stream.bindHeaders;
+        return stream.Build(headers, std::move(bits), generation, base, donor, staticRevisit, bankTriangles);
+    });
+#else
+    (void)frame;
+    (void)generation;
+#endif
+}
+
+bool GPUDrivenDrawPipeline::PrepareDagStreaming(const RenderSceneSnapshot& scene_snapshot,
+                                                NaniteStreamingManager* streaming,
+                                                const math::m4x4& view_matrix,
+                                                const math::m4x4& projection_matrix,
+                                                u64 frame,
+                                                f32 pixel_error, u32 bufferIndex, rhi::RHICommandBuffer& cmd) {
+    // A residency change may replace both destination buffers this frame.
+    if (!PublishDagStreaming(scene_snapshot, streaming, view_matrix, projection_matrix,
+                             frame, pixel_error, bufferIndex)) return false;
+    if (skinned_vertex_ranges_.empty()) return true;
+    if (dag_streaming_active_ && !UpdateMergedSkinning(scene_snapshot, &cmd, bufferIndex)) return false;
+    if (std::getenv("PRIMAL_DAG_STREAM_STATS"))
+        PRIMAL_LOG_STREAM(Info, "Render") << "[DagSkin] cull=" << frame
+            << " generation=" << dag_streaming_generation_applied_ << " ranges=" << skinned_vertex_ranges_.size()
+            << " recorded=" << (last_skin_recorded_ ? "true" : "false");
+    return true;
+}
+
+bool GPUDrivenDrawPipeline::PublishDagStreaming(const RenderSceneSnapshot& scene_snapshot,
+                                                NaniteStreamingManager* streaming,
+                                                const math::m4x4& view_matrix,
+                                                const math::m4x4& projection_matrix,
+                                                u64 frame,
+                                                f32 pixel_error, u32 bufferIndex) {
+    if (streaming) dag_streaming_manager_ = streaming;
+    if (!dag_streaming_active_ || !dag_streaming_manager_ || !cpu_dag_cache_.IsValid()) return true;
+
+    ReleaseRetiredDagBuffers(false);
+    RequestDagStreaming(scene_snapshot, view_matrix, projection_matrix, frame, pixel_error, false);
+    auto& stream = *dag_stream_;
+    const u64 generation = dag_requested_generation_;
+    ScheduleDagCut();
+    // Only the recording thread publishes buffers, before culling binds
+    // the new geometry. Never write into a frame slot still used by the GPU.
+    DagCompactCut cut;
+#if defined(__EMSCRIPTEN__) && !defined(__EMSCRIPTEN_PTHREADS__)
+    return true;
+#else
+    const auto writable = [&] {
+        if (stream.targetingBank)
+            return !retired_dag_buffers_.empty() && retired_dag_buffers_.front().complete;
+        return retired_dag_buffers_.size() < rhi::MAX_FRAMES_IN_FLIGHT;
+    };
+    const bool trace = stream.IsCut(frame, generation) && std::getenv("PRIMAL_DAG_STREAM_STATS");
+    const auto start = trace ? DagGeometryStream::Clock::now() : DagGeometryStream::Clock::time_point{};
+    const bool prepared = stream.TakePrepared(frame, generation, cut, writable,
+                                              [&] { QueueDagCut(frame, generation); });
+    if (trace) {
+        PRIMAL_LOG_STREAM(Info, "Render") << "[DagCut] cull=" << frame << " generation=" << generation
+            << " wait_ms=" << DagGeometryStream::Ms(start) << " writable=" << writable()
+            << " ready=" << (prepared && cut.valid) << std::endl;
+    }
+    if (!prepared) return true;
+    if (cut.generation != generation) {
+        const auto& latest = dag_requested_bits_;
+        if (std::equal(latest.begin(), latest.end(), dag_group_resident_bits_.begin()))
+            dag_streaming_generation_applied_ = generation;
+    }
+#endif
+    if (generation != dag_streaming_generation_applied_ &&
+        (!cut.valid || !PublishDagCut(std::move(cut), bufferIndex))) {
+        PRIMAL_LOG_STREAM(Error, "Render") << "[DagStream] kept previous cut, failed group=" << cut.failedGroup;
+        stream.retryAfter = frame + 60;
+    }
+    // A different demand may have arrived while the worker was busy.
+    QueueDagCut(frame, generation);
+    return true;
+}
+
 
 void GPUDrivenDrawPipeline::MarkSkinnedInstances(std::span<InstanceData> instances) const {
     if (skinned_vertex_ranges_.empty()) return;
@@ -2359,6 +3085,26 @@ bool GPUDrivenDrawPipeline::ReplaceMergedInstances(const RenderSceneSnapshot& sn
     if (!UploadGeometryBuffer(*device_, replacement, instances.data(), desc.size, desc.size)) {
         if (replacement != rhi::handles::INVALID_RESOURCE) device_->DestroyBuffer(replacement);
         return false;
+    }
+    if (dag_stream_) {
+        if (dag_stream_->voxelRanges.size() != instances.size()) {
+            device_->DestroyBuffer(replacement);
+            return false;
+        }
+        for (size_t i = 0; i < instances.size(); ++i) {
+            const auto [base, count] = dag_stream_->voxelRanges[i];
+            if (!count) continue;
+            instances[i].meshlet_base = base;
+            instances[i].cluster_count = count;
+        }
+        auto voxel = device_->CreateBuffer(desc);
+        if (!UploadGeometryBuffer(*device_, voxel, instances.data(), desc.size, desc.size)) {
+            if (voxel != rhi::handles::INVALID_RESOURCE) device_->DestroyBuffer(voxel);
+            device_->DestroyBuffer(replacement);
+            return false;
+        }
+        if (dag_voxel_instances_ != rhi::handles::INVALID_RESOURCE) device_->DestroyBuffer(dag_voxel_instances_);
+        dag_voxel_instances_ = voxel;
     }
     // Earlier submissions retain their pose until their descriptors retire.
     if (global_instance_data_buffer_ != rhi::handles::INVALID_RESOURCE)
@@ -2440,6 +3186,7 @@ bool GPUDrivenDrawPipeline::UpdateMergedSkinning(const RenderSceneSnapshot& snap
             return mesh && mesh->HasSkinning();
         })) return true;
 
+    last_skin_recorded_ = cmd != nullptr;
     if (slot >= rhi::MAX_FRAMES_IN_FLIGHT || !TryUpdateGeometryData(snapshot, false)) return false;
     for (auto& range : skinned_vertex_ranges_) {
         auto* mesh = RenderMesh::GetByEntityId(range.entity);
@@ -2457,7 +3204,8 @@ void GPUDrivenDrawPipeline::UpdateGeometryData(const RenderSceneSnapshot& scene_
 }
 
 bool GPUDrivenDrawPipeline::TryUpdateGeometryData(const RenderSceneSnapshot& scene_snapshot, bool refreshInstances,
-                                                 const std::array<u64, 4>* drainedPose) {
+                                                 const std::array<u64, 4>* drainedPose,
+                                                 const std::function<void()>& selectInitialDagView) {
     if (!device_) return false;
     const auto failUpload = [this]() {
         PRIMAL_LOG_STREAM(Error, "Render") << "[GPUDraw] Incomplete merged geometry upload";
@@ -2512,7 +3260,7 @@ bool GPUDrivenDrawPipeline::TryUpdateGeometryData(const RenderSceneSnapshot& sce
         if (instanceData.empty()) { DestroyGlobalGeometryBuffers(); return true; }
         if (GetCullingMeshletCount(scene_snapshot)) {
             if (refreshInstances && !expandSkinBounds(cpu_meshlet_cache_, true)) return failUpload();
-            if (drainedPose && *drainedPose == instance_pose_ &&
+            if (!dag_stream_ && drainedPose && *drainedPose == instance_pose_ &&
                 global_instance_data_buffer_ != rhi::handles::INVALID_RESOURCE) {
                 u64 bytes = 0;
                 for (const auto& range : scene_snapshot.DrawChanges()) {
@@ -2545,17 +3293,20 @@ bool GPUDrivenDrawPipeline::TryUpdateGeometryData(const RenderSceneSnapshot& sce
     const u32 totalClusters = scene_snapshot.GetClusterRefCount();
     if (instanceData.size() != scene_snapshot.GetInstanceCount()) return failUpload();
 
-    struct PackedV3 { float x, y, z; };
-    struct VertexElement {
-        u32 colorTSign;       // 4 bytes
-        u32 normal;           // 4 bytes (stored as uint, unpacked to vec2)
-        u32 tangent;          // 4 bytes (stored as uint, unpacked to vec2)
-        u32 padding;          // 4 bytes (padding for alignment)
-        math::v2 uv;          // 8 bytes
-        // Total: 4+4+4+4+8 = 24 bytes
-    };
-    static_assert(sizeof(VertexElement) == 24);
-
+    using PackedV3 = DagPosition;
+    using VertexElement = DagVertexElement;
+    const bool wantStream = !NeedsMaterialBatches() && culling_pipeline_ && culling_pipeline_->DagTraversalReady() &&
+        dag_streaming_manager_ && dag_streaming_manager_->GetConfig().enable_dag_streaming;
+    // DDGI source-triangle diagnostics address the original vertex numbers.
+    const bool compactPositions = !std::getenv("DDGI_FIRST_NATIVE_NORMAL") &&
+        !std::getenv("DDGI_ANALYTIC_FIRST_RHO") && !std::getenv("DDGI_ANALYTIC_FIRST_POSITION") &&
+        !std::getenv("DDGI_ANALYTIC_FIRST_RHO_PREFIX");
+    std::vector<DagGeometryStream::Page> pages;
+    DagGeometryStream::PinnedVertices pinned;
+    bool leasePrefix = wantStream && compactPositions &&
+        (device_->GetPlatform()==rhi::RHIPlatform::Metal || device_->GetPlatform()==rhi::RHIPlatform::Vulkan);
+    std::vector<std::shared_ptr<const rhi::RHIMeshAsset>> leases;
+    u64 leasedPositions = 0;
     utl::vector<rhi::RHIMeshlet> mergedMeshlets;
     utl::vector<u32> mergedVertices;
     utl::vector<u8> mergedTriangles;
@@ -2579,78 +3330,84 @@ bool GPUDrivenDrawPipeline::TryUpdateGeometryData(const RenderSceneSnapshot& sce
     u32 maxDagDepth = 0;
     u32 maxBvhHeight = 0;
 
-    // Hold the immutable asset while appending its geometry.
     auto appendGeometry = [&](const InstanceData& instance, u64 key) -> MergedGeometrySpan {
-        const id::id_type geometry = instance.geometry_id;
-        const auto meshOwner = content::acquire_rhi_mesh_asset(content::get_rhi_mesh_id(geometry));
-        if (!meshOwner) return {};
-        const auto& meshAsset = *meshOwner;
-        if (meshAsset.position_buffer.empty() || meshAsset.position_buffer.size() % sizeof(PackedV3))
+        const auto geometry = instance.geometry_id;
+        const bool deform = (key >> 32) != 0;
+        auto lease = content::acquire_rhi_mesh_asset(content::get_rhi_mesh_id(geometry));
+        if (!lease) return {};
+        const bool legacySigns = LegacyNormalSignsEnabled(device_);
+        if (lease->vertex_pages && (deform || !wantStream || !compactPositions || legacySigns ||
+            !lease->cluster_dag.HasDag() || !lease->cluster_dag.page_source || lease->cluster_dag.groups.empty())) {
+            auto full = std::make_shared<rhi::RHIMeshAsset>(*lease);
+            if (!rhi::MaterializeVertexBuffers(*full)) return {};
+            lease = std::move(full);
+        }
+        const auto& meshAsset = *lease;
+        const auto& fileVertices = meshAsset.vertex_pages;
+        if (!fileVertices && (meshAsset.position_buffer.empty() || meshAsset.position_buffer.size() % sizeof(PackedV3)))
             return {};
-
-        const u64 positions = meshAsset.position_buffer.size() / sizeof(PackedV3);
-        if (positions > UINT32_MAX - mergedPositions.size()) return {};
+        const u64 positions = fileVertices ? fileVertices->VertexCount() :
+            meshAsset.position_buffer.size() / sizeof(PackedV3);
+        const u32 currentPositionOffset = leasePrefix ? pinned.count : static_cast<u32>(mergedPositions.size());
+        if (positions > UINT32_MAX - currentPositionOffset) return {};
         const u32 posCount = static_cast<u32>(positions);
-        const u32 currentPositionOffset = static_cast<u32>(mergedPositions.size());
-        if (key >> 32) skinned_vertex_ranges_.push_back({instance.entity_id, currentPositionOffset,
+        if (deform) skinned_vertex_ranges_.push_back({instance.entity_id, currentPositionOffset,
             static_cast<u32>(mergedMeshlets.size()), instance.cluster_count});
-        const u64 required = currentPositionOffset + positions;
-        if (required > mergedPositions.capacity()) {
-            const u64 capacity = mergedPositions.capacity();
-            mergedPositions.reserve(std::max(required, capacity + capacity / 2));
-        }
-        mergedPositions.resize(required);
-        std::memcpy(mergedPositions.data() + currentPositionOffset, meshAsset.position_buffer.data(),
-                    meshAsset.position_buffer.size());
-
-        u32 elemCount = posCount;
-        const u64 srcTotal = meshAsset.element_buffer.size();
-        const u8* srcData = meshAsset.element_buffer.data();
-        const u64 srcStride = (elemCount > 0) ? (srcTotal / elemCount) : 0;
-        if (srcStride == 24 || srcStride == 20) {
-            const u64 uvOffset = (srcStride == 24) ? 16 : 12;
-            for(u32 i=0; i<elemCount; ++i) {
-                const u8* src = srcData + i * srcStride;
-                VertexElement dest{};
-                dest.colorTSign = (u32)src[0] | ((u32)src[1] << 8) |
-                                  ((u32)src[2] << 16) | ((u32)src[3] << 24);
-                u16 n0, n1, t0, t1;
-                memcpy(&n0, src + 4, sizeof(u16));
-                memcpy(&n1, src + 6, sizeof(u16));
-                memcpy(&t0, src + 8, sizeof(u16));
-                memcpy(&t1, src + 10, sizeof(u16));
-                dest.normal = ((u32)n0 << 16) | (u32)n1;
-                dest.tangent = ((u32)t0 << 16) | (u32)t1;
-                dest.padding = 0;
-                memcpy(&dest.uv, src + uvOffset, sizeof(math::v2));
-                mergedElements.push_back(dest);
+        u32 sourceIndex = UINT32_MAX;
+        if (!deform && wantStream && compactPositions && !legacySigns && meshAsset.cluster_dag.HasDag() &&
+            meshAsset.cluster_dag.page_source && !meshAsset.cluster_dag.groups.empty() &&
+            (fileVertices || meshAsset.element_buffer.size() == positions * 20 || meshAsset.element_buffer.size() == positions * 24)) {
+            sourceIndex = static_cast<u32>(leases.size());
+            leases.push_back(lease);
+            leasedPositions += positions;
+        } else if (!leasePrefix || legacySigns || meshAsset.cluster_dag.HasDag() || !pinned.Add(lease)) {
+            // One incompatible source ends deferred packing. Preserve all
+            // earlier offsets, then append this mesh through legacy conversion.
+            pinned.Materialize(mergedPositions, mergedElements);
+            leasePrefix = false;
+            const u64 required = currentPositionOffset + positions;
+            if (required > mergedPositions.capacity()) {
+                const u64 capacity = mergedPositions.capacity();
+                mergedPositions.reserve(std::max(required, capacity + capacity / 2));
             }
-        } else if (meshAsset.element_buffer.size() >= u64(elemCount) * 8) {
-            const u8* srcData = meshAsset.element_buffer.data();
-            for(u32 i=0; i<elemCount; ++i) {
-                const u8* src = srcData + u64(i) * 8;
-                VertexElement dest{};
-                dest.colorTSign = (u32)src[0] | ((u32)src[1] << 8) | ((u32)src[2] << 16) | ((u32)src[3] << 24);
-                u16 n0 = *reinterpret_cast<const u16*>(src + 4);
-                u16 n1 = *reinterpret_cast<const u16*>(src + 6);
-                dest.normal = ((u32)n0 << 16) | (u32)n1;
-                dest.tangent = 0;
-                dest.padding = 0;
-                dest.uv = math::v2{0.0f, 0.0f};
-                mergedElements.push_back(dest);
-            }
-        } else {
-            // Element buffer missing or wrong size - fill with defaults
-            VertexElement defaultElem{};
-            defaultElem.colorTSign = 0xFFFFFFFF;
-            defaultElem.normal = 0x80008000; // {0, 0} → Z=1 (up)
-            defaultElem.tangent = 0x80008000;
-            defaultElem.uv = math::v2{0.0f, 0.0f};
-            for(u32 i=0; i<elemCount; ++i) mergedElements.push_back(defaultElem);
-        }
+            mergedPositions.resize(required);
+            std::memcpy(mergedPositions.data() + currentPositionOffset, meshAsset.position_buffer.data(),
+                        meshAsset.position_buffer.size());
 
-        if(LegacyNormalSignsEnabled(device_))
-            RecoverLegacyRasterSigns(meshAsset,mergedElements,mergedElements.size()-elemCount);
+            const u32 elemCount = posCount;
+            const u64 srcStride = meshAsset.element_buffer.size() / elemCount;
+            if (srcStride == 24 || srcStride == 20) {
+                const auto* srcData = meshAsset.element_buffer.data();
+                for (u32 i = 0; i < elemCount; ++i)
+                    mergedElements.push_back(PackDagElement(srcData + i * srcStride, static_cast<u32>(srcStride)));
+            } else if (meshAsset.element_buffer.size() >= u64(elemCount) * 8) {
+                // 8-byte source format (static_normal: color[3]+t_sign+normal[2]) - convert to 24-byte
+                const u8* srcData = meshAsset.element_buffer.data();
+                for(u32 i=0; i<elemCount; ++i) {
+                    const u8* src = srcData + u64(i) * 8;
+                    VertexElement dest{};
+                    dest.colorTSign = (u32)src[0] | ((u32)src[1] << 8) | ((u32)src[2] << 16) | ((u32)src[3] << 24);
+                    u16 n0 = *reinterpret_cast<const u16*>(src + 4);
+                    u16 n1 = *reinterpret_cast<const u16*>(src + 6);
+                    dest.normal = ((u32)n0 << 16) | (u32)n1;
+                    dest.tangent = 0; // No tangent data
+                    dest.padding = 0;
+                    dest.uv = math::v2{0.0f, 0.0f};
+                    mergedElements.push_back(dest);
+                }
+            } else {
+                // Element buffer missing or wrong size - fill with defaults
+                VertexElement defaultElem{};
+                defaultElem.colorTSign = 0xFFFFFFFF;
+                defaultElem.normal = 0x80008000; // {0, 0} → Z=1 (up)
+                defaultElem.tangent = 0x80008000;
+                defaultElem.uv = math::v2{0.0f, 0.0f};
+                for(u32 i=0; i<elemCount; ++i) mergedElements.push_back(defaultElem);
+            }
+
+            if (legacySigns)
+                RecoverLegacyRasterSigns(meshAsset, mergedElements, mergedElements.size() - elemCount);
+        }
 
         auto verifyRadius = [&](rhi::RHIMeshlet& global) {
             // The cooked sphere can round inward. Verify the local radius
@@ -2658,7 +3415,7 @@ bool GPUDrivenDrawPipeline::TryUpdateGeometryData(const RenderSceneSnapshot& sce
             // The merged header's last word is zero for deforming geometry.
             static_assert(offsetof(rhi::RHIMeshlet, padding) == 60);
             global.padding = 0;
-            if (batch_frustum_enabled_ && !(key >> 32)) {
+            if (!wantStream && batch_frustum_enabled_ && !deform) {
                 double maxSquared = 0;
                 for (u32 i = 0; i < global.vertex_count; ++i) {
                     const auto& p = mergedPositions[mergedVertices[global.vertex_offset + i]];
@@ -2682,7 +3439,7 @@ bool GPUDrivenDrawPipeline::TryUpdateGeometryData(const RenderSceneSnapshot& sce
 
         if (!(key >> 32) && meshAsset.cluster_dag.HasDag()) {
             rhi::RHIClusterDagData eager;
-            if (meshAsset.cluster_dag.page_source) eager = meshAsset.cluster_dag;
+            if (meshAsset.cluster_dag.page_source && !wantStream) eager = meshAsset.cluster_dag;
             const auto& dag = eager.page_source ? eager : meshAsset.cluster_dag;
             // The loader can run before graphics pipelines are available.
             // Recover the original eager layout if streaming cannot be used.
@@ -2720,15 +3477,26 @@ bool GPUDrivenDrawPipeline::TryUpdateGeometryData(const RenderSceneSnapshot& sce
                 if (idx >= posCount) return {};
                 mergedVertices.push_back(idx + currentPositionOffset);
             }
+            const auto& file = dag.page_source;
+            if (wantStream) {
+                for (u32 local = 0; local < dag.groups.size(); ++local) {
+                    const auto& group = dag.groups[local];
+                    if (!group.cluster_count || u64(group.first_cluster) + group.cluster_count > dag.clusters.size())
+                        return {};
+                    const auto& first = dag.clusters[group.first_cluster];
+                    pages.push_back({file, local, first.vertex_offset, first.triangle_offset,
+                                     sourceIndex == UINT32_MAX ? currentPositionOffset : 0u, {}, sourceIndex});
+                }
+            }
             for (const auto& dc : dag.clusters) {
                 if (dc.vertex_count > kMeshletMaxVertices || dc.triangle_count > kMeshletMaxTriangles ||
-                    u64(dc.vertex_offset) + dc.vertex_count > vertices.size() ||
-                    u64(dc.triangle_offset) + 3u * dc.triangle_count > triangles.size() ||
+                    u64(dc.vertex_offset) + dc.vertex_count > (file ? file->VertexCount() : vertices.size()) ||
+                    u64(dc.triangle_offset) + 3u * dc.triangle_count > (file ? file->TriangleBytes() : triangles.size()) ||
                     dc.group_id >= dag.groups.size() ||
                     (dc.refined_group_id != rhi::kClusterDagInvalidRef && dc.refined_group_id >= dag.groups.size())) {
                     return {};
                 }
-                if (!ValidLocalTriangleIndices(triangles.data(), triangles.size(), dc.triangle_offset,
+                if (!file && !ValidLocalTriangleIndices(triangles.data(), triangles.size(), dc.triangle_offset,
                                                dc.triangle_count, dc.vertex_count)) {
                     return {};
                 }
@@ -2825,9 +3593,18 @@ bool GPUDrivenDrawPipeline::TryUpdateGeometryData(const RenderSceneSnapshot& sce
     const u32 totalMeshlets = static_cast<u32>(mergedMeshlets.size());
     const u32 totalVertices = static_cast<u32>(mergedVertices.size());
     const u32 totalTriangles = static_cast<u32>(mergedTriangles.size());
-    const u32 totalPositions = static_cast<u32>(mergedPositions.size());
-    const u32 totalElements = static_cast<u32>(mergedElements.size());
-
+    const bool streamDag = wantStream && !mergedDagGroups.empty();
+    // A scene with no DAG, or even one nonpaged group, needs an
+    // ordinary contiguous vertex array before upload.
+    if (pinned.count && (!streamDag || leases.empty() ||
+        !std::all_of(pages.begin(), pages.end(), [&](const auto& p) {
+            return p.source && p.sourceIndex < leases.size() && leases[p.sourceIndex];
+        }))) {
+        pinned.Materialize(mergedPositions, mergedElements);
+    }
+    const u32 totalPositions = pinned.count ? pinned.count : static_cast<u32>(mergedPositions.size());
+    const u32 totalElements = pinned.count ? pinned.count : static_cast<u32>(mergedElements.size());
+    if (!streamDag) {
     // R19（2026-11-16，run 43887484324）：本函数创建的全部全局 buffer 的
     // bindFlags 补显式 ResourceUsage::UnorderedAccess 位。D3D12 端 R16 reroute
     // 据此把宿主可见堆（Dynamic→UPLOAD）改道 DEFAULT+ALLOW_UNORDERED_ACCESS
@@ -2890,10 +3667,48 @@ bool GPUDrivenDrawPipeline::TryUpdateGeometryData(const RenderSceneSnapshot& sce
         !upload(global_vertex_buffer_, mergedPositions, positionDesc) ||
         !upload(global_element_buffer_, mergedElements, elementDesc)) return failUpload();
 
-    // Dawn Storage buffers are GPU-only; MapBuffer returns zeroed staging and
-    // Unmap uploads those zeros back, clobbering the data. Cache the CPU-side
-    // meshlets so ExecuteShadowCulling can do CPU frustum culling without
-    // touching the GPU buffer.
+    }
+    cpu_meshlet_cache_ = std::move(mergedMeshlets);
+    if (streamDag) {
+        dag_stream_ = std::make_unique<DagGeometryStream>();
+        auto& stream = *dag_stream_;
+        // Pose bounds may grow while a worker builds a future cut. Give it
+        // immutable source headers and patch the current radii at publication.
+        if (!skinned_vertex_ranges_.empty()) stream.bindHeaders = cpu_meshlet_cache_;
+        stream.pages = std::move(pages);
+        stream.eagerIndices = std::move(mergedVertices);
+        stream.eagerTriangles = std::move(mergedTriangles);
+        stream.positions = std::move(mergedPositions);
+        stream.elements = std::move(mergedElements);
+        stream.compactPositions = compactPositions;
+        // Rigid controls and animated actors share the same fast path when
+        // every DAG group is paged. Never pin an eager DAG's finer LODs here.
+        stream.pinEagerVertices = !skinned_vertex_ranges_.empty() ||
+            (!stream.positions.empty() && !leases.empty() &&
+             std::all_of(stream.pages.begin(), stream.pages.end(), [&](const auto& page) {
+                 return page.source && page.sourceIndex < leases.size();
+             }));
+        if (pinned.count) {
+            stream.pinEagerVertices = true;
+            stream.pinnedVertices = std::move(pinned);
+        }
+        if (stream.pinEagerVertices)
+            while (stream.eagerTriangles.size() % 4) stream.eagerTriangles.push_back(0);
+        stream.meshes = std::move(leases);
+        stream.leasedPositions = leasedPositions;
+        stream.owner.assign(totalMeshlets, UINT32_MAX);
+        stream.voxelRanges.resize(instanceData.size());
+        for (const auto& [geometry, info] : geometryDagMap) {
+            if (!info.has_dag) continue;
+            for (u32 c = 0; c < info.cluster_count; ++c) {
+                const auto mi = info.cluster_base + c;
+                stream.owner[mi] = info.group_base + mergedDagClusterMeta[mi].group_id;
+            }
+        }
+    }
+
+    // If any mesh carries an offline ClusterDAG ("CDAG"), pack all 4 read-only
+    // hierarchy tables into one 16B-aligned SSBO (zero overhead for legacy scenes).
     if (!mergedDagNodes.empty() && !mergedDagGroups.empty()) {
         utl::vector<rhi::RHIDagInstanceMeta> instDagMeta(instanceData.size());
         for (u32 i = 0; i < instanceData.size(); ++i) {
@@ -2931,8 +3746,8 @@ bool GPUDrivenDrawPipeline::TryUpdateGeometryData(const RenderSceneSnapshot& sce
         dagDesc.bindFlags = u32(rhi::BufferUsageFlags::Storage) | u32(rhi::ResourceUsage::UnorderedAccess);
         dagDesc.usage = rhi::GPUMemoryUsage::Dynamic;
         dagDesc.name = "GlobalClusterDagBuffer";
-        auto dagBuf = device_->CreateBuffer(dagDesc);
-        {
+        auto dagBuf = streamDag ? rhi::handles::INVALID_RESOURCE : device_->CreateBuffer(dagDesc);
+        if (!streamDag) {
             utl::vector<u32> packedDag(totalWords);
             if (!WriteDagMetadata(packedDag, instDagMeta, mergedDagNodes, mergedDagGroups,
                                   mergedDagClusterMeta, {}) ||
@@ -2951,8 +3766,118 @@ bool GPUDrivenDrawPipeline::TryUpdateGeometryData(const RenderSceneSnapshot& sce
         cpu_dag_cache_.nodes         = std::move(mergedDagNodes);
         cpu_dag_cache_.groups        = std::move(mergedDagGroups);
         cpu_dag_cache_.cluster_meta  = std::move(mergedDagClusterMeta);
+        dag_streaming_active_ = streamDag;
+        if (dag_streaming_active_) {
+            dag_request_priorities_.assign(groupCount, 0);
+            dag_request_touched_.clear();
+            dag_request_touched_.reserve(groupCount);
+            dag_request_batch_.reserve(groupCount);
+            dag_requested_bits_.resize(groupCount);
+            dag_group_resident_bits_.resize(groupCount, 1u);
+            dag_instance_group_count_.resize(instanceData.size(), 0u);
+            for (u32 i = 0; i < instanceData.size(); ++i) {
+                const auto it = geometryDagMap.find(instanceData[i].geometry_id);
+                if (!(MergedGeometryKey(instanceData[i]) >> 32) && it != geometryDagMap.end()) dag_instance_group_count_[i] = it->second.group_count;
+            }
+            dag_streaming_manager_->ClearDagGroups();
+            std::unordered_map<id::id_type, std::pair<u32, u32>> voxelRanges;
+            for (const auto& [geometry, info] : geometryDagMap) {
+                if (!info.has_dag) continue;
+                // Cooked max_depth is the next unused level after the last emit,
+                // so the coarsest groups sit at max(group.depth), not dag.max_depth.
+                const u32 rootBase = static_cast<u32>(dag_stream_->roots.size());
+                u32 coarsest = 0;
+                utl::vector<u8> refined(info.group_count, 0u);
+                for (u32 local = 0; local < info.group_count; ++local) {
+                    const u32 global = info.group_base + local;
+                    if (global >= cpu_dag_cache_.groups.size()) return failUpload();
+                    coarsest = std::max(coarsest, cpu_dag_cache_.groups[global].depth);
+                }
+                for (u32 c = 0; c < info.cluster_count; ++c) {
+                    const u32 mi = info.cluster_base + c;
+                    if (mi >= cpu_dag_cache_.cluster_meta.size()) return failUpload();
+                    const u32 refinedId = cpu_dag_cache_.cluster_meta[mi].refined_group_id;
+                    if (refinedId != rhi::kClusterDagInvalidRef && refinedId < info.group_count) {
+                        refined[refinedId] = 1u;
+                    }
+                }
+                for (u32 local = 0; local < info.group_count; ++local) {
+                    const u32 global = info.group_base + local;
+                    const auto& group = cpu_dag_cache_.groups[global];
+                    u64 payload = 0;
+                    for (u32 c = 0; c < group.cluster_count; ++c) {
+                        const u32 mi = info.cluster_base + group.first_cluster + c;
+                        if (mi >= cpu_meshlet_cache_.size()) return failUpload();
+                        payload += DagClusterPayloadBytes(cpu_meshlet_cache_[mi].vertex_count,
+                                                          cpu_meshlet_cache_[mi].triangle_count);
+                    }
+                    // Approximate one cluster by 512 bytes. Clamp tiny
+                    // pages to one unit so they cannot dominate by size alone.
+                    if (global >= dag_stream_->pages.size()) return failUpload();
+                    dag_stream_->pages[global].pageCost = std::sqrt(std::max(1.f, float(payload) / 512.f));
+                    // Root/terminal groups are never a finer refinement target.
+                    // They are the last covering cut when budget cannot hold children.
+                    const bool pinned = group.depth == coarsest || refined[local] == 0u;
+                    if (pinned) {
+                        for (u32 j = 0; j < group.cluster_count; ++j)
+                            dag_stream_->roots.push_back(info.cluster_base + group.first_cluster + j);
+                    }
+                    if (!dag_streaming_manager_->RegisterDagGroup(global, geometry, local, group.depth,
+                                                                  payload, pinned)) {
+                        return failUpload();
+                    }
+                }
+                if (dag_stream_->roots.size() > UINT32_MAX - totalMeshlets) return failUpload();
+                voxelRanges.emplace(geometry, std::make_pair(totalMeshlets + rootBase,
+                    static_cast<u32>(dag_stream_->roots.size()) - rootBase));
+            }
+            for (u32 i = 0; i < instanceData.size(); ++i) {
+                const auto it = voxelRanges.find(instanceData[i].geometry_id);
+                if (!(MergedGeometryKey(instanceData[i]) >> 32) && it != voxelRanges.end()) dag_stream_->voxelRanges[i] = it->second;
+            }
+            // A child can replace clusters from multiple coarser groups.
+            // Keeping every ancestor resident prevents overlapping cuts after eviction.
+            for (const auto& [geometry, info] : geometryDagMap) {
+                if (!info.has_dag) continue;
+                for (u32 c = 0; c < info.cluster_count; ++c) {
+                    const auto& cm = cpu_dag_cache_.cluster_meta[info.cluster_base + c];
+                    if (cm.refined_group_id != rhi::kClusterDagInvalidRef &&
+                        !dag_streaming_manager_->RegisterDagDependency(
+                            info.group_base + cm.refined_group_id, info.group_base + cm.group_id))
+                        return failUpload();
+                }
+            }
+            std::vector<u32> pinned(groupCount), selected;
+            if (dag_streaming_manager_->CopyDagResidencyBits(pinned.data(), groupCount) != groupCount)
+                return failUpload();
+            const u64 rootGeneration = dag_streaming_manager_->DagResidencyGeneration();
+            const u64 rootBytes = dag_streaming_manager_->DagResidentPayloadBytes();
+            dag_requested_generation_ = rootGeneration;
+            dag_requested_bits_ = pinned;
+            if (selectInitialDagView && dag_stream_->compactPositions) selectInitialDagView();
+            const u64 generation = dag_requested_generation_;
+            const auto* option = std::getenv("PRIMAL_DAG_INITIAL_ROOTS_FIRST");
+            const bool rootsFirst = option && std::strcmp(option, "1") == 0;
+            if (!rootsFirst && generation != rootGeneration) selected = dag_requested_bits_;
+            if (!dag_stream_->PublishInitial(cpu_meshlet_cache_, std::move(pinned), rootGeneration,
+                    std::move(selected), generation, [&](DagCompactCut&& cut) {
+                        return PublishDagCut(std::move(cut), 0);
+                    }, rootsFirst)) return failUpload();
+            const bool fallback = dag_streaming_generation_applied_ != generation;
+            if (fallback) QueueDagCut(dag_stream_->requestedFrame, generation);
+            PRIMAL_LOG_STREAM(Info, "Render") << "[GPUDraw] ClusterDAG streaming: groups="
+                      << dag_streaming_manager_->DagRegisteredGroupCount()
+                      << " resident=" << std::count(dag_group_resident_bits_.begin(), dag_group_resident_bits_.end(), 1u)
+                      << " payload=" << (fallback ? rootBytes : dag_streaming_manager_->DagResidentPayloadBytes())
+                      << "/" << dag_streaming_manager_->DagPayloadBudgetBytes()
+                      << " initial_fallback=" << fallback << std::endl;
+        }
+        PRIMAL_LOG_STREAM(Info, "Render") << "[GPUDraw] ClusterDAG GPU buffer built: nodes="
+                  << global_dag_layout_.node_count << " groups=" << global_dag_layout_.group_count
+                  << " dagClusters=" << totalMeshlets << " maxDepth=" << maxDagDepth
+                  << " maxBvhHeight=" << maxBvhHeight
+                  << " bytes=" << dagDesc.size << std::endl;
     }
-    cpu_meshlet_cache_ = std::move(mergedMeshlets);
 
     if (!ReplaceMergedInstances(scene_snapshot)) return failUpload();
     merged_geometry_valid_ = true;
@@ -3004,9 +3929,11 @@ bool GPUDrivenDrawPipeline::TryUpdateGeometryData(const RenderSceneSnapshot& sce
             device_->DestroyBuffer(rb2);
         }
     }
-    total_meshlet_vertex_count_ = totalVertices;
-    total_meshlet_triangle_count_ = totalTriangles;
-    total_vertex_count_ = totalPositions;
+    if (!streamDag) {
+        total_meshlet_vertex_count_ = totalVertices;
+        total_meshlet_triangle_count_ = totalTriangles;
+        total_vertex_count_ = totalPositions;
+    }
     
 //    std::cout << "[GPUDrivenDrawPipeline] Global Buffers Built Successfully!" << std::endl;
 
@@ -3386,7 +4313,7 @@ bool GPUDrivenDrawPipeline::Execute(rhi::RHICommandBuffer* cmd_buffer,
     // range feed both raster stages. Unsupported requests keep the global SSBO.
     rhi::DescriptorBufferInfo meshlets{global_meshlet_buffer_, 0, ~0ULL};
     NaniteStreamingManager* pageOwner = nullptr;
-    if (streaming && streaming->GetConfig().enable_meshlet_page_draw && merged_geometry_valid_ &&
+    if (!dag_streaming_active_ && streaming && streaming->GetConfig().enable_meshlet_page_draw && merged_geometry_valid_ &&
         !scene_snapshot.GetInstanceData().empty() && cpu_meshlet_cache_.size() == total_meshlet_count_) {
         const auto page = streaming->RecordMeshletPage(*cmd_buffer, scene_snapshot.GetInstanceData()[0].geometry_id,
             meshlet_revision_, {cpu_meshlet_cache_.data(), total_meshlet_count_}, frame_index, buffer_index);
@@ -5283,12 +6210,13 @@ void GPUDrivenDrawPipeline::DestroyShadowDagResources() {
 }
 
 u64 GPUDrivenDrawPipeline::GetShadowDagConfigKey(u32 cascade_index) const {
-    if (!shadow_dag_traversal_enabled_ || cascade_index < shadow_dag_min_cascade_ || !HasDagGeometry()) {
+    if (!dag_streaming_active_ && (!shadow_dag_traversal_enabled_ || cascade_index < shadow_dag_min_cascade_ || !HasDagGeometry())) {
         return 0;
     }
     u32 errBits = 0u;
     std::memcpy(&errBits, &shadow_dag_texel_error_, sizeof(u32));
-    return ((1ull << 63) | static_cast<u64>(errBits));
+    return ((1ull << 63) | static_cast<u64>(errBits)) ^
+           (cascade_index == ~0u ? 0 : PublishedDagCut() * 0x9e3779b97f4a7c15ull);
 }
 
 bool GPUDrivenDrawPipeline::ExecuteShadowCullingGpuDag(rhi::RHICommandBuffer* cmd_buffer,
@@ -5667,12 +6595,16 @@ void GPUDrivenDrawPipeline::VisitDagCut(const InstanceData& inst, u32 owner, con
         rhi::TraverseDagBvh4Perspective(dag.nodes.data(), static_cast<u32>(dag.nodes.size()),
             dag.groups.data(), static_cast<u32>(dag.groups.size()),
             dag.cluster_meta.data(), static_cast<u32>(dag.cluster_meta.size()), dag.instance_meta[owner],
-            world, scale, origin, projY, .1f, threshold, stack, visible, emit);
+            world, scale, origin, projY, .1f, threshold, stack, visible, emit,
+            dag_streaming_active_ ? dag_group_resident_bits_.data() : nullptr,
+            static_cast<u32>(dag_group_resident_bits_.size()));
     } else {
         rhi::TraverseDagBvh4Ortho(dag.nodes.data(), static_cast<u32>(dag.nodes.size()),
             dag.groups.data(), static_cast<u32>(dag.groups.size()),
             dag.cluster_meta.data(), static_cast<u32>(dag.cluster_meta.size()), dag.instance_meta[owner],
-            scale, unitsPerTexel, threshold, stack, visible, emit);
+            scale, unitsPerTexel, threshold, stack, visible, emit,
+            dag_streaming_active_ ? dag_group_resident_bits_.data() : nullptr,
+            static_cast<u32>(dag_group_resident_bits_.size()));
     }
 }
 
@@ -5742,7 +6674,7 @@ bool GPUDrivenDrawPipeline::ExecuteShadowCulling(rhi::RHICommandBuffer* cmd_buff
     const math::m4x4& lightVP = (cascade_index == 0) ? light_data.shadowMatrix0 : light_data.shadowMatrix1;
 
     const auto wupt = rhi::ExtractOrthoWorldUnitsPerTexel(lightVP, 2048);
-    const bool dagCut = wupt > 0 && shadow_dag_traversal_enabled_ && HasDagGeometry();
+    const bool dagCut = dag_streaming_active_ || (wupt > 0 && shadow_dag_traversal_enabled_ && HasDagGeometry());
     const bool shadowNoCull = std::getenv("PRIMAL_SHADOW_NO_CULL") != nullptr;
     if (dagCut && shadow_gpu_dag_enabled_ && !instances.empty() && instances.size() <= shadow_max_clusters_ &&
         scene_snapshot.GetClusterRefCount() <= shadow_max_clusters_) {
@@ -5879,7 +6811,7 @@ bool GPUDrivenDrawPipeline::ExecuteShadowCulling(rhi::RHICommandBuffer* cmd_buff
                     tailId = meshletId;
                 };
                 const auto owner = static_cast<u32>(index);
-                if (dagCut && cascade_index >= shadow_dag_min_cascade_ && IsDagInstance(owner)) {
+                if (dagCut && (dag_streaming_active_ || cascade_index >= shadow_dag_min_cascade_) && IsDagInstance(owner)) {
                     VisitDagCut(inst, owner, shadowNoCull ? nullptr : frustumPlanes, wupt,
                                 shadow_dag_texel_error_, nullptr, 0, stack, emit);
                 } else {
@@ -6605,7 +7537,7 @@ void GPUDrivenDrawPipeline::VisitViewClusters(const RenderSceneSnapshot& scene_s
                                  meshlet.radius * instScale)) return;
             visit(meshletId, instIdx, inst.material_id, meshlet.triangle_count, reference);
         };
-        if (useDag && IsDagInstance(instIdx)) {
+        if ((useDag || dag_streaming_active_) && IsDagInstance(instIdx)) {
             VisitDagCut(inst, instIdx, frustumPlanes, wupt, camera ? 1.f / resolution : 1.f, camera, projY,
                         stack, [&](u32 id) { emit(id, id); });
         } else {

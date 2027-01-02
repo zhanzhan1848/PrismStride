@@ -123,10 +123,17 @@ u32 NaniteStreamingManager::RequestDagGroupsBatch(std::span<const DagGroupReques
 
 u64 NaniteStreamingManager::SubmitDagRequestsAndProcess(u64 frame,
         std::span<const DagGroupRequest> requests, bool* out_changed) {
+    return SubmitDagRequestsAndProcess(frame, requests, out_changed, {});
+}
+
+u64 NaniteStreamingManager::SubmitDagRequestsAndProcess(u64 frame,
+        std::span<const DagGroupRequest> requests, bool* out_changed, std::span<u32> residency) {
     std::lock_guard lock(mutex_);
     RequestDagGroupsLocked(requests);
     const bool changed = ProcessDagResidencyLocked(frame);
     if (out_changed) *out_changed = changed;
+    for (size_t i = 0; i < std::min(residency.size(), dag_groups_.size()); ++i)
+        residency[i] = dag_groups_[i].resident;
     return dag_residency_generation_;
 }
 

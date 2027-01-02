@@ -103,7 +103,7 @@ struct CasterStreams {
         }
         const bool canCull = !ForceWorldShadowRedraw() && !meshlets.empty() &&
             !std::getenv("PRIMAL_SHADOW_NO_CULL");
-        const bool dag = draw.HasDagGeometry() && draw.IsShadowDagTraversalEnabled() && canCull;
+        const bool dag = draw.HasDagGeometry() && (draw.IsShadowDagTraversalEnabled() || draw.IsDagStreaming()) && canCull;
         // AllocateViews emits a complete cube or a single spot, consecutively.
         // Reject whole instances first, then transform a meshlet only once
         // before distributing it to every intersecting face in stable order.
@@ -263,7 +263,7 @@ WorldShadowPages WorldShadowAtlas::AddPass(RenderGraph& graph, nanite::GPUDriven
     if (slot.views == handles::INVALID_RESOURCE || slot.uniforms == handles::INVALID_RESOURCE) return result;
 
     auto opaque = draw.GetOpaqueShadowPipeline();
-    const bool useStreams = map || (draw.HasDagGeometry() && draw.IsShadowDagTraversalEnabled());
+    const bool useStreams = map || (draw.HasDagGeometry() && (draw.IsShadowDagTraversalEnabled() || draw.IsDagStreaming()));
     const bool splitOpaque = useStreams && draw.HasWorldMaskedMaterials() &&
         opaque != handles::INVALID_PIPELINE && !std::getenv("PRIMAL_SHADOW_FORCE_MASKED");
     CasterStreams streams;
@@ -360,6 +360,7 @@ WorldShadowPages WorldShadowAtlas::AddPass(RenderGraph& graph, nanite::GPUDriven
         auto& key=keys[i];
         std::memcpy(key.projection.data(),&pages[i].vp,sizeof(key.projection));
         key.lodConfigKey = draw.GetShadowDagConfigKey(~0u);
+        key.lodConfigKey ^= draw.PublishedDagCut() * 0x9e3779b97f4a7c15ull;
         key.entity=pages[i].entity; key.face=pages[i].face; key.type=pages[i].type;
         if (sameScene && i<slot.resident_count && slot.resident[i]==key) continue;
         dirty |= 1u<<i;

@@ -8,6 +8,7 @@
 #include "GPUCullingPipeline.h"
 #include "../Animation/SkinningPass.h"
 #include <array>
+#include <functional>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -31,6 +32,11 @@ namespace prism::graphics::nanite {
 
 class HZBSystem;
 class NaniteStreamingManager;
+struct DagGroupRequest;
+struct DagCompactCut;
+struct DagResidentLayout;
+struct DagGeometryStream;
+
 class VisibilityBufferSystem;
 
 struct BinningConfig {
@@ -165,7 +171,22 @@ public:
     void MarkSkinnedInstances(std::span<InstanceData> instances) const;
     // Pass the prior pose only after draining shared draw buffer readers.
     bool TryUpdateGeometryData(const RenderSceneSnapshot& scene_snapshot, bool refreshInstances = false,
-                               const std::array<u64, 4>* drainedPose = nullptr);
+                               const std::array<u64, 4>* drainedPose = nullptr,
+                               const std::function<void()>& selectInitialDagView = {});
+    void CancelDagStreaming();
+    void FinishDagSceneAfterDrain();
+    void ScheduleDagCut();
+    void SetDagStreamingManager(NaniteStreamingManager* manager) { dag_streaming_manager_ = manager; }
+    void PrefetchDagCameraCut(const math::m4x4& target, u32 framesUntilCut);
+    void RequestDagStreaming(const RenderSceneSnapshot& scene_snapshot,
+                             const math::m4x4& view_matrix, const math::m4x4& projection_matrix,
+                             u64 frame, f32 pixel_error, bool cameraCut);
+    bool PrepareDagStreaming(const RenderSceneSnapshot& scene_snapshot,
+                             NaniteStreamingManager* streaming,
+                             const math::m4x4& view_matrix,
+                             const math::m4x4& projection_matrix,
+                             u64 frame,
+                             f32 pixel_error, u32 bufferIndex, rhi::RHICommandBuffer& cmd);
     // [PassDebugView 排查] 几何集签名重建：销毁一次构建的全局几何缓冲
     void DestroyGlobalGeometryBuffers();
     bool CreateGeometryBuffers(u32 vertex_count, u32 index_count);
@@ -484,6 +505,11 @@ public:
     float GetShadowDagTexelError() const { return shadow_dag_texel_error_; }
     void SetShadowDagMinCascade(u32 min_cascade) { shadow_dag_min_cascade_ = min_cascade; }
     u32 GetShadowDagMinCascade() const { return shadow_dag_min_cascade_; }
+    u64 PublishedDagCut() const { return dag_streaming_active_ ? dag_cut_serial_ : 0; }
+    void CompleteDagUploadsAfterWait() {
+        if (!retired_dag_buffers_.empty()) ReleaseRetiredDagBuffers(false, true);
+    }
+    bool IsDagStreaming() const { return dag_streaming_active_; }
     u64 GetShadowDagConfigKey(u32 cascade_index) const;
     std::span<const rhi::RHIMeshlet> GetShadowMeshlets() const {
         return {cpu_meshlet_cache_.data(), static_cast<std::size_t>(cpu_meshlet_cache_.size())};
@@ -608,6 +634,9 @@ public:
     std::span<const u32> GetInstanceMeshletBases() const {
         if (!merged_geometry_valid_) return {};
         return {instance_meshlet_bases_.data(), static_cast<std::size_t>(instance_meshlet_bases_.size())};
+    }
+    rhi::ResourceHandle GetVoxelInstanceBuffer() const {
+        return dag_streaming_active_ ? dag_voxel_instances_ : global_instance_data_buffer_;
     }
     rhi::ResourceHandle GetGlobalInstanceDataBuffer() const { return global_instance_data_buffer_; }
     void RemoveSurfaceBakeMaterialSource(const MaterialInstance* source);
@@ -848,6 +877,37 @@ private:
     // CPU-side mirror of global_meshlet_buffer_. Dawn Storage buffers are
     // GPU-only: MapBuffer returns zeroed staging, so reads must come from CPU.
     GlobalDagLayout global_dag_layout_{};
+    std::unique_ptr<DagGeometryStream> dag_stream_;
+    struct RetiredDagBuffers {
+        std::shared_ptr<const DagResidentLayout> layout;
+        bool complete{};
+        std::array<rhi::ResourceHandle, 6> buffers;
+        u32 slot{};
+        u64 serial{};
+    };
+    std::vector<RetiredDagBuffers> retired_dag_buffers_;
+    std::shared_ptr<const DagResidentLayout> active_dag_layout_;
+    rhi::ResourceHandle dag_voxel_instances_{rhi::handles::INVALID_RESOURCE};
+    utl::vector<u32> dag_instance_group_count_;
+    utl::vector<u32> dag_group_resident_bits_;
+    utl::vector<u32> cpu_packed_dag_;
+    NaniteStreamingManager* dag_streaming_manager_{ nullptr };
+    u64 dag_streaming_generation_applied_{ 0 };
+    u64 dag_cut_serial_{ 0 };
+    bool dag_streaming_active_{ false };
+    bool last_skin_recorded_{};
+    void QueueDagCut(u64 frame, u64 generation);
+    bool PublishDagCut(DagCompactCut&& cut, u32 slot);
+    void ReleaseRetiredDagBuffers(bool shutdown, bool waited = false);
+    bool PublishDagStreaming(const RenderSceneSnapshot& scene_snapshot,
+                             NaniteStreamingManager* streaming,
+                             const math::m4x4& view_matrix,
+                             const math::m4x4& projection_matrix,
+                             u64 frame,
+                             f32 pixel_error, u32 bufferIndex);
+    std::vector<u32> dag_request_priorities_, dag_request_touched_, dag_requested_bits_;
+    std::vector<DagGroupRequest> dag_request_batch_;
+    u64 dag_requested_generation_{};
     struct CpuDagCache {
         utl::vector<rhi::RHIDagInstanceMeta>  instance_meta;
         utl::vector<rhi::RHIDagHierarchyNode> nodes;

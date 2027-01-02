@@ -201,6 +201,8 @@ public:
     bool NeedsBatches(const RenderSceneSnapshot& snapshot) const;
     bool CanBatch(const RenderSceneSnapshot& snapshot) const;
     bool PreferMixedStatic(const RenderSceneSnapshot& snapshot) const;
+    void RequestDagStreaming(const RenderSceneSnapshot& snapshot, const math::m4x4& view,
+                             const math::m4x4& projection, bool cameraCut);
     const CullingConfig& GetConfig() const { return config_; }
     
     void SetConfig(const CullingConfig& config) { config_ = config; }

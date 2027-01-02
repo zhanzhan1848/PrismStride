@@ -3717,6 +3717,12 @@ extern "C" int player_main(int argc, char** argv)
     const auto render = graphEntry && std::strcmp(graphEntry, "external") == 0
         ? PipelineRenderFrameRWCB : PipelineRenderFrame;
     long rendered_frames = 0;
+    // Offscreen regression only. The render pipeline sees the new transform
+    // for the first time on the cut frame, with no prefetch or history hint.
+    const auto* cutView = dryrun_frames && !windowed ? std::getenv("PRIMAL_TEST_DAG_CUT_VIEW") : nullptr;
+    float cutPos[3]{}, cutRot[3]{};
+    const bool replayCuts = cutView && std::sscanf(cutView, "%f,%f,%f,%f,%f,%f",
+        &cutPos[0], &cutPos[1], &cutPos[2], &cutRot[0], &cutRot[1], &cutRot[2]) == 6;
     long captured_frames = 0;
     double total_capture_ms = 0.0;
     FILE* metrics_file = nullptr;
@@ -4355,6 +4361,13 @@ extern "C" int player_main(int argc, char** argv)
                 materialWork = Clock::now() - materialStart;
             }
             if (run_failed) break;
+        }
+        if (replayCuts && rendered_frames && rendered_frames % 12 == 0) {
+            const bool away = (rendered_frames / 12) % 2;
+            const float scale[3]{1.f, 1.f, 1.f};
+            SetEntityTransform(camera.entity_id, away ? cutPos : camera.pos, away ? cutRot : camera.rot, scale);
+            PRIMAL_LOG_STREAM(Info, "Player") << "[DagPlayerCut] frame=" << rendered_frames + 1
+                << " away=" << int(away);
         }
         const auto renderStart = budgetStamp();
         const auto stageRenderStart = player_stage::enabled() ? player_stage::now() : 0;

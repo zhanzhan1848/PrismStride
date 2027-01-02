@@ -2633,6 +2633,9 @@ static TestResult TestDagInitialPublication() {
         const bool ok = fixture.stream.PublishInitial(fixture.headers, pinned, root, bits, generation, publish);
         return complete && attempts == expected && ok == (accepted != 0);
     };
+    TEST_ASSERT(f.stream.PublishInitial(f.headers, pinned, root, selected, view,
+        [&](DagCompactCut&& cut) { return cut.generation == root && cut.resident == pinned; }, true),
+        "roots-first bypasses valid detail on the calling thread");
     TEST_ASSERT(check(f, selected, view, view, {view}), "publish a valid initial view without a root upload");
     TEST_ASSERT(check(f, selected, view, root, {view, root}), "failed detail upload retries the pinned cut");
     TEST_ASSERT(check(truncated, selected, view, root, {root}), "a short leaf read still allows valid roots");
@@ -2805,7 +2808,9 @@ static TestResult TestDagBatchRequests() {
         for (auto r : requests) single.RequestDagGroup(r.global_group, r.priority);
         if (batch.RequestDagGroupsBatch(requests) != 2) return TestResult::Failed;
         bool changed = false;
-        const u64 generation = combined.SubmitDagRequestsAndProcess(frame, requests, &changed);
+        u32 bits[3]{};
+        const u64 generation = combined.SubmitDagRequestsAndProcess(frame, requests, &changed, bits);
+        if (!bits[2] || bits[0] != (frame == 1) || bits[1] != (frame != 1)) return TestResult::Failed;
         if (single.ProcessDagResidency(frame) != changed || batch.ProcessDagResidency(frame) != changed ||
             changed != (frame != 3) || generation != single.DagResidencyGeneration() ||
             generation != batch.DagResidencyGeneration()) return TestResult::Failed;

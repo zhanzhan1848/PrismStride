@@ -153,6 +153,9 @@ public:
     u32 RequestDagGroupsBatch(std::span<const DagGroupRequest> requests);
     u64 SubmitDagRequestsAndProcess(u64 frame, std::span<const DagGroupRequest> requests,
                                     bool* out_changed = nullptr);
+    // Return the selection under the same lock as its generation.
+    u64 SubmitDagRequestsAndProcess(u64 frame, std::span<const DagGroupRequest> requests,
+                                    bool* out_changed, std::span<u32> residency);
     bool RequestDagGroup(u32 global_group, u32 priority);
     bool IsDagGroupResident(u32 global_group) const;
     bool ProcessDagResidency(u64 frame);

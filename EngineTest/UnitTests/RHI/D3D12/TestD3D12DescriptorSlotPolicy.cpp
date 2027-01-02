@@ -97,7 +97,7 @@ bool RegionsDisjoint(const std::vector<SetRegion>& regions) {
 } // namespace
 
 TestResult TestExactComputeView() {
-    using namespace primal::graphics::rhi;
+    using namespace prism::graphics::rhi;
     DescriptorSetLayoutBinding b{3, DescriptorType::StorageBuffer, 1, ShaderStage::Compute, nullptr};
     b.readonly = true;
     TEST_ASSERT(!UsesExactComputeView(b), "legacy readonly may still consume UAV");
@@ -132,7 +132,7 @@ TestResult TestExactComputeView() {
 }
 
 TestResult TestPassComputeReads() {
-    using namespace primal::graphics::rhi;
+    using namespace prism::graphics::rhi;
     namespace views = primal::graphics::utils;
     const auto cs = ShaderStage::Compute;
     DescriptorSetLayoutBinding b[]{
@@ -747,7 +747,7 @@ void TwinPair(twin_audit::Audit& trace, twin_audit::Region region, bool sameRequ
 } // namespace
 
 TestResult TestStableDescriptorSources() {
-    using namespace primal::graphics::rhi;
+    using namespace prism::graphics::rhi;
     using Kind = DescriptorSource::Kind;
     DescriptorSources sources;
     DescriptorBufferInfo buffer{};

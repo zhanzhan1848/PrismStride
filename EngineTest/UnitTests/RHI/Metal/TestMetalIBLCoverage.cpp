@@ -1,5 +1,6 @@
 // Headless macOS integration test. Use the repository root as the working directory.
 // Exit 0 = full coverage, 2 = completed bake with pixel errors, 1 = test infrastructure failure.
+#if defined(__APPLE__)
 #include "Engine/Common/CommonHeaders.h"
 #include "Engine/Common/CoreDiag.h"
 #include "Engine/Common/CoreLogStream.h"
@@ -15,7 +16,7 @@
 #include <memory>
 
 namespace {
-using namespace primal::graphics::rhi;
+using namespace prism::graphics::rhi;
 constexpr u32 kFaces = 6, kEnv = 128, kMips = 8, kIrr = 32;
 using Pixel = std::array<u16, 4>;
 static_assert(sizeof(Pixel) == 8);
@@ -287,3 +288,4 @@ int main() {
     pool->release();
     return result;
 }
+#endif // __APPLE__

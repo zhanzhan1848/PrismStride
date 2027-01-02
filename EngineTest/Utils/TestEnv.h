@@ -13,7 +13,7 @@
 
 #include <cstdlib>
 
-namespace primaltest {
+namespace prism::test {
 
 /// 设置环境变量（覆盖已有值）。成功返回 0。
 inline int SetEnv(const char* name, const char* value) {
@@ -34,4 +34,4 @@ inline int UnsetEnv(const char* name) {
 #endif
 }
 
-}  // namespace primaltest
+}  // namespace prism::test

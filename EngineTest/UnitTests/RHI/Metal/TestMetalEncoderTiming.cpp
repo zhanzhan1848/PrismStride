@@ -4,7 +4,7 @@
 #include <cmath>
 #include <cstdio>
 
-using namespace primal::graphics::rhi::metal;
+using namespace prism::graphics::rhi::metal;
 
 static void TestCommandBufferAndEncoderIntervals() {
     MetalEncoderTimingCapabilities caps{};

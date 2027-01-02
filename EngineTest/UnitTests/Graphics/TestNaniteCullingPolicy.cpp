@@ -99,8 +99,8 @@ int main() {
     } cleanup{root, fs::current_path()};
     fs::current_path(root);
     const auto deploy = root / "player";
-    check(!primaltest::SetEnv("PRIMAL_SHADER_ROOT", deploy.string().c_str()), "set deployment");
-    check(!primaltest::SetEnv("PRIMAL_P1_STABLE_COMPACTION", "1"), "select stable compaction");
+    check(!prism::test::SetEnv("PRIMAL_SHADER_ROOT", deploy.string().c_str()), "set deployment");
+    check(!prism::test::SetEnv("PRIMAL_P1_STABLE_COMPACTION", "1"), "select stable compaction");
     const auto path = [](const char* name) {
         return utils::ShaderRegistry::GetNaniteShaderPath(rhi::RHIPlatform::Vulkan, name);
     };
@@ -120,6 +120,6 @@ int main() {
     exercise(256, 256, true, 256);
     exercise(512, 512, true, 64, Device::Failure::Shader, true);
     exercise(512, 512, true, 64, Device::Failure::Pipeline, true);
-    check(!primaltest::SetEnv("PRIMAL_P1_STABLE_COMPACTION", "0"), "select atomic compaction");
+    check(!prism::test::SetEnv("PRIMAL_P1_STABLE_COMPACTION", "0"), "select atomic compaction");
     exercise(512, 512, false, 0);
 }

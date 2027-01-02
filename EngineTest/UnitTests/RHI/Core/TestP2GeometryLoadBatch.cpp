@@ -10,8 +10,8 @@
 #include <iostream>
 #include <vector>
 
-using namespace primal::graphics::rhi::p2_geometry;
-using namespace primal::graphics::rhi::p2_upload;
+using namespace prism::graphics::rhi::p2_geometry;
+using namespace prism::graphics::rhi::p2_upload;
 
 namespace {
 

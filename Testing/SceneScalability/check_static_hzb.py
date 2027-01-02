@@ -1,4 +1,5 @@
-"""Check Vulkan static occlusion across batches, including holes in masked coverage."""
+"""Check Vulkan MAX-HZB across batches and complementary DAG draws through cutouts."""
+import subprocess
 import argparse
 import json
 from pathlib import Path
@@ -13,7 +14,7 @@ from check_player_window import fixture_env
 from report import capture, raw_bytes
 
 
-def fixture(root, case):
+def fixture(root, case, cooker=None):
     root.mkdir(parents=True)
     (root / 'grid.mesh').write_bytes(tile())
     (root / 'marker.mesh').write_bytes(quad(1)[:-52])
@@ -38,7 +39,18 @@ def fixture(root, case):
     scene += entity('sun', '0 0 -4', 'light 0 8 1 1 1 10 0 0 1 v2_rad_half 1 1')
     # 271 * 369 hidden clusters put the blocker last in batch 0. Both
     # markers are in batch 1. Only the middle one can be occluded.
-    scene += ''.join(entity(f'grid{i}', '0 0 -8', 'mesh "grid.mesh"') for i in range(271))
+    if cooker:
+        # Add a resident DAG to the same 100k+ leaf scene. The complete
+        # visible cut must fit one draw even across the A2 capacity limit.
+        scene += ''.join(entity(f'grid{i}', '0 0 -8', 'mesh "grid.mesh"') for i in range(271))
+        obj = root / 'witness.obj'
+        obj.write_text('o witness\nv -1 -1 0\nv -1 1 0\nv 1 1 0\nv 1 -1 0\n'
+                       'vn 0 0 -1\nf 1//1 2//1 3//1\nf 1//1 3//1 4//1\n')
+        subprocess.run([cooker, '--pipeline', obj, root / 'witness.mesh', '--no-lod', '--cluster-dag'],
+                       check=True, capture_output=True)
+        scene += entity('witness', '-2.6 0 0', 'scl .25 .25 .25\nmesh "witness.mesh"')
+    else:
+        scene += ''.join(entity(f'grid{i}', '0 0 -8', 'mesh "grid.mesh"') for i in range(271))
     scene += entity('panel', '0 0 0', binding)
     scene += entity('behind', '0 0 2', 'scl .25 .25 .25\nmesh "marker.mesh"')
     scene += entity('beside', '2.6 0 0', 'scl .25 .25 .25\nmesh "marker.mesh"')
@@ -48,12 +60,12 @@ def fixture(root, case):
     return world
 
 
-def check(player, world, case, enabled):
+def check(player, world, case, enabled, dag=False):
     root = world.parent / ('on' if enabled else 'off')
     root.mkdir()
     draw = root / 'draw'
     env = fixture_env(False)
-    env.update(TAA_OFF='1', PRIMAL_SHADER_ROOT=str(player.parent), PRIMAL_BATCH_VISIBILITY='1', PRIMAL_BATCH_FRUSTUM='1',
+    env.update(TAA_OFF='1', PRIMAL_P0_STATS='1', PRIMAL_SHADER_ROOT=str(player.parent), PRIMAL_BATCH_VISIBILITY='1', PRIMAL_BATCH_FRUSTUM='1',
                PRIMAL_OCCLUSION=str(int(enabled)), PRIMAL_NANITE_RASTER_STATS='1',
                PRIMAL_WORLD_TEXTURE_MASKS='0' if case == 'alpha' else '1', PRIMAL_RENDER_SCALE='1',
                LUMEN_COMPARE_DIR=str(draw), LUMEN_COMPARE_FRAMES='2', LUMEN_COMPARE_PASSES='Culling.Order,GI.GBuffer')
@@ -62,7 +74,13 @@ def check(player, world, case, enabled):
     meta = json.loads((frame / 'capture.json').read_text())
     require(meta['complete'] and meta['completion_checked'], 'Incomplete GPU capture')
     capture.archive(argparse.Namespace(output=draw, clean=True))
-    require(('[GPUCulling] Stage 5 MAX-HZB active' in text) == enabled,
+    marker = 'cluster MAX-HZB active' if dag else 'Stage 5 MAX-HZB active'
+    if dag:
+        require('NaniteCulling NaniteSceneRender HZBBuild NaniteHzbPass2Cull NaniteHzbPass2Draw '
+                'HZBBuildPass2 GlobalSDF_Voxelization' in text, f'Incomplete camera prefix in {root}')
+        require('ClusterDAG 4-way BVH GPU traversal ready' in text and
+                text.count('[NaniteRaster] frame=1 ') == (2 if enabled else 1), f'Missing DAG draw in {root}')
+    require((marker in text) == enabled,
             f'Unexpected MAX-HZB path, see {root}/player.log')
     expected = dict(opaque='opaque=true surface=true masked=false alpha_clip=false',
                     masked='opaque=false surface=true masked=true alpha_clip=false',
@@ -70,20 +88,24 @@ def check(player, world, case, enabled):
     coverage = 'masked' if case == 'alpha-texture' else case
     require('shaded=true ' + expected[coverage] in text, f'Incorrect coverage path, see {root}/player.log')
     order = {r['name']: raw_bytes(draw, frame / r['file']) for r in meta['resources'] if r['pass'] == 'Culling.Order'}
-    active = sum(n for _, n, _, _ in commands(order['draw-1'])) == 1
-    require(active == (enabled and case == 'opaque'), 'Lost visible geometry through a cutout')
-    for i, ids in enumerate(((99999,), (100001,) if active else (100000, 100001))):
-        args = commands(order[f'draw-{i}'])
-        lookup = {(271, 369): 99999, (272, 370): 100000, (273, 370): 100001}
-        words = tuple(lookup[unpack_from('<II', order[f'ids-{i}'], j * 8)] for j in range(len(ids)))
-        require(sum(n for _, n, _, _ in args) == len(ids) and words == ids, f'Incorrect draw {i}: {args}, {words} in {root}')
+    if dag:
+        active = 4 - sum(n for _, n, _, _ in commands(order['draw']))
+        require(active == int(enabled and case == 'opaque'), 'Unexpected DAG pass 1 membership')
+    else:
+        active = sum(n for _, n, _, _ in commands(order['draw-1'])) == 1
+        require(active == (enabled and case == 'opaque'), 'Lost visible geometry through a cutout')
+        for i, ids in enumerate(((99999,), (100001,) if active else (100000, 100001))):
+            args = commands(order[f'draw-{i}'])
+            lookup = {(271, 369): 99999, (272, 370): 100000, (273, 370): 100001}
+            words = tuple(lookup[unpack_from('<II', order[f'ids-{i}'], j * 8)] for j in range(len(ids)))
+            require(sum(n for _, n, _, _ in args) == len(ids) and words == ids, f'Incorrect draw {i}: {args}, {words} in {root}')
     depth, = [r for r in meta['resources'] if r['name'] == 'depth' and r['pass'] == 'GI.GBuffer']
     require((depth['format'], depth['bpp']) == (78, 4), 'Expected D32')
     data = raw_bytes(draw, frame / depth['file'])
     w, h = depth['width'], depth['height']
     center, = unpack_from('<f', data, 4 * (h // 2 * w + w // 2))
     require(0 < center < 1, f'Missing center geometry in {root}')
-    print(case, root.name, 'culled', int(active), 'center', center)
+    print('dag' if dag else 'batch', case, root.name, 'culled', int(active), 'center', center)
     return data, center
 
 
@@ -98,4 +120,8 @@ if __name__ == '__main__':
         baseline = check(args.player.resolve(), world, case, False)
         require(check(args.player.resolve(), world, case, True) == baseline, f'HZB changed {case} depth')
         depths[case] = baseline[1]
+        world = fixture(args.output.resolve() / ('dag-' + case), case, args.player.resolve().parent / 'ContentToolsCLI')
+        reference = check(args.player.resolve(), world, case, False, dag=True)
+        require(check(args.player.resolve(), world, case, True, dag=True) == reference,
+                f'Two-pass MAX-HZB changed {case} depth')
     require(depths['opaque'] < depths['masked'] == depths['alpha'] == depths['alpha-texture'], 'Cutouts should reveal the rear marker')

@@ -6550,7 +6550,8 @@ bool GPUDrivenDrawPipeline::ExecuteShadowDepthBlit(rhi::RHICommandBuffer* cmd_bu
 template<class Visit>
 void GPUDrivenDrawPipeline::VisitViewClusters(const RenderSceneSnapshot& scene_snapshot,
                                               const math::m4x4& view_proj, u32 owning_instance_id,
-                                              bool owner_only, Visit visit) const {
+                                              bool owner_only, u32 resolution, const math::v3* camera,
+                                              f32 projY, Visit visit) const {
     const auto& instances = scene_snapshot.GetInstanceData();
     if (cpu_meshlet_cache_.empty() || (owner_only && owning_instance_id >= instances.size())) return;
     // Both orthographic card projections and reflected cameras use world-space spheres.
@@ -6567,22 +6568,32 @@ void GPUDrivenDrawPipeline::VisitViewClusters(const RenderSceneSnapshot& scene_s
     };
 
     const auto* meshlets = cpu_meshlet_cache_.data();
+    const f32 wupt = camera ? 0.f : rhi::ExtractOrthoWorldUnitsPerTexel(view_proj, resolution);
+    const auto* opt = std::getenv(camera ? "PRIMAL_REFLECTION_DAG" : "PRIMAL_CARD_CAPTURE_DAG");
+    if (!opt) opt = std::getenv("PRIMAL_DAG_TRAVERSAL");
+    const bool useDag = (!opt || *opt != '0') && resolution && (camera ? projY > 0 : wupt > 0);
+    utl::vector<u32> stack;
     const u32 end = owner_only ? owning_instance_id + 1 : static_cast<u32>(instances.size());
     for (u32 instIdx = owner_only ? owning_instance_id : 0; instIdx < end; ++instIdx) {
         const auto& inst = instances[instIdx];
         if (!sphereVsFrustum(inst.bounds_center, inst.bounds_radius)) continue;
         const float instScale = BoundingSphereScale(inst.world_matrix);
-        for (u32 c = 0; c < inst.cluster_count; ++c) {
-            u32 globalIdx = inst.cluster_start + c;
-            const u32 meshletId = instance_meshlet_bases_[instIdx] + c;
-            if (meshletId >= cpu_meshlet_cache_.size()) continue;
+        auto emit = [&](u32 meshletId, u32 reference) {
+            if (meshletId >= cpu_meshlet_cache_.size()) return;
             const auto& meshlet = meshlets[meshletId];
             math::v3 localCenter{meshlet.center[0], meshlet.center[1], meshlet.center[2]};
             math::v4 worldCenter4 = inst.world_matrix *
                 math::v4{localCenter.x, localCenter.y, localCenter.z, 1.0f};
             if (!sphereVsFrustum(math::v3{worldCenter4.x, worldCenter4.y, worldCenter4.z},
-                                 meshlet.radius * instScale)) continue;
-            visit(globalIdx, instIdx, inst.material_id, meshlet.triangle_count);
+                                 meshlet.radius * instScale)) return;
+            visit(meshletId, instIdx, inst.material_id, meshlet.triangle_count, reference);
+        };
+        if (useDag && IsDagInstance(instIdx)) {
+            VisitDagCut(inst, instIdx, frustumPlanes, wupt, camera ? 1.f / resolution : 1.f, camera, projY,
+                        stack, [&](u32 id) { emit(id, id); });
+        } else {
+            for (u32 c = 0; c < inst.cluster_count; ++c)
+                emit(instance_meshlet_bases_[instIdx] + c, inst.cluster_start + c);
         }
     }
 }
@@ -6746,7 +6757,8 @@ bool GPUDrivenDrawPipeline::ExecuteReflectionPass(rhi::RHICommandBuffer* cmd_buf
                                                    const math::v4& ambient,
                                                    rhi::ResourceHandle color_rt,
                                                    rhi::ResourceHandle depth_rt,
-                                                   u32 buffer_index, const math::v4& clip_plane) {
+                                                   u32 buffer_index, const math::v4& clip_plane,
+                                                   const math::v3& reflected_camera_pos, f32 proj_y) {
     if (!reflection_initialized_ || !cmd_buffer) return false;
     if (color_rt == rhi::handles::INVALID_RESOURCE || depth_rt == rhi::handles::INVALID_RESOURCE) return false;
     u32 width = 0, height = 0;
@@ -6768,9 +6780,9 @@ bool GPUDrivenDrawPipeline::ExecuteReflectionPass(rhi::RHICommandBuffer* cmd_buf
             albedo_texture_array_ == rhi::handles::INVALID_RESOURCE ||
             texture_sampler_ == rhi::handles::INVALID_SAMPLER) return false;
         visible.reserve(std::min(scene_snapshot.GetClusterRefCount(), reflection_max_clusters_));
-        VisitViewClusters(scene_snapshot, reflected_view_projection, 0, false,
-            [&](u32 cluster, u32 instance, u32 material, u32) {
-                visible.push_back({instance_meshlet_bases_[instance] + cluster - scene_snapshot.GetInstanceData()[instance].cluster_start, instance, material, cluster});
+        VisitViewClusters(scene_snapshot, reflected_view_projection, 0, false, height, &reflected_camera_pos, proj_y,
+            [&](u32 meshlet, u32 instance, u32 material, u32, u32 reference) {
+                visible.push_back({meshlet, instance, material, reference});
             });
     }
     if (!IsBatchingEnabled() && visible.size() > reflection_max_clusters_) {
@@ -7308,13 +7320,14 @@ bool GPUDrivenDrawPipeline::AppendCardCluster(CardPages& pages, CardCaptureRecei
 
 GPUDrivenDrawPipeline::CardCaptureReceipt GPUDrivenDrawPipeline::MeasureCardCapture(
     const RenderSceneSnapshot& snapshot, const math::m4x4& viewProjection, u32 owner,
-    bool ownerOnly, u64 capacity, u32 frame) const {
+    bool ownerOnly, u64 capacity, u32 frame, u32 resolution) const {
     CardCaptureReceipt result{};
     const bool paged = HasMaterialPages() && !ownerOnly;
     if (!paged) result.capacity = capacity;
     CardPages pages;
     const u32 first = (frame % kCardCaptureFrameCopies) * kCardCaptureSlots;
-    VisitViewClusters(snapshot, viewProjection, owner, ownerOnly, [&](u32 cluster, u32, u32 material, u32) {
+    VisitViewClusters(snapshot, viewProjection, owner, ownerOnly, resolution, nullptr, 0,
+                      [&](u32, u32, u32 material, u32, u32 cluster) {
         if (paged) AppendCardCluster(pages, result, first, kCardCaptureSlots, cluster, material);
         else if (result.requiredClusters++ == capacity) result.firstMissingCluster = cluster;
     });
@@ -7408,8 +7421,8 @@ bool GPUDrivenDrawPipeline::ExecuteCardCapturePass(rhi::RHICommandBuffer* cmd_bu
                            merged_geometry_valid_ && device_->GetPlatform() == rhi::RHIPlatform::Vulkan;
     u32 pageTriangles[kCardCaptureSlots]{};
     u32 lastMaterial = 0;
-    VisitViewClusters(scene_snapshot, proj * view, owning_instance_id, owner_only,
-                      [&](u32 globalIdx, u32 owner, u32 material, u32 triangles) {
+    VisitViewClusters(scene_snapshot, proj * view, owning_instance_id, owner_only, resolution, nullptr, 0,
+                      [&](u32 meshletId, u32 owner, u32 material, u32 triangles, u32 globalIdx) {
         if (!AppendCardCluster(pages, receipt, first, available_slots, globalIdx, material)) return;
         if (trimPages) {
             auto& largest = pageTriangles[pages.count - 1];
@@ -7420,7 +7433,7 @@ bool GPUDrivenDrawPipeline::ExecuteCardCapturePass(rhi::RHICommandBuffer* cmd_bu
             lastMaterial = material;
         }
         visibleClusters.push_back(owner);
-        visibleClusters.push_back(instance_meshlet_bases_[owner] + globalIdx - scene_snapshot.GetInstanceData()[owner].cluster_start);
+        visibleClusters.push_back(meshletId);
     });
 
     const auto pageCount = pages.count;

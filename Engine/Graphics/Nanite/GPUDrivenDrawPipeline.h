@@ -410,7 +410,8 @@ public:
                                const math::v4& light_dir, const math::v4& light_color,
                                const math::v4& ambient,
                                rhi::ResourceHandle color_rt, rhi::ResourceHandle depth_rt,
-                               u32 buffer_index, const math::v4& clip_plane);
+                               u32 buffer_index, const math::v4& clip_plane,
+                               const math::v3& reflected_camera_pos = {}, f32 proj_y = 0);
 
     // --- T8.12 card-view capture (Surface Cache atlas) ---
     // Renders the scene from ONE Surface Cache card's orthographic view into
@@ -441,7 +442,7 @@ public:
     u64 CardCaptureCapacity(u32 frame, u32 upperBound) const;
     CardCaptureReceipt MeasureCardCapture(const RenderSceneSnapshot& snapshot,
                                           const math::m4x4& viewProjection, u32 owner,
-                                          bool ownerOnly, u64 capacity, u32 frame = 0) const;
+                                          bool ownerOnly, u64 capacity, u32 frame = 0, u32 resolution = 0) const;
     bool ExecuteCardCapturePass(rhi::RHICommandBuffer* cmd_buffer,
                                 const RenderSceneSnapshot& scene_snapshot,
                                 const math::m4x4& view,
@@ -1065,7 +1066,8 @@ private:
                            u32 cluster, u32 material) const;
     template<class Visit>
     void VisitViewClusters(const RenderSceneSnapshot& snapshot, const math::m4x4& viewProjection,
-                           u32 owner, bool ownerOnly, Visit visit) const;
+                           u32 owner, bool ownerOnly, u32 resolution, const math::v3* camera,
+                           f32 projY, Visit visit) const;
     u32 card_capture_max_clusters_{0};
     rhi::ShaderHandle card_capture_vs_{rhi::handles::INVALID_SHADER};
     rhi::ShaderHandle card_capture_fs_{rhi::handles::INVALID_SHADER};

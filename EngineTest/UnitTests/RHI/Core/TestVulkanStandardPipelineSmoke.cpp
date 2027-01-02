@@ -580,10 +580,10 @@ struct OffscreenWaitRecoveryProbe {
         using namespace rhi;
         const auto& timeline = pipeline.ResourceSubmissions();
         if (inject) {
-            primaltest::SetEnv("LUMEN_COMPARE_DIR", "wait-recovery");
-            primaltest::SetEnv("LUMEN_COMPARE_FRAMES", "1,2");
-            primaltest::SetEnv("LUMEN_COMPARE_PASSES", "DeferredLighting");
-            primaltest::SetEnv("LUMEN_COMPARE_TEXTURE_ROIS", "DeferredLighting/DeferredOutput@600,112,32,16");
+            prism::test::SetEnv("LUMEN_COMPARE_DIR", "wait-recovery");
+            prism::test::SetEnv("LUMEN_COMPARE_FRAMES", "1,2");
+            prism::test::SetEnv("LUMEN_COMPARE_PASSES", "DeferredLighting");
+            prism::test::SetEnv("LUMEN_COMPARE_TEXTURE_ROIS", "DeferredLighting/DeferredOutput@600,112,32,16");
         }
         for (u32 slot = 0; slot < 2; ++slot) {
             const auto fence = device.CreateSync();
@@ -642,10 +642,10 @@ struct OffscreenWaitRecoveryProbe {
                     } else {
                         lumencompare::DiscardPending(&device);
                     }
-                    primaltest::UnsetEnv("LUMEN_COMPARE_DIR");
-                    primaltest::UnsetEnv("LUMEN_COMPARE_FRAMES");
-                    primaltest::UnsetEnv("LUMEN_COMPARE_PASSES");
-                    primaltest::UnsetEnv("LUMEN_COMPARE_TEXTURE_ROIS");
+                    prism::test::UnsetEnv("LUMEN_COMPARE_DIR");
+                    prism::test::UnsetEnv("LUMEN_COMPARE_FRAMES");
+                    prism::test::UnsetEnv("LUMEN_COMPARE_PASSES");
+                    prism::test::UnsetEnv("LUMEN_COMPARE_TEXTURE_ROIS");
                 }
             }
             TEST_ASSERT(timeline.Submitted() == slot + 1 && timeline.Completed() == slot + 1 &&

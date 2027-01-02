@@ -27,8 +27,8 @@
 #define STABLE_COMPACTION_VULKAN 1
 #endif
 
-using namespace primal;
-using namespace primal::graphics::rhi;
+using namespace prism;
+using namespace prism::graphics::rhi;
 
 namespace {
 constexpr u32 kGroupSize = 64;
@@ -478,7 +478,7 @@ void runLargeExpansion(RHIDeviceBase* device, const void* shader, size_t size) {
         check(batch.global_base == consumed && batch.cluster_count == (consumed ? 1u : 100000u) &&
               batch.segments.size() == (consumed ? 1u : 272u), "expected only the last box in batch two");
         const auto part = dispatchBatch(device, shader, size, uniforms, instances, visibility, meshlets,
-                                        {merged.data(), merged.size()}, indices, batch);
+                                        {merged.data(), static_cast<std::size_t>(merged.size())}, indices, batch);
         for (u32 i = 0; i < batch.cluster_count; ++i, ++consumed) {
             const auto& row = part.rows[i];
             const u32 owner = consumed < 99999 ? consumed / 369 : 271 + (consumed - 99999);
@@ -551,7 +551,7 @@ void runExpansion(RHIDeviceBase* device, const void* shader, size_t size, bool f
     utl::vector<u32> indices;
     check(nanite::BuildMergedClusterMap(instances, total, [](u32 id) { return id ? 257u : split; },
                                         merged, indices), "build full expansion map");
-    std::span<nanite::ClusterMapEntry> map{merged.data(), merged.size()};
+    std::span<nanite::ClusterMapEntry> map{merged.data(), static_cast<std::size_t>(merged.size())};
     for (u32 i = 0; i < total; ++i) {
         // Leave a gap between geometries. A flat cluster ID is not a global meshlet ID.
         const u32 owner = i < split ? 0u : 1u;

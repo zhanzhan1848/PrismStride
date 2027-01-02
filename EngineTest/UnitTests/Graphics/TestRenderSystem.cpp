@@ -721,9 +721,9 @@ int main() {
     // ForwardRenderer init 失败。锚定 PRIMAL_SHADER_ROOT（ResolveShaderPath
     // 第一优先级，CMake 注入编译期源码根）解除 cwd 依赖；macOS 上指向同一
     // 源码根，行为零变化。
-    primaltest::SetEnv("PRIMAL_SHADER_ROOT", PRIMAL_TEST_SHADER_ROOT);
+    prism::test::SetEnv("PRIMAL_SHADER_ROOT", PRIMAL_TEST_SHADER_ROOT);
     // BeginFrame caches the timing mode on the first call in this process.
-    if (primaltest::SetEnv("PRIMAL_FRAME_TIMING", "1")) return 1;
+    if (prism::test::SetEnv("PRIMAL_FRAME_TIMING", "1")) return 1;
     Engine::Test::TestSuite suite("RenderSystem Tests");
     suite.AddTestCase(Engine::Test::TestCase("ForwardPerObjectDescriptors", TestForwardPerObjectDescriptors));
     suite.AddTestCase(Engine::Test::TestCase("FenceTargetConfirmation", TestFenceTargetConfirmation));

@@ -4,7 +4,7 @@
 #include <cmath>
 #include <cstdio>
 
-using namespace primal::graphics::rhi::d3d12;
+using namespace prism::graphics::rhi::d3d12;
 
 static void TestValidResolveAndDuration() {
     D3D12TimestampTracker tracker(/*maxPairsPerFrame*/ 8);

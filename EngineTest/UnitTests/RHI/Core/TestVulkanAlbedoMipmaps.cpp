@@ -109,11 +109,11 @@ void playerLayerCase() {
 
 void builderCase(bool enabled,bool generic=false){
     GPU g;std::vector<u8> white(4,255),real=pattern(16,16,1);auto placeholder=g.source(1,1,DataFormat::RGBA8_sRGB,white,true),source=g.source(16,16,DataFormat::RGBA8_sRGB,real,true);
-    primaltest::SetEnv("PRIMAL_VK_ALBEDO_MIPS",enabled?"1":"0");ResourceHandle array=handles::INVALID_RESOURCE;
+    prism::test::SetEnv("PRIMAL_VK_ALBEDO_MIPS",enabled?"1":"0");ResourceHandle array=handles::INVALID_RESOURCE;
     require(nanite::MaterialDataBuilder::CreateTextureArray(g.d,nullptr,{placeholder,source},"AlbedoMipGpuTest",array,generic?nanite::TextureArrayChannel::Generic:nanite::TextureArrayChannel::Albedo),"Builder array success");g.textures.push_back(array);
     require(g.vk->GetTexture(array)->GetTextureDesc().mipLevels==(enabled&&!generic?5u:1u),"Only explicit Vulkan albedo policy enables mips");auto pixels=g.read(array,!(enabled&&!generic));require(pixels[0][1]==real,"Builder real mip0 byte-exact");
     if(enabled&&!generic)for(const auto& level:pixels)require(std::all_of(level[0].begin(),level[0].end(),[](u8 v){return v==255;}),"Placeholder initialized white at every mip");
-    primaltest::UnsetEnv("PRIMAL_VK_ALBEDO_MIPS");
+    prism::test::UnsetEnv("PRIMAL_VK_ALBEDO_MIPS");
 }
 void rejectionCase(u32 which){
     GPU g;CommandBufferHandle handle;auto* c=g.begin(handle);
@@ -126,16 +126,16 @@ void rejectionCase(u32 which){
 void registerCases(const std::shared_ptr<TestSuite>& s){
     auto add=[&](const char* name,auto test){s->AddTestCase(TestCase(name,[=]{test();return TestResult::Passed;}));};
     add("world_mip_config",[]{
-        primaltest::UnsetEnv("PRIMAL_VK_WORLD_ALBEDO_MIPS");
-        primaltest::UnsetEnv("PRIMAL_VK_ALBEDO_SAMPLE_LOD0");
+        prism::test::UnsetEnv("PRIMAL_VK_WORLD_ALBEDO_MIPS");
+        prism::test::UnsetEnv("PRIMAL_VK_ALBEDO_SAMPLE_LOD0");
         nanite::VisibilityBufferConfig config{};
         config.player_world_materials = true;
         require(!config.UseWorldAlbedoMips(RHIPlatform::Vulkan), "Default off");
         config.enable_world_albedo_mips = true;
         require(config.UseWorldAlbedoMips(RHIPlatform::Vulkan), "Configuration enables mips");
-        primaltest::SetEnv("PRIMAL_VK_ALBEDO_SAMPLE_LOD0", "1");
+        prism::test::SetEnv("PRIMAL_VK_ALBEDO_SAMPLE_LOD0", "1");
         require(!config.UseWorldAlbedoMips(RHIPlatform::Vulkan), "LOD0 wins");
-        primaltest::UnsetEnv("PRIMAL_VK_ALBEDO_SAMPLE_LOD0");
+        prism::test::UnsetEnv("PRIMAL_VK_ALBEDO_SAMPLE_LOD0");
     });
     add("player_regenerates_only_requested_layer", playerLayerCase);
     add("linear_4x4_two_layers_transfer_dst_sources",[]{chainCase(4,4,2,DataFormat::RGBA8_UNorm,false);});

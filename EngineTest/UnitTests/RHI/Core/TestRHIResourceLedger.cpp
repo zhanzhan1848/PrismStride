@@ -8,7 +8,7 @@
 #include <cassert>
 #include <cstdio>
 
-using namespace primal::graphics::rhi;
+using namespace prism::graphics::rhi;
 
 static void TestBackingDedupAndOwnerAccounting() {
     RHIResourceLedger ledger;

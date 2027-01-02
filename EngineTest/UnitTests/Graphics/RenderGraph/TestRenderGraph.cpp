@@ -488,7 +488,7 @@ Engine::Test::TestResult TestTimestampPolicy() {
     const char* old=std::getenv("PRIMAL_RG_TIMESTAMPS");const bool hadOld=old!=nullptr;const std::string oldValue=old?old:"";
     bool passed=true;
     for(const char* value:{static_cast<const char*>(nullptr),"1","0","00","false",""}) {
-        if(value)primaltest::SetEnv("PRIMAL_RG_TIMESTAMPS",value);else primaltest::UnsetEnv("PRIMAL_RG_TIMESTAMPS");
+        if(value)prism::test::SetEnv("PRIMAL_RG_TIMESTAMPS",value);else prism::test::UnsetEnv("PRIMAL_RG_TIMESTAMPS");
         const bool expected=!(value&&std::strcmp(value,"0")==0);
         MockRHIDevice device;device.timestampsAvailable=true;MockRHICommandBuffer cmd(device);
         {
@@ -509,7 +509,7 @@ Engine::Test::TestResult TestTimestampPolicy() {
         }
         passed=passed&&(device.queryCreates==device.queryDestroys);
     }
-    if(hadOld)primaltest::SetEnv("PRIMAL_RG_TIMESTAMPS",oldValue.c_str());else primaltest::UnsetEnv("PRIMAL_RG_TIMESTAMPS");
+    if(hadOld)prism::test::SetEnv("PRIMAL_RG_TIMESTAMPS",oldValue.c_str());else prism::test::UnsetEnv("PRIMAL_RG_TIMESTAMPS");
     return passed?Engine::Test::TestResult::Passed:Engine::Test::TestResult::Failed;
 }
 
@@ -517,7 +517,7 @@ Engine::Test::TestResult TestTimestampReadValidation() {
     const char* old = std::getenv("PRIMAL_RG_TIMESTAMPS");
     const bool hadOld = old != nullptr;
     const std::string oldValue = old ? old : "";
-    primaltest::SetEnv("PRIMAL_RG_TIMESTAMPS", "1");
+    prism::test::SetEnv("PRIMAL_RG_TIMESTAMPS", "1");
     MockRHIDevice device;
     device.timestampsAvailable = true;
     MockRHICommandBuffer cmd(device);
@@ -611,8 +611,8 @@ Engine::Test::TestResult TestTimestampReadValidation() {
             passed = passed && graph.HasFreshTimestampResults() == (slot == 1);
         }
     }
-    if (hadOld) primaltest::SetEnv("PRIMAL_RG_TIMESTAMPS", oldValue.c_str());
-    else primaltest::UnsetEnv("PRIMAL_RG_TIMESTAMPS");
+    if (hadOld) prism::test::SetEnv("PRIMAL_RG_TIMESTAMPS", oldValue.c_str());
+    else prism::test::UnsetEnv("PRIMAL_RG_TIMESTAMPS");
     return passed ? Engine::Test::TestResult::Passed : Engine::Test::TestResult::Failed;
 }
 
@@ -620,7 +620,7 @@ Engine::Test::TestResult TestCheckedExecutionFailureAndRecovery() {
     const char* old = std::getenv("PRIMAL_RG_TIMESTAMPS");
     const bool hadOld = old != nullptr;
     const std::string oldValue = old ? old : "";
-    primaltest::SetEnv("PRIMAL_RG_TIMESTAMPS", "1");
+    prism::test::SetEnv("PRIMAL_RG_TIMESTAMPS", "1");
 
     MockRHIDevice device;
     device.timestampsAvailable = true;
@@ -686,8 +686,8 @@ Engine::Test::TestResult TestCheckedExecutionFailureAndRecovery() {
     lumencompare::enabled = savedCaptureEnabled;
     lumencompare::passIndex = savedPassIndex;
 
-    if (hadOld) primaltest::SetEnv("PRIMAL_RG_TIMESTAMPS", oldValue.c_str());
-    else primaltest::UnsetEnv("PRIMAL_RG_TIMESTAMPS");
+    if (hadOld) prism::test::SetEnv("PRIMAL_RG_TIMESTAMPS", oldValue.c_str());
+    else prism::test::UnsetEnv("PRIMAL_RG_TIMESTAMPS");
     return passed ? Engine::Test::TestResult::Passed : Engine::Test::TestResult::Failed;
 }
 
@@ -729,7 +729,7 @@ Engine::Test::TestResult TestCommandBoundary() {
     const char* old = std::getenv("PRIMAL_RG_TIMESTAMPS");
     const std::string previous = old ? old : "";
     const bool hadOld = old != nullptr;
-    primaltest::SetEnv("PRIMAL_RG_TIMESTAMPS", "1");
+    prism::test::SetEnv("PRIMAL_RG_TIMESTAMPS", "1");
     bool passed = true;
     enum class Outcome { Success, ProducerFailure, SubmitFailure, ConsumerFailure };
     for (auto outcome : {Outcome::Success, Outcome::ProducerFailure, Outcome::SubmitFailure, Outcome::ConsumerFailure}) {
@@ -764,8 +764,8 @@ Engine::Test::TestResult TestCommandBoundary() {
         passed &= second.dispatches == unsigned(outcome == Outcome::Success || outcome == Outcome::ConsumerFailure);
         if (outcome == Outcome::Success) passed &= second.timestampWrites == 2;
     }
-    if (hadOld) primaltest::SetEnv("PRIMAL_RG_TIMESTAMPS", previous.c_str());
-    else primaltest::UnsetEnv("PRIMAL_RG_TIMESTAMPS");
+    if (hadOld) prism::test::SetEnv("PRIMAL_RG_TIMESTAMPS", previous.c_str());
+    else prism::test::UnsetEnv("PRIMAL_RG_TIMESTAMPS");
     return passed ? Engine::Test::TestResult::Passed : Engine::Test::TestResult::Failed;
 }
 

@@ -237,8 +237,8 @@ namespace {
             bool hadRoot;
             std::string oldRoot;
             static bool SetRoot(const char* root) {
-                return (root ? primaltest::SetEnv("PRIMAL_SHADER_ROOT", root)
-                             : primaltest::UnsetEnv("PRIMAL_SHADER_ROOT")) == 0;
+                return (root ? prism::test::SetEnv("PRIMAL_SHADER_ROOT", root)
+                             : prism::test::UnsetEnv("PRIMAL_SHADER_ROOT")) == 0;
             }
             ~Fixture() {
                 SetRoot(hadRoot ? oldRoot.c_str() : nullptr);
@@ -1780,7 +1780,7 @@ int main() {
     // caller-supplied deployment still takes priority over the compiled root.
 #ifdef PROJECT_ROOT
     if (const auto* root = std::getenv("PRIMAL_SHADER_ROOT"); !root || !*root) {
-        if (primaltest::SetEnv("PRIMAL_SHADER_ROOT", PROJECT_ROOT) != 0) return 1;
+        if (prism::test::SetEnv("PRIMAL_SHADER_ROOT", PROJECT_ROOT) != 0) return 1;
     }
 #endif
     TestSuite suite("SceneSnapshot");

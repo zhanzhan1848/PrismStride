@@ -12,7 +12,7 @@
 #include <thread>
 #include <vector>
 
-using namespace primal::graphics::rhi::p2_geometry;
+using namespace prism::graphics::rhi::p2_geometry;
 
 namespace {
 

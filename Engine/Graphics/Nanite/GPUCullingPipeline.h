@@ -389,7 +389,6 @@ private:
     bool dag_traversal_enabled_{true};
     bool dag_hzb_enabled_{true};
     bool dag_pipelines_ready_{false};
-    bool dag_resources_created_{false};
     float dag_pixel_error_{1.0f};
     // Runtime ClusterGroup DAG + 4-way BVH traversal resources (Layout A: 1 UBO + 8 SSBOs;
     // Layout B: 1 UBO + 2 SSBOs so dag_dispatch_args is never UAV & IndirectArg simultaneously).
@@ -407,6 +406,7 @@ private:
     rhi::PipelineHandle dag_reseed_occluded_pipeline_{ rhi::handles::INVALID_PIPELINE };
 
     struct DagFrameResources {
+        u32 capacity{};
         rhi::ResourceHandle constants_buffer{ rhi::handles::INVALID_RESOURCE };
         rhi::ResourceHandle constants_buffer_pass2{ rhi::handles::INVALID_RESOURCE };
         rhi::ResourceHandle counters_buffer{ rhi::handles::INVALID_RESOURCE };
@@ -422,8 +422,6 @@ private:
         rhi::ResourceHandle bound_hzb_pass2{ rhi::handles::INVALID_RESOURCE };
     };
     std::array<DagFrameResources, 3> dag_frames_;
-    u32 dag_max_nodes_queue_{ 0 };
-    u32 dag_max_leaf_batches_{ 0 };
 
     struct alignas(16) DagTraversalUniforms {
         math::m4x4 view_matrix;
@@ -504,8 +502,9 @@ private:
 
     bool CreatePipelines();
     bool CreateDagPipelines();
-    bool EnsureDagFrameResources(rhi::ResourceHandle instances, rhi::ResourceHandle dagData,
-                                 rhi::ResourceHandle meshlets);
+    bool EnsureDagFrameResources(u32 slot, u32 capacity, rhi::ResourceHandle instances,
+                                 rhi::ResourceHandle dagData, rhi::ResourceHandle meshlets);
+    void ReleaseDagSlot(DagFrameResources& df);
     void DestroyDagResources();
     bool Stage4_DagTraversal(rhi::RHICommandBuffer* cmd_buffer,
                              const RenderSceneSnapshot& snapshot,

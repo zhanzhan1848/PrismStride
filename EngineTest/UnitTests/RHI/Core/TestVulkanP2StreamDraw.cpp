@@ -15,10 +15,10 @@
 #include <iostream>
 #include <vector>
 
-using namespace primal::graphics::rhi;
-using namespace primal::graphics::rhi::p2_geometry;
-using namespace primal::graphics::rhi::p2_stream_draw;
-using namespace primal::graphics::rhi::p2_upload;
+using namespace prism::graphics::rhi;
+using namespace prism::graphics::rhi::p2_geometry;
+using namespace prism::graphics::rhi::p2_stream_draw;
+using namespace prism::graphics::rhi::p2_upload;
 using namespace Engine::Test;
 
 #if defined(ENABLE_VULKAN) && ENABLE_VULKAN

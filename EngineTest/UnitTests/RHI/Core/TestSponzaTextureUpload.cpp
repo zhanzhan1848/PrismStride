@@ -6,7 +6,7 @@
 #include <string>
 #include <string_view>
 
-using namespace primal::graphics::rhi;
+using namespace prism::graphics::rhi;
 
 namespace {
 struct Audit {

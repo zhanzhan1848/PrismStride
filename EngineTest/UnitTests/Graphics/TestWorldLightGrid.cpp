@@ -18,8 +18,8 @@
 #include <stdexcept>
 
 namespace {
-using namespace primal;
-using namespace primal::graphics;
+using namespace prism;
+using namespace prism::graphics;
 namespace fs = std::filesystem;
 using Words = std::vector<u32>;                 // BuildWorldLightGrid return type
 using Records = std::vector<WorldLightRecord>;  // PackWorldLights return type
@@ -41,7 +41,7 @@ u64 digest(const std::vector<T>& data) {
 // Match CaptureWorldLights' canonical ordering, including the entity generation.
 // The validation fixture requires unique IDs. PackWorldLights itself does not.
 Records snapshot(const Lights& lights) {
-    auto records = PackWorldLights({lights.data(), lights.size()}, 1.f);
+    auto records = PackWorldLights({lights.data(), static_cast<std::size_t>(lights.size())}, 1.f);
     require(records.size() == lights.size(), "a fixture record was rejected by PackWorldLights");
     std::sort(records.begin(), records.end(), [](const auto& a, const auto& b) {
         if (a.identity[0] != b.identity[0]) return a.identity[0] < b.identity[0];
@@ -225,7 +225,7 @@ void edgeCases() {
     invalid[0].type=LightType::Area;
     invalid[0].widthMeters=0.f;
     invalid[1].type=static_cast<LightType>(99);
-    require(PackWorldLights({invalid.data(),invalid.size()},1.f).empty(), "invalid emitter survived packing");
+    require(PackWorldLights({invalid.data(),static_cast<std::size_t>(invalid.size())},1.f).empty(), "invalid emitter survived packing");
     require(PackWorldLights({},1.f).empty(), "empty snapshot contains lights");
 
     for (u32 n : {1u,2u,32u,33u,256u,257u}) {

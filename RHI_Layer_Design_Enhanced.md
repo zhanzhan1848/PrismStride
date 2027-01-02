@@ -51,7 +51,7 @@
 平台接口是RHI层的核心抽象，定义了所有图形API必须实现的功能集合：
 
 ```cpp
-namespace primal::graphics {
+namespace prism::graphics {
     struct platform_interface
     {
         // 初始化与关闭
@@ -110,7 +110,7 @@ namespace primal::graphics {
 使用模板特化为不同图形API提供统一的资源接口：
 
 ```cpp
-namespace primal::graphics::rhi {
+namespace prism::graphics::rhi {
 
     // 前向声明
     template<graphics_platform Platform>
@@ -193,7 +193,7 @@ namespace primal::graphics::rhi {
 ### 4.2 资源基类
 
 ```cpp
-namespace primal::graphics::rhi {
+namespace prism::graphics::rhi {
 
     // 资源基类
     template<graphics_platform Platform>
@@ -286,7 +286,7 @@ namespace primal::graphics::rhi {
 ### 4.3 资源工厂
 
 ```cpp
-namespace primal::graphics::rhi {
+namespace prism::graphics::rhi {
 
     // 资源工厂基类
     template<graphics_platform Platform>
@@ -540,7 +540,7 @@ namespace primal::graphics::rhi {
 ### 5.1 Pipeline抽象
 
 ```cpp
-namespace primal::graphics::rhi {
+namespace prism::graphics::rhi {
 
     // Pipeline基类
     template<graphics_platform Platform>
@@ -614,7 +614,7 @@ namespace primal::graphics::rhi {
 ### 5.2 Descriptor抽象
 
 ```cpp
-namespace primal::graphics::rhi {
+namespace prism::graphics::rhi {
 
     // 描述符类型枚举
     enum class DescriptorType : u32
@@ -764,7 +764,7 @@ namespace primal::graphics::rhi {
 ### 6.1 资源创建模板
 
 ```cpp
-namespace primal::graphics::rhi {
+namespace prism::graphics::rhi {
 
     // 资源创建模板
     template<graphics_platform Platform, typename ResourceType>
@@ -849,7 +849,7 @@ namespace primal::graphics::rhi {
 ### 6.2 资源绑定模板
 
 ```cpp
-namespace primal::graphics::rhi {
+namespace prism::graphics::rhi {
 
     // 描述符更新结构
     struct DescriptorUpdate
@@ -980,7 +980,7 @@ namespace primal::graphics::rhi {
 ### 6.3 命令缓冲区绑定模板
 
 ```cpp
-namespace primal::graphics::rhi {
+namespace prism::graphics::rhi {
 
     // 命令缓冲区绑定模板
     template<graphics_platform Platform>
@@ -1103,7 +1103,7 @@ namespace primal::graphics::rhi {
 ### 7.1 Direct3D12特化实现
 
 ```cpp
-namespace primal::graphics::rhi {
+namespace prism::graphics::rhi {
 
     // Direct3D12缓冲区实现
     class D3D12Buffer : public Buffer<graphics_platform::direct3d12>
@@ -1186,7 +1186,7 @@ namespace primal::graphics::rhi {
 ### 7.2 Vulkan特化实现
 
 ```cpp
-namespace primal::graphics::rhi {
+namespace prism::graphics::rhi {
 
     // Vulkan缓冲区实现
     class VulkanBuffer : public Buffer<graphics_platform::vulkan_1>
@@ -1275,7 +1275,7 @@ namespace primal::graphics::rhi {
 ### 7.3 Metal特化实现
 
 ```cpp
-namespace primal::graphics::rhi {
+namespace prism::graphics::rhi {
 
     // Metal缓冲区实现
     class MetalBuffer : public Buffer<graphics_platform::metal>
@@ -1354,7 +1354,7 @@ namespace primal::graphics::rhi {
 ### 7.4 WebGPU特化实现
 
 ```cpp
-namespace primal::graphics::rhi {
+namespace prism::graphics::rhi {
 
     // WebGPU缓冲区实现
     class WebGPUBuffer : public Buffer<graphics_platform::webgpu>
@@ -1682,7 +1682,7 @@ private:
 现有的`platform_interface`结构（GraphicsPlatformInterface.h）已经提供了良好的跨平台抽象基础：
 
 ```cpp
-namespace primal::graphics {
+namespace prism::graphics {
     struct platform_interface
     {
         bool(*initialize)(void);
@@ -1829,7 +1829,7 @@ bool set_platform_interface(graphics_platform platform, platform_interface& pi)
 我们可以将现有的平台接口扩展为RHI层的模板特化：
 
 ```cpp
-namespace primal::graphics::rhi {
+namespace prism::graphics::rhi {
     // 扩展现有的platform_interface为模板特化
     template<graphics_platform Platform>
     struct PlatformInterface;
@@ -1910,7 +1910,7 @@ namespace primal::graphics::rhi {
 将现有的资源管理类包装为RHI层的资源基类：
 
 ```cpp
-namespace primal::graphics::rhi {
+namespace prism::graphics::rhi {
     // Direct3D12缓冲区包装
     template<>
     class Buffer<graphics_platform::direct3d12> : public BufferBase
@@ -2008,7 +2008,7 @@ namespace primal::graphics::rhi {
 将现有的描述符管理集成到RHI层的描述符系统：
 
 ```cpp
-namespace primal::graphics::rhi {
+namespace prism::graphics::rhi {
     // Direct3D12描述符集包装
     template<>
     class DescriptorSet<graphics_platform::direct3d12> : public DescriptorSetBase
@@ -2079,7 +2079,7 @@ namespace primal::graphics::rhi {
 将现有的表面管理集成到RHI层的表面系统：
 
 ```cpp
-namespace primal::graphics::rhi {
+namespace prism::graphics::rhi {
     // Direct3D12表面包装
     template<>
     class Surface<graphics_platform::direct3d12> : public SurfaceBase
@@ -2182,7 +2182,7 @@ namespace primal::graphics::rhi {
 在迁移过程中，可以通过适配器模式保持现有代码的兼容性：
 
 ```cpp
-namespace primal::graphics {
+namespace prism::graphics {
     // 兼容性适配器
     class LegacyGraphicsAdapter
     {
@@ -2496,7 +2496,7 @@ Dawn是Google开发的WebGPU开源实现，作为Chromium的WebGPU后端。它�
 
 3. **初始化Dawn**：
    ```cpp
-   namespace primal::graphics::webgpu {
+   namespace prism::graphics::webgpu {
    
    // Dawn初始化结构
    struct DawnInitInfo
@@ -2654,7 +2654,7 @@ bool TestDawnInitialization()
 #### 12.2.4 Dawn实现示例
 
 ```cpp
-namespace primal::graphics::webgpu {
+namespace prism::graphics::webgpu {
 
 // Dawn实例
 static WGPUInstance s_instance = nullptr;
@@ -2857,7 +2857,7 @@ WebGPU平台特化实现需要遵循RHI层的统一接口设计，同时充分�
 #### 12.3.2 WebGPU平台接口
 
 ```cpp
-namespace primal::graphics::rhi {
+namespace prism::graphics::rhi {
 
 // WebGPU平台接口特化
 template<>
@@ -2915,7 +2915,7 @@ struct PlatformInterface<graphics_platform::webgpu>
 **1. WebGPU缓冲区实现**
 
 ```cpp
-namespace primal::graphics::rhi {
+namespace prism::graphics::rhi {
 
 // WebGPU缓冲区特化
 template<>
@@ -3035,7 +3035,7 @@ private:
 **2. WebGPU纹理实现**
 
 ```cpp
-namespace primal::graphics::rhi {
+namespace prism::graphics::rhi {
 
 // WebGPU纹理特化
 template<>
@@ -3174,7 +3174,7 @@ private:
 **3. WebGPU着色器实现**
 
 ```cpp
-namespace primal::graphics::rhi {
+namespace prism::graphics::rhi {
 
 // WebGPU着色器特化
 template<>
@@ -3237,7 +3237,7 @@ private:
 #### 12.3.4 WebGPU资源工厂
 
 ```cpp
-namespace primal::graphics::rhi {
+namespace prism::graphics::rhi {
 
 // WebGPU资源工厂特化
 template<>
@@ -3327,7 +3327,7 @@ private:
 #### 12.3.5 WebGPU命令缓冲区实现
 
 ```cpp
-namespace primal::graphics::rhi {
+namespace prism::graphics::rhi {
 
 // WebGPU命令缓冲区特化
 template<>
@@ -3593,7 +3593,7 @@ private:
 #### 12.3.6 WebGPU同步对象实现
 
 ```cpp
-namespace primal::graphics::rhi {
+namespace prism::graphics::rhi {
 
 // WebGPU围栏特化
 template<>

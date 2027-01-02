@@ -260,7 +260,10 @@ void PlanarReflectionModule::AddPasses(rendergraph::RenderGraph& graph,
     // Only geometry on the viewer's side belongs in the reflection.
     if (dot(N, inputs.camera_position) < dot(N, plane_.position)) N = N * -1.0f;
     const math::v4 clipPlane{N.x, N.y, N.z, -dot(N, plane_.position)};
-    math::m4x4 reflectedView = inputs.view_matrix * MakePlanarReflectionMatrix(N, plane_.position);
+    const auto reflection = MakePlanarReflectionMatrix(N, plane_.position);
+    const auto& eye = inputs.camera_position;
+    const auto reflectedEye = reflection * math::v4{eye.x, eye.y, eye.z, 1.f};
+    math::m4x4 reflectedView = inputs.view_matrix * reflection;
     math::m4x4 reflectedVP = inputs.proj_matrix * reflectedView;
 
     u32 cbIdx = inputs.current_buffer_index % 3;
@@ -275,11 +278,12 @@ void PlanarReflectionModule::AddPasses(rendergraph::RenderGraph& graph,
         [mirror](PassData&, rendergraph::RenderGraphBuilder& builder) {
             builder.Write(mirror, ResourceState::RenderTarget);
         },
-        [this, reflectedVP, inputs, clipPlane](const PassData&, rendergraph::RenderGraphContext& context) {
+        [this, reflectedVP, inputs, clipPlane, reflectedEye](const PassData&, rendergraph::RenderGraphContext& context) {
             if (!inputs.scene_snapshot ||
                 !gpu_draw_->ExecuteReflectionPass(context.cmdBuffer, *inputs.scene_snapshot, reflectedVP,
                     inputs.light_dir, inputs.light_color, inputs.ambient, reflection_rt_, reflection_depth_,
-                    inputs.current_buffer_index, clipPlane))
+                    inputs.current_buffer_index, clipPlane, {reflectedEye.x, reflectedEye.y, reflectedEye.z},
+                    std::abs(math::elem(inputs.proj_matrix, 1, 1))))
                 context.Fail();
         }
     );

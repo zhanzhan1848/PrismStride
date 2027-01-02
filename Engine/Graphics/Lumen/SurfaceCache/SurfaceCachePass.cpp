@@ -3489,7 +3489,7 @@ SurfaceCachePass::CardBudget SurfaceCachePass::CheckCardBudget(
             if (!draw.GetCullingMeshletCount(snapshot)) return CardBudget::Unavailable;
             checkedGeometry = true;
         }
-        const auto result = draw.MeasureCardCapture(snapshot, camera.proj * camera.view, owner, ownerOnly, capacity, frame);
+        const auto result = draw.MeasureCardCapture(snapshot, camera.proj * camera.view, owner, ownerOnly, capacity, frame, card.resolution);
         if (result.requiredClusters <= result.capacity) continue;
         PRIMAL_LOG_STREAM(Error, "Render") << "[CardCapture] deferred before recording"
             << " card=" << index << " owner=" << owner << " required=" << result.requiredClusters

@@ -491,7 +491,7 @@ public:
 int main() {
     // R9：与 TestRenderSystem.cpp 同款 shader 根锚定（解除源码树相对 shader
     // 路径的 cwd 依赖；macOS 指向同一源码根，行为零变化）。
-    primaltest::SetEnv("PRIMAL_SHADER_ROOT", PRIMAL_TEST_SHADER_ROOT);
+    prism::test::SetEnv("PRIMAL_SHADER_ROOT", PRIMAL_TEST_SHADER_ROOT);
     TestRenderSystemIntegration test;
     const auto runStats = test.RunAllTests();
     return runStats.failedTests == 0 ? 0 : 1;

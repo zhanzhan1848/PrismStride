@@ -275,7 +275,7 @@ void EmitJson(const std::string& outPath, const std::string& json) {
 
 int main(int argc, char** argv) {
     using Microsoft::WRL::ComPtr;
-    using namespace primal::graphics::rhi;
+    using namespace prism::graphics::rhi;
 
     std::string outPath;
     for (int i = 1; i < argc; ++i) {

@@ -22,8 +22,8 @@
 #include <cstdlib>
 #endif
 
-using namespace primal::graphics::rhi;
-using namespace primal::graphics::rhi::p2_ubo;
+using namespace prism::graphics::rhi;
+using namespace prism::graphics::rhi::p2_ubo;
 using namespace Engine::Test;
 
 #if defined(ENABLE_VULKAN) && ENABLE_VULKAN

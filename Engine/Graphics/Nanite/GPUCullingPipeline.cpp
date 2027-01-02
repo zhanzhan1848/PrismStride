@@ -151,7 +151,6 @@ bool GPUCullingPipeline::Initialize(rhi::RHIDeviceBase* device, const CullingCon
         if (std::isfinite(v) && v >= 0.0f) dag_pixel_error_ = v;
     }
     dag_pipelines_ready_ = false;
-    dag_resources_created_ = false;
     has_prev_camera_ = hzb_two_pass_pending_ = hzb_two_pass_ran_ = false;
     const char* buckets = std::getenv("PRIMAL_DRAW_BUCKETS");
     draw_buckets_ = stable_compaction_ && (!buckets || *buckets != '0') &&
@@ -642,6 +641,12 @@ void GPUCullingPipeline::Shutdown() {
 }
 
 bool GPUCullingPipeline::NeedsBatches(const RenderSceneSnapshot& snapshot) const {
+    // The cut is dense and may be much smaller than the leaf table. Grow
+    // this slot to the full leaf bound so even a camera cut cannot overflow.
+    if (dag_traversal_enabled_ && gpuDrawPipeline_ && gpuDrawPipeline_->HasDagGeometry() &&
+        !gpuDrawPipeline_->NeedsMaterialBatches() && gpuDrawPipeline_->GetCullingMeshletCount(snapshot) &&
+        snapshot.GetClusterRefCount() <= kMaxClusters && snapshot.GetInstanceCount() <= allocated_instances_)
+        return false;
     return snapshot.GetClusterRefCount() > std::min(allocated_clusters_, config_.max_clusters_per_dispatch) ||
            snapshot.GetInstanceCount() > std::min(allocated_instances_, config_.max_instances_per_dispatch);
 }
@@ -880,6 +885,8 @@ bool GPUCullingPipeline::ExecuteBatched(rhi::RHICommandBuffer* cmd, const Render
     if (const char* force = std::getenv("PRIMAL_CULL_FORCEPASS"); force && *force == '1')
         force_pass_all_debug_ = true;
     auto constants = MakeCullingConstants(snapshot, view, projection, projection * view, extract_camera_position(view), slot, jitter);
+    if (constants.enable_occlusion_culling && std::getenv("PRIMAL_NANITE_RASTER_STATS"))
+        PRIMAL_LOG_STREAM(Info, "Render") << "[GPUCulling] Stage 5 MAX-HZB active";
     if (constants.enable_occlusion_culling && (!hzb_system_->IsReady() ||
         hzb_system_->GetMaxHZBTexture() == rhi::handles::INVALID_RESOURCE ||
         hzb_system_->GetMaxHZBTexture() == hiz_buffer_)) return false;
@@ -1086,6 +1093,20 @@ bool GPUCullingPipeline::Execute(rhi::RHICommandBuffer* cmdBuffer,
     }
     const auto meshlets = mapReady ? gpuDrawPipeline_->GetGlobalMeshletBuffer() : placeholder_meshlet_buffer_;
     const auto stamped = mapReady ? gpuDrawPipeline_->GetGlobalInstanceDataBuffer() : snapshot.GetInstanceBuffer();
+    const bool useDag = mapReady && dag_traversal_enabled_ && gpuDrawPipeline_->HasDagGeometry() &&
+                        !gpuDrawPipeline_->NeedsMaterialBatches();
+    if (useDag) {
+        if (!dag_pipelines_ready_) {
+            if (!CreateDagPipelines()) return false;
+            dag_pipelines_ready_ = true;
+        }
+        const auto capacity = std::max(allocated_clusters_, clusterCount);
+        const bool grow = capacity > dag_frames_[bufferIndex].capacity;
+        if (!EnsureDagFrameResources(bufferIndex, capacity, stamped, gpuDrawPipeline_->GetGlobalDagLayout().buffer,
+                                     meshlets)) return false;
+        if (grow && basic_descriptor_sets_created_)
+            WriteCullingDescriptors(bufferIndex, snapshot, meshlets, stamped);
+    }
     if (!basic_descriptor_sets_created_) {
         if (!CreateDescriptorSets(snapshot, meshlets, stamped)) return false;
         basic_descriptor_sets_created_ = true;
@@ -1115,13 +1136,8 @@ bool GPUCullingPipeline::Execute(rhi::RHICommandBuffer* cmdBuffer,
 
     // Update culling constants data
     auto constants = MakeCullingConstants(snapshot, viewMatrix, projectionMatrix, viewProjection, cameraPos, bufferIndex, jitter);
-    const bool useDag = mapReady && dag_traversal_enabled_ && gpuDrawPipeline_->HasDagGeometry() &&
-                        !gpuDrawPipeline_->NeedsMaterialBatches();
     if (useDag) {
-        if (!dag_pipelines_ready_) {
-            if (!CreateDagPipelines()) { DestroyDagResources(); return false; }
-            dag_pipelines_ready_ = true;
-        }
+        constants.cluster_count = clusterCount;
         constants.enable_occlusion_culling = 0;
         constants.b1_flags |= kCullFlagParallelExpand;
     } else if (parallel) {
@@ -1253,6 +1269,7 @@ bool GPUCullingPipeline::Execute(rhi::RHICommandBuffer* cmdBuffer,
     if (occlusionEnabled) {
         if (!hzb_system_->IsReady() || bound_hzb_[bufferIndex] == hiz_buffer_ ||
             bound_hzb_[bufferIndex] != hzb_system_->GetMaxHZBTexture()) return false;
+        if (std::getenv("PRIMAL_NANITE_RASTER_STATS")) PRIMAL_LOG_STREAM(Info, "Render") << "[GPUCulling] Stage 5 MAX-HZB active";
         if (!Stage5_OcclusionCulling(cmdBuffer, dispatch)) {
             PRIMAL_LOG_STREAM(Error, "Render") << "GPUCullingPipeline: Stage 5 failed" << std::endl;
             return false;
@@ -1910,8 +1927,6 @@ GPUCullingPipeline::CullingConstants GPUCullingPipeline::MakeCullingConstants(
     constants.b1_flags = draw_buckets_ ? kCullFlagDrawBuckets | kCullFlagMultiWgCompact : 0;
     if (constants.enable_occlusion_culling) {
         constants.b1_flags |= kCullFlagConservativeMaxHZB;
-        if (std::getenv("PRIMAL_NANITE_RASTER_STATS"))
-            PRIMAL_LOG_STREAM(Info, "Render") << "[GPUCulling] Stage 5 MAX-HZB active";
     }
     constants.hzb_dilation_px = 1;
     constants.enable_lod_selection = config_.enable_lod_selection ? 1 : 0;
@@ -2397,13 +2412,14 @@ bool GPUCullingPipeline::CreateDagPipelines() {
     return true;
 }
 
-bool GPUCullingPipeline::EnsureDagFrameResources(rhi::ResourceHandle instances,
+bool GPUCullingPipeline::EnsureDagFrameResources(u32 i, u32 capacity, rhi::ResourceHandle instances,
                                                  rhi::ResourceHandle dagData,
                                                  rhi::ResourceHandle meshlets) {
-    if (dag_resources_created_) return true;
+    auto& df = dag_frames_[i];
+    if (capacity <= df.capacity) return true;
     if (!device_ || !dag_pipelines_ready_) return false;
 
-    {
+    if (visible_counter_zeros_ == rhi::handles::INVALID_RESOURCE) {
         rhi::BufferDesc zeroDesc{};
         zeroDesc.size = sizeof(u32) * kVisibleCounterWords;
         zeroDesc.type = rhi::BufferType::Structured;
@@ -2419,15 +2435,32 @@ bool GPUCullingPipeline::EnsureDagFrameResources(rhi::ResourceHandle instances,
         }
     }
 
-    dag_max_nodes_queue_  = std::max(4096u, allocated_clusters_);
-    dag_max_leaf_batches_ = std::max(4096u, allocated_clusters_);
-    const u64 queueWords = u64(dag_max_nodes_queue_) * 4u + u64(dag_max_leaf_batches_) * 4u
-                         + u64(dag_max_nodes_queue_) * 4u; // occ_nodes + occ_clusters tails
-
-    for (u32 i = 0; i < 3u; ++i) {
-        auto& df = dag_frames_[i];
-        auto& fr = frame_resources_[i];
-
+    // This frame slot has retired. Other slots may still reference their
+    // original visibility lists, queues and descriptor sets.
+    auto& fr = frame_resources_[i];
+    if (capacity > allocated_clusters_) {
+        rhi::BufferDesc desc{};
+        desc.type = rhi::BufferType::Structured;
+        desc.memoryUsage = rhi::GPUMemoryUsage::Dynamic;
+        desc.bindFlags = u32(rhi::ResourceUsage::UnorderedAccess) | u32(rhi::BufferUsageFlags::TransferDst);
+        desc.size = u64(capacity) * 48;
+        const auto visibility = device_->CreateBuffer(desc);
+        if (visibility == rhi::handles::INVALID_RESOURCE) return false;
+        desc.size = u64(capacity) * 8;
+        const auto list = device_->CreateBuffer(desc);
+        if (list == rhi::handles::INVALID_RESOURCE) {
+            device_->DestroyBuffer(visibility);
+            return false;
+        }
+        device_->DestroyBuffer(fr.cluster_visibility_buffer);
+        device_->DestroyBuffer(fr.visible_cluster_list_buffer);
+        fr.cluster_visibility_buffer = visibility;
+        fr.visible_cluster_list_buffer = list;
+        material_batches_[i] = {};
+    }
+    ReleaseDagSlot(df);
+    const u64 queueWords = u64(capacity) * 12u; // node ping-pong, leaf batches, two retest tails
+    {
         rhi::BufferDesc cbDesc{};
         cbDesc.size = sizeof(DagTraversalUniforms);
         cbDesc.type = rhi::BufferType::Constant;
@@ -2539,45 +2572,48 @@ bool GPUCullingPipeline::EnsureDagFrameResources(rhi::ResourceHandle instances,
         df.bound_hzb_pass2 = hzbTex;
     }
 
-    dag_resources_created_ = true;
+    df.capacity = capacity;
     return true;
+}
+
+void GPUCullingPipeline::ReleaseDagSlot(DagFrameResources& df) {
+    df.capacity = 0;
+    if (df.traversal_set != rhi::handles::INVALID_DESCRIPTOR_SET) {
+        device_->DestroyDescriptorSet(df.traversal_set);
+        df.traversal_set = rhi::handles::INVALID_DESCRIPTOR_SET;
+    }
+    if (df.prepare_set != rhi::handles::INVALID_DESCRIPTOR_SET) {
+        device_->DestroyDescriptorSet(df.prepare_set);
+        df.prepare_set = rhi::handles::INVALID_DESCRIPTOR_SET;
+    }
+    if (df.traversal_set_pass2 != rhi::handles::INVALID_DESCRIPTOR_SET) {
+        device_->DestroyDescriptorSet(df.traversal_set_pass2);
+        df.traversal_set_pass2 = rhi::handles::INVALID_DESCRIPTOR_SET;
+    }
+    if (df.prepare_set_pass2 != rhi::handles::INVALID_DESCRIPTOR_SET) {
+        device_->DestroyDescriptorSet(df.prepare_set_pass2);
+        df.prepare_set_pass2 = rhi::handles::INVALID_DESCRIPTOR_SET;
+    }
+    auto destroyBuf = [this](rhi::ResourceHandle& h) {
+        if (h != rhi::handles::INVALID_RESOURCE) {
+            device_->DestroyBuffer(h);
+            h = rhi::handles::INVALID_RESOURCE;
+        }
+    };
+    destroyBuf(df.constants_buffer);
+    destroyBuf(df.constants_buffer_pass2);
+    destroyBuf(df.counters_buffer);
+    destroyBuf(df.dispatch_args_buffer);
+    destroyBuf(df.queues_buffer);
+    df.bound_geometry = {};
+    df.bound_geometry_pass2 = {};
+    df.bound_hzb = rhi::handles::INVALID_RESOURCE;
+    df.bound_hzb_pass2 = rhi::handles::INVALID_RESOURCE;
 }
 
 void GPUCullingPipeline::DestroyDagResources() {
     if (!device_) return;
-    for (auto& df : dag_frames_) {
-        if (df.traversal_set != rhi::handles::INVALID_DESCRIPTOR_SET) {
-            device_->DestroyDescriptorSet(df.traversal_set);
-            df.traversal_set = rhi::handles::INVALID_DESCRIPTOR_SET;
-        }
-        if (df.prepare_set != rhi::handles::INVALID_DESCRIPTOR_SET) {
-            device_->DestroyDescriptorSet(df.prepare_set);
-            df.prepare_set = rhi::handles::INVALID_DESCRIPTOR_SET;
-        }
-        if (df.traversal_set_pass2 != rhi::handles::INVALID_DESCRIPTOR_SET) {
-            device_->DestroyDescriptorSet(df.traversal_set_pass2);
-            df.traversal_set_pass2 = rhi::handles::INVALID_DESCRIPTOR_SET;
-        }
-        if (df.prepare_set_pass2 != rhi::handles::INVALID_DESCRIPTOR_SET) {
-            device_->DestroyDescriptorSet(df.prepare_set_pass2);
-            df.prepare_set_pass2 = rhi::handles::INVALID_DESCRIPTOR_SET;
-        }
-        auto destroyBuf = [this](rhi::ResourceHandle& h) {
-            if (h != rhi::handles::INVALID_RESOURCE) {
-                device_->DestroyBuffer(h);
-                h = rhi::handles::INVALID_RESOURCE;
-            }
-        };
-        destroyBuf(df.constants_buffer);
-        destroyBuf(df.constants_buffer_pass2);
-        destroyBuf(df.counters_buffer);
-        destroyBuf(df.dispatch_args_buffer);
-        destroyBuf(df.queues_buffer);
-        df.bound_geometry = {};
-        df.bound_geometry_pass2 = {};
-        df.bound_hzb = rhi::handles::INVALID_RESOURCE;
-        df.bound_hzb_pass2 = rhi::handles::INVALID_RESOURCE;
-    }
+    for (auto& df : dag_frames_) ReleaseDagSlot(df);
     auto destroyPipe = [this](rhi::PipelineHandle& p) {
         if (p != rhi::handles::INVALID_PIPELINE) {
             device_->DestroyPipeline(p);
@@ -2614,9 +2650,6 @@ void GPUCullingPipeline::DestroyDagResources() {
         dag_prepare_dsl_ = rhi::handles::INVALID_DESCRIPTOR_SET_LAYOUT;
     }
     dag_pipelines_ready_ = false;
-    dag_resources_created_ = false;
-    dag_max_nodes_queue_ = 0;
-    dag_max_leaf_batches_ = 0;
 }
 
 bool GPUCullingPipeline::Stage4_DagTraversal(rhi::RHICommandBuffer* cmdBuffer,
@@ -2633,7 +2666,6 @@ bool GPUCullingPipeline::Stage4_DagTraversal(rhi::RHICommandBuffer* cmdBuffer,
                                              bool twoPassRecord) {
     if (!gpuDrawPipeline_ || !gpuDrawPipeline_->HasDagGeometry()) return false;
     const auto& dag = gpuDrawPipeline_->GetGlobalDagLayout();
-    if (!EnsureDagFrameResources(instances, dag.buffer, meshlets)) return false;
 
     auto& df = dag_frames_[bufferIndex];
     const std::array<rhi::ResourceHandle, 3> geom{instances, dag.buffer, meshlets};
@@ -2706,9 +2738,9 @@ bool GPUCullingPipeline::Stage4_DagTraversal(rhi::RHICommandBuffer* cmdBuffer,
         u.view_forward_sign = (plusFront && !minusFront) ? 1.0f : -1.0f;
     }
     u.instance_count = snapshot.GetInstanceCount();
-    u.max_clusters = allocated_clusters_;
-    u.max_nodes_queue = dag_max_nodes_queue_;
-    u.max_leaf_batches = dag_max_leaf_batches_;
+    u.max_clusters = df.capacity;
+    u.max_nodes_queue = df.capacity;
+    u.max_leaf_batches = df.capacity;
     u.frame_index = bufferIndex;
     u.force_pass_all = force_pass_all_debug_ ? 1u : 0u;
     u.total_meshlet_count = gpuDrawPipeline_->GetTotalMeshletCount();
@@ -2718,8 +2750,8 @@ bool GPUCullingPipeline::Stage4_DagTraversal(rhi::RHICommandBuffer* cmdBuffer,
     u.nodes_word_offset = dag.nodes_word_offset;
     u.groups_word_offset = dag.groups_word_offset;
     u.clusters_word_offset = dag.clusters_word_offset;
-    u.queue_b_word_offset = dag_max_nodes_queue_ * 2u;
-    u.leaf_queue_word_offset = dag_max_nodes_queue_ * 4u;
+    u.queue_b_word_offset = df.capacity * 2u;
+    u.leaf_queue_word_offset = df.capacity * 4u;
     u.enable_frustum_cull = 1u;
     u.enable_backface_cull = 1u;
     u.prev_view_matrix = has_prev_camera_ ? prev_view_matrix_ : viewMatrix;
@@ -2823,7 +2855,6 @@ bool GPUCullingPipeline::ExecuteHzbOcclusionPass2(rhi::RHICommandBuffer* cmdBuff
     const auto& dag = gpuDrawPipeline_->GetGlobalDagLayout();
     const auto instBuf = gpuDrawPipeline_->GetGlobalInstanceDataBuffer();
     const auto meshlets = gpuDrawPipeline_->GetGlobalMeshletBuffer();
-    if (!EnsureDagFrameResources(instBuf, dag.buffer, meshlets)) return false;
 
     current_frame_resource_ = bufferIndex;
     auto& current_frame_res = frame_resources_[bufferIndex];
@@ -2890,9 +2921,9 @@ bool GPUCullingPipeline::ExecuteHzbOcclusionPass2(rhi::RHICommandBuffer* cmdBuff
         u.view_forward_sign = (plusFront && !minusFront) ? 1.0f : -1.0f;
     }
     u.instance_count = snapshot.GetInstanceCount();
-    u.max_clusters = allocated_clusters_;
-    u.max_nodes_queue = dag_max_nodes_queue_;
-    u.max_leaf_batches = dag_max_leaf_batches_;
+    u.max_clusters = df.capacity;
+    u.max_nodes_queue = df.capacity;
+    u.max_leaf_batches = df.capacity;
     u.frame_index = bufferIndex;
     u.force_pass_all = force_pass_all_debug_ ? 1u : 0u;
     u.total_meshlet_count = gpuDrawPipeline_->GetTotalMeshletCount();
@@ -2901,8 +2932,8 @@ bool GPUCullingPipeline::ExecuteHzbOcclusionPass2(rhi::RHICommandBuffer* cmdBuff
     u.nodes_word_offset = dag.nodes_word_offset;
     u.groups_word_offset = dag.groups_word_offset;
     u.clusters_word_offset = dag.clusters_word_offset;
-    u.queue_b_word_offset = dag_max_nodes_queue_ * 2u;
-    u.leaf_queue_word_offset = dag_max_nodes_queue_ * 4u;
+    u.queue_b_word_offset = df.capacity * 2u;
+    u.leaf_queue_word_offset = df.capacity * 4u;
     u.enable_frustum_cull = 1u;
     u.enable_backface_cull = 1u;
     u.prev_view_matrix = viewMatrix;

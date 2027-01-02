@@ -3,7 +3,7 @@
 #include <cstdio>
 #include <cstring>
 
-using namespace primal::graphics::nanite;
+using namespace prism::graphics::nanite;
 using primal::graphics::rhi::RHIMeshAsset;
 
 namespace {

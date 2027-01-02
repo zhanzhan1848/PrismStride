@@ -6,7 +6,7 @@
 #include <type_traits>
 
 using primal::graphics::nanite::HZBMipViews;
-using namespace primal::graphics::rhi;
+using namespace prism::graphics::rhi;
 
 namespace {
 #define CHECK(expr) do { if (!(expr)) { \

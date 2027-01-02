@@ -14,8 +14,8 @@
 #include <vector>
 
 namespace {
-using namespace primal::graphics;
-using namespace primal::graphics::lumen;
+using namespace prism::graphics;
+using namespace prism::graphics::lumen;
 using rhi::ResourceHandle;
 using rhi::handles::INVALID_RESOURCE;
 
@@ -347,9 +347,9 @@ bool TestDawnCPUView() {
 
 int main() {
     if (!TestProbeWriters()) return 1;
-    if (primaltest::SetEnv("PRIMAL_SC_INCLUDE_FALLBACK_CARDS", "0")) return 1;
+    if (prism::test::SetEnv("PRIMAL_SC_INCLUDE_FALLBACK_CARDS", "0")) return 1;
     for (const bool owner : {false, true}) {
-        if (primaltest::SetEnv("PRIMAL_SC_OWNER_CARD_DIRECTORY", owner ? "1" : "0") ||
+        if (prism::test::SetEnv("PRIMAL_SC_OWNER_CARD_DIRECTORY", owner ? "1" : "0") ||
             !TestCapacity(1, owner) || !TestCapacity(4096, owner)) return 1;
     }
     for (const bool warm : {false, true}) {
@@ -357,7 +357,7 @@ int main() {
         for (u32 i = 1; i <= 4; ++i) if (!TestFailure(i, 0, warm)) return 1;
     }
     if (!TestReusedBuffers() || !TestInitAndEmpty() || !TestDawnGridCleanup() || !TestDawnCPUView()) return 1;
-    if (primaltest::SetEnv("PRIMAL_SC_INCLUDE_FALLBACK_CARDS", "1") || !TestFallbackCoverage()) return 1;
+    if (prism::test::SetEnv("PRIMAL_SC_INCLUDE_FALLBACK_CARDS", "1") || !TestFallbackCoverage()) return 1;
     PRIMAL_LOG_STREAM(Info, "Test") << "[CardUpload] lookup growth, empty, recovery, Dawn CPU layout passed";
     return 0;
 }

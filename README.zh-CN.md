@@ -50,7 +50,7 @@ WFC、基础渲染和引擎整合需要支持 WebGPU 的浏览器。进入引擎
 以下构建步骤使用与在线演示一致的 [dev 分支](https://github.com/zhanzhan1848/PrismStride/tree/dev)。
 引擎代码简称 **Prism**。新 C++ 代码请使用 `namespace prism`。单独引用模块头文件时，
 可包含 [PrismNamespace.h](Engine/Common/PrismNamespace.h) 使用 `Prism::` 和旧的 `primal::` 别名。
-已有 C++ 客户端需要重新编译，自行定义的 `namespace primal` 也需要改成 `namespace prism`。
+已有 C++ 客户端需要重新编译，自行定义的旧命名空间 `primal` 也需要改成 `namespace prism`。
 C 导出符号、`primal` 命令、`PRIMAL_*` 配置和 `.primal` 工程文件继续沿用原名。
 
 前置要求：CMake ≥ 3.24、C++20 工具链、[Vulkan SDK](https://vulkan.lunarg.com/)

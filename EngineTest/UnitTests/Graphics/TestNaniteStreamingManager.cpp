@@ -9,8 +9,8 @@
 #include <cstring>
 
 using namespace Engine::Test;
-using namespace primal::graphics::nanite;
-using namespace primal::graphics;
+using namespace prism::graphics::nanite;
+using namespace prism::graphics;
 using Engine::Test::TestResult;
 using Engine::Test::TestSuite;
 using Engine::Test::TestCase;
@@ -655,7 +655,7 @@ bool test_resource_manager_dependency() {
 }
 
 namespace {
-using namespace primal::graphics::rhi;
+using namespace prism::graphics::rhi;
 
 class StreamingCommands : public RHICommandBuffer {
 public:

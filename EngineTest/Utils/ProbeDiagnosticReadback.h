@@ -4,7 +4,7 @@
 #include "Graphics/RHI/Core/RHIDevice.h"
 #include "Engine/Common/CoreLogStream.h"
 
-namespace primaltest {
+namespace prism::test {
 
 // The Sponza fixture inspects and occasionally resets GPU-produced counters
 // between frames. Discrete D3D12 requires separate UAV and readback resources.
@@ -68,4 +68,4 @@ private:
     void* mapping_ = nullptr;
 };
 
-} // namespace primaltest
+} // namespace prism::test

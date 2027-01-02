@@ -589,7 +589,7 @@ struct DagGpuRunner {
                                     const std::vector<u32>& packedDag,
                                     const std::vector<RHIMeshlet>& meshlets,
                                     const DagUniforms& uniforms,
-                                    u32 bvhPasses) {
+                                    u32 bvhPasses, u32 includeFirst = 0u) {
         const bool useBuckets = (uniforms.pass_index & 4u) != 0u;
         std::vector<ResourceHandle> bufs;
         auto makeBuf = [&](u64 bytes, GPUMemoryUsage mem, u32 flags, const void* init) {
@@ -607,7 +607,7 @@ struct DagGpuRunner {
         };
 
         const u32 stgFlags = u32(BufferUsageFlags::Storage) | u32(BufferUsageFlags::TransferSrc);
-        const u32 dummyVis[8] = {}; // Mask is ignored unless the exclusion flag is set.
+        const u32 dummyVis[8] = {includeFirst}; // Mask is ignored unless the exclusion flag is set.
         auto bInst = makeBuf(instances.size() * sizeof(graphics::InstanceData), GPUMemoryUsage::Dynamic, stgFlags, instances.data());
         auto bVis  = makeBuf(sizeof(dummyVis), GPUMemoryUsage::Dynamic, stgFlags, dummyVis);
         auto bUbo  = makeBuf(sizeof(DagUniforms), GPUMemoryUsage::Dynamic, u32(BufferUsageFlags::Uniform), &uniforms);
@@ -862,6 +862,16 @@ void runSuite(RHIPlatform platform) {
             [](const auto& row) -> u64 { return row.entity_id == 2 ? 1ull << 32 : 0ull; },
             [](const auto&, u64 key) { return graphics::nanite::MergedGeometrySpan{5, key ? 5u : 12u}; },
             bases) && bases[0] == 0 && bases[1] == 0 && bases[2] == 12, "mixed geometry bases");
+    }
+    {
+        std::array<RHIDagClusterGroup, 3> groups{};
+        std::array<u32, 28> words{};
+        words.fill(~0u);
+        check(graphics::nanite::WriteDagMetadata(words, {}, {}, groups, {}, {}) &&
+              words[24] == 1 && words[25] == 1 && words[26] == 1 && words[27] == 0,
+              "resident tail must be group-sized and padded to four words");
+        check(!graphics::nanite::WriteDagMetadata(std::span(words).first(24), {}, {}, groups, {}, {}),
+              "unbounded Metal reads require the residency tail");
     }
     DagGpuRunner runner(device.get(), shaderBytes);
 
@@ -1283,6 +1293,8 @@ void runSuite(RHIPlatform platform) {
             u2.pass_index = 1u | 64u;
             const auto excluded = runner.runShadowPairs(twoInsts, packed2, meshlets2, u2, 6u);
             check(excluded.pairs.empty() && excluded.drawArgs[1] == 0, "dynamic casters leaked into static depth");
+            const auto fixed = runner.runShadowPairs(twoInsts, packed2, meshlets2, u2, 6u, 1u);
+            check(fixed.drawArgs[1] == expScaled.size(), "static casters lost when exclusion is enabled");
 
             // Force-LOD0 mode (pass_index = 1 | 2 = 3): must emit exact leaf count for inst 0, 0 for inst 1!
             u32 expectedLeaves = 0;
@@ -1403,6 +1415,46 @@ void runSuite(RHIPlatform platform) {
                       << "," << bOut.drawArgs5[17] << "] exact=ok\n";
         }
 
+        // 3f. CardCapture mirrored-U ortho ExtractOrthoWorldUnitsPerTexel + monotonic 128->64->32px cut
+        {
+            const auto cardView = rhimath::CreateLookAtMatrix({0.f, 0.f, -20.f}, {0.f, 0.f, 0.f}, {0.f, 1.f, 0.f});
+            const auto orthoNormal   = rhimath::CreateOrthographicMatrix(-12.f,  12.f, -12.f, 12.f, 0.05f, 40.f);
+            const auto orthoMirrored = rhimath::CreateOrthographicMatrix( 12.f, -12.f, -12.f, 12.f, 0.05f, 40.f);
+            const f32 wNorm = ExtractOrthoWorldUnitsPerTexel(orthoNormal * cardView, 64u);
+            const f32 wMirr = ExtractOrthoWorldUnitsPerTexel(orthoMirrored * cardView, 64u);
+            check(wNorm > 0.0f && std::abs(wNorm - wMirr) < 1e-5f,
+                  "ExtractOrthoWorldUnitsPerTexel must be invariant to CardCapture mirror_u flip");
+
+            const u32 cardRes[3] = {128u, 64u, 32u};
+            u32 prevCardTris = UINT32_MAX;
+            for (u32 res : cardRes) {
+                const f32 wupt = ExtractOrthoWorldUnitsPerTexel(orthoMirrored * cardView, res);
+                utl::vector<u32> oracleCut;
+                cdag::Traverse4WayBvhOrtho(dag4, wupt, 1.0f, 6144u, oracleCut);
+                std::vector<u32> expCard(oracleCut.begin(), oracleCut.end());
+                std::sort(expCard.begin(), expCard.end());
+
+                std::vector<u32> cpuCard;
+                TraverseDagBvh4Ortho(
+                    rhiNodes.data(), static_cast<u32>(rhiNodes.size()),
+                    rhiGroups.data(), static_cast<u32>(rhiGroups.size()),
+                    rhiClusterMeta.data(), static_cast<u32>(rhiClusterMeta.size()),
+                    instMeta0, /*max_scale=*/1.0f, wupt, 1.0f,
+                    scratchStack,
+                    [](const f32[3], const f32[3]) { return true; },
+                    [&](u32 cid) { cpuCard.push_back(cid); });
+                std::sort(cpuCard.begin(), cpuCard.end());
+                check(cpuCard == expCard, "CardCapture ortho BVH4 cut differs from offline oracle");
+
+                u32 cardTris = 0;
+                for (u32 cid : cpuCard) cardTris += dag4.clusters[cid].triangle_count;
+                check(cardTris <= prevCardTris, "CardCapture LOD did not coarsen monotonically 128->64->32px");
+                prevCardTris = cardTris;
+            }
+            check(prevCardTris < 8064u, "CardCapture 32px ortho cut did not simplify");
+            std::cout << "[CLUSTER_DAG_CARD_CAPTURE_ORTHO] platform=" << platformName
+                      << " res32_tris=" << prevCardTris << " mirror_u_wupt=" << wMirr << " exact=ok\n";
+        }
     }
 
     // ---- Test 4: Hierarchical BVH4 + Cluster Conservative MAX-HZB Subtree Pruning ----

@@ -3,6 +3,7 @@
  * @brief P0 Metal encoder 计时能力查询与 Render/Compute/Blit 采样区间单测（macOS 真机）
  */
 
+#if defined(__APPLE__)
 #include "../../TestFramework.h"
 #include "Graphics/RHI/Platforms/Metal/MetalDevice.h"
 #include "Graphics/RHI/Platforms/Metal/MetalCommandBuffer.h"
@@ -10,7 +11,7 @@
 
 #include <iostream>
 
-using namespace primal::graphics::rhi;
+using namespace prism::graphics::rhi;
 using namespace Engine::Test;
 
 static MetalDevice* CreateMetalTestDevice() {
@@ -121,3 +122,4 @@ int main() {
     const auto stats = TestRunner::RunAllSuites();
     return stats.failedTests == 0 ? 0 : 1;
 }
+#endif // __APPLE__

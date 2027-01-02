@@ -3,7 +3,7 @@
 #include <cstdio>
 
 namespace {
-using namespace primal::graphics;
+using namespace prism::graphics;
 using lumen::LightDispatchSlots;
 using lumen::SurfaceLightUpload;
 using rhi::FrameSlotCompletion;

@@ -640,8 +640,8 @@ void zero(const Pair& x,bool unsupported){for(const auto* image:{&x.diffuse,&x.s
 void identical(const Result& x){for(auto pair:{std::pair{&x.baseline.diffuse,&x.candidate.diffuse},std::pair{&x.baseline.specular,&x.candidate.specular}}){require(pair.first->size()==pair.second->size(),"GPU output dimensions match");for(size_t i=0;i<pair.first->size();++i)require(std::memcmp((*pair.first)[i].raw,(*pair.second)[i].raw,sizeof(Pixel::raw))==0,"raw RGBA16F outputs remain bit-identical");}}
 struct ConnectionEnvironment {
     bool present=false;std::string original;
-    ConnectionEnvironment(){if(const char* p=std::getenv("PRIMAL_DDGI_GEOMETRY_CONNECTIONS")){present=true;original=p;}primaltest::SetEnv("PRIMAL_DDGI_GEOMETRY_CONNECTIONS","0");}
-    ~ConnectionEnvironment(){if(present)primaltest::SetEnv("PRIMAL_DDGI_GEOMETRY_CONNECTIONS",original.c_str());else primaltest::UnsetEnv("PRIMAL_DDGI_GEOMETRY_CONNECTIONS");}
+    ConnectionEnvironment(){if(const char* p=std::getenv("PRIMAL_DDGI_GEOMETRY_CONNECTIONS")){present=true;original=p;}prism::test::SetEnv("PRIMAL_DDGI_GEOMETRY_CONNECTIONS","0");}
+    ~ConnectionEnvironment(){if(present)prism::test::SetEnv("PRIMAL_DDGI_GEOMETRY_CONNECTIONS",original.c_str());else prism::test::UnsetEnv("PRIMAL_DDGI_GEOMETRY_CONNECTIONS");}
 };
 struct OwnedGather {GIGatherModule value;~OwnedGather(){value.Shutdown();}};
 void registerLifecycleCases(const std::shared_ptr<TestSuite>& suite){
@@ -652,7 +652,7 @@ void registerLifecycleCases(const std::shared_ptr<TestSuite>& suite){
         OwnedGather owner;auto& m=owner.value;
         require(m.Initialize(g.d,g.shaders[0],16,16),"Baseline module Initialize succeeds");require(m.IsInitialized()&&!m.RequiresGeometryConnections(),"Baseline module live without candidate");
         if(scenario==1){
-            primaltest::SetEnv("PRIMAL_DDGI_GEOMETRY_CONNECTIONS","1");
+            prism::test::SetEnv("PRIMAL_DDGI_GEOMETRY_CONNECTIONS","1");
             require(m.Initialize(g.d,g.shaders[0],16,16),"Reinitialize candidate from production geometry SPV succeeds");
             require(m.IsInitialized()&&m.RequiresGeometryConnections(),"Exact-1 candidate initialized after baseline cleanup");
         }else if(scenario==2){

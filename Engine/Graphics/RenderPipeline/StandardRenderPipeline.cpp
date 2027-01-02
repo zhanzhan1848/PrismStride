@@ -6915,14 +6915,14 @@ bool StandardRenderPipeline::BuildRenderGraph(ResourceHandle backBuffer, u32 cbI
         // producer identity 读取，RG 插入 Write→Read 转换，SC 手工 barrier
         // 随之删除。Metal 依赖 encoder 边界语义，暂不声明（parity 矩阵另案）。
         const auto declareNaniteTargets = [&](RenderGraphBuilder& builder) {
-                if (gbufferDepthRG.IsValid()) builder.Write(gbufferDepthRG, ResourceState::ShaderResource);
-                // Vulkan retains COLOR_ATTACHMENT_OPTIMAL after the Nanite raster.
-                const auto colorState = device_->GetPlatform() == rhi::RHIPlatform::Vulkan
-                    ? ResourceState::RenderTarget : ResourceState::ShaderResource;
-                if (gbufferAlbedoRG.IsValid()) builder.Write(gbufferAlbedoRG, colorState);
-                if (gbufferNormalRG.IsValid()) builder.Write(gbufferNormalRG, colorState);
-                if (gbufferOrmRG.IsValid()) builder.Write(gbufferOrmRG, colorState);
-                if (surfaceEmissionRG.IsValid()) builder.Write(surfaceEmissionRG, colorState);
+            if (gbufferDepthRG.IsValid()) builder.Write(gbufferDepthRG, ResourceState::ShaderResource);
+            // Vulkan retains COLOR_ATTACHMENT_OPTIMAL after the Nanite raster.
+            const auto colorState = device_->GetPlatform() == rhi::RHIPlatform::Vulkan
+                ? ResourceState::RenderTarget : ResourceState::ShaderResource;
+            if (gbufferAlbedoRG.IsValid()) builder.Write(gbufferAlbedoRG, colorState);
+            if (gbufferNormalRG.IsValid()) builder.Write(gbufferNormalRG, colorState);
+            if (gbufferOrmRG.IsValid()) builder.Write(gbufferOrmRG, colorState);
+            if (surfaceEmissionRG.IsValid()) builder.Write(surfaceEmissionRG, colorState);
         };
         graph.AddPass<NanitePassData>(
             "NaniteSceneRender",
@@ -7062,6 +7062,7 @@ bool StandardRenderPipeline::BuildRenderGraph(ResourceHandle backBuffer, u32 cbI
                     "HZBBuildPass2",
                     RGPassType::Compute,
                     [hzbRG, maxHzbRG, depthHZB, cbIdx](NanitePassData& data, RenderGraphBuilder& builder) {
+                        builder.SideEffect();
                         builder.Read(depthHZB, ResourceState::ShaderResource);
                         builder.Write(hzbRG, ResourceState::UnorderedAccess);
                         if (maxHzbRG.IsValid()) builder.Write(maxHzbRG, ResourceState::ShaderResource);
@@ -12486,8 +12487,7 @@ void StandardRenderPipeline::Render(RenderScene& scene, RenderView& view,
     }
     RecordWorldLightingInputs(main.cmd);
     renderGraph_->SetTrackedRecordingSlot(cbIdx);
-    // Small mixed scenes may not amortize the static HZB. In either case
-    // submit only after the complete scene draw, before global SDF work.
+    // Submit the entire camera prefix, including any complementary draw and HZB rebuild.
     const auto& passes = renderGraph_->GetPasses();
     u32 prefixPasses = 0;
     bool rendered = false;

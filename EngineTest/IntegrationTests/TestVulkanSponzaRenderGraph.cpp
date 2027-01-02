@@ -5054,7 +5054,7 @@ void TestVulkanSponzaRenderGraph::Run() {
     static u32 spgiStatFirstFrame = 0;
     static u32 spgiStatLastFrame = 0;
     constexpr u32 kSpgiStatWindow = 25;
-    primaltest::ProbeDiagnosticReadback probeReadback(device_);
+    prism::test::ProbeDiagnosticReadback probeReadback(device_);
     auto* spgiPassForStats = pipeline_->GetScreenProbePass();
     const u32 giDiagFrame = pipeline_->GetGIFrameIndex();
     const u32 giDiagTarget = [] {

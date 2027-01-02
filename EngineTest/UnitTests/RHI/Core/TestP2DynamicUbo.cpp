@@ -14,9 +14,9 @@
 #include <cstdlib>
 #endif
 
-using namespace primal::graphics::rhi;
-using namespace primal::graphics::rhi::p2_ubo;
-using namespace primal::graphics::rhi::p2_upload;
+using namespace prism::graphics::rhi;
+using namespace prism::graphics::rhi::p2_ubo;
+using namespace prism::graphics::rhi::p2_upload;
 
 namespace {
 

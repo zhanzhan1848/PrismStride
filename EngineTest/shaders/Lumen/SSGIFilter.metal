@@ -63,22 +63,29 @@ kernel void ssgi_filter(
     uint width  = ssgi_output.get_width();
     uint height = ssgi_output.get_height();
 
-    if (pixel_pos.x >= width || pixel_pos.y >= height) {
-        return;
-    }
-
-    // Bilinear sampler for half-res → full-res upsampling
+    // Each 8x8 group shares the full-resolution samples in its four-pixel halo.
+    threadgroup float4 radiance[256];
+    threadgroup float4 surface[256]; // decoded normal, depth
+    uint2 local = pixel_pos % 8u;
+    int2 origin = int2(pixel_pos - local) - 4;
     sampler bilinear(coord::normalized, filter::linear, address::clamp_to_edge);
     float2 invRes = 1.0 / float2(width, height);
+    for (uint i = local.y * 8u + local.x; i < 256u; i += 64u) {
+        int2 pos = origin + int2(i % 16u, i / 16u);
+        if (any(pos < 0) || any(pos >= int2(width, height))) continue;
+        float2 uv = (float2(pos) + 0.5) * invRes;
+        radiance[i] = ssgi_input.sample(bilinear, uv);
+        surface[i] = float4(decodeNormal(gbuffer_normal.read(uint2(pos))),
+                            gbuffer_depth.read(uint2(pos)));
+    }
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    // The partial groups at the image edges also supply in-bounds halo samples.
+    if (pixel_pos.x >= width || pixel_pos.y >= height) return;
 
-    // -----------------------------------------------------------------------
-    // Read center pixel data
-    // -----------------------------------------------------------------------
-    // Bilinearly upsample from half-res trace
-    float2 center_uv = (float2(pixel_pos) + 0.5) * invRes;
-    float4 center_ssgi  = ssgi_input.sample(bilinear, center_uv);
-    float  center_depth = gbuffer_depth.read(pixel_pos);
-    float3 center_normal = decodeNormal(gbuffer_normal.read(pixel_pos));
+    int center = int(local.y * 16u + local.x) + 4 * 16 + 4;
+    float4 center_ssgi = radiance[center];
+    float center_depth = surface[center].w;
+    float3 center_normal = surface[center].xyz;
 
     float3 center_irradiance = center_ssgi.rgb;
     float  center_hit_dist   = center_ssgi.a;
@@ -102,13 +109,10 @@ kernel void ssgi_filter(
                 continue;
             }
 
-            // Bilinearly upsample from half-res trace at neighbor position
-            float2 sample_uv = (float2(sample_pos) + 0.5) * invRes;
-            float4 sample_ssgi = ssgi_input.sample(bilinear, sample_uv);
-
-            // Full-res GBuffer reads for edge-preserving weights
-            float  sample_depth = gbuffer_depth.read(uint2(sample_pos));
-            float3 sample_normal = decodeNormal(gbuffer_normal.read(uint2(sample_pos)));
+            int index = center + dy * 16 + dx;
+            float4 sample_ssgi = radiance[index];
+            float sample_depth = surface[index].w;
+            float3 sample_normal = surface[index].xyz;
 
             // ---- Depth weight ----
             float depth_diff = abs(center_depth - sample_depth);

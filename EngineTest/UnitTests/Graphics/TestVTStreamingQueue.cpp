@@ -11,9 +11,9 @@
 
 namespace {
 using namespace Engine::Test;
-using namespace primal::graphics;
-using namespace primal::graphics::rhi;
-using namespace primal::graphics::vt;
+using namespace prism::graphics;
+using namespace prism::graphics::rhi;
+using namespace prism::graphics::vt;
 namespace file = primal::content::vt;
 
 #define REQUIRE_VT(expr) do { if (!(expr)) { \

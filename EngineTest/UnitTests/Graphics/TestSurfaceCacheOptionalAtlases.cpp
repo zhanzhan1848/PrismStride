@@ -7,7 +7,7 @@
 
 using primal::graphics::lumen::SurfaceCacheOptionalAtlases;
 using primal::graphics::lumen::SurfaceCachePageClear;
-using namespace primal::graphics::rhi;
+using namespace prism::graphics::rhi;
 
 namespace {
 #define CHECK(expr) do { if (!(expr)) { \
@@ -162,7 +162,7 @@ void CheckCompletedTextureRelease() {
 }
 
 void CheckSubmittedHistory() {
-    using namespace primal::graphics::lumen;
+    using namespace prism::graphics::lumen;
     SurfaceCacheHistory h;
     auto begin = [&](u32 frame, u32 epoch = 7u) {
         h.Begin(frame, DDGISlotsForFrame(frame).writeIndex, epoch);

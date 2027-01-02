@@ -16,9 +16,9 @@
 #include <unordered_map>
 #include <vector>
 
-using namespace primal::graphics;
-using namespace primal::graphics::lumen;
-using namespace primal::graphics::rhi;
+using namespace prism::graphics;
+using namespace prism::graphics::lumen;
+using namespace prism::graphics::rhi;
 
 namespace {
 #define CHECK(expr) do { if (!(expr)) { \
@@ -177,9 +177,9 @@ protected:
 };
 
 void CheckWRCFrameUploads() {
-    using namespace primal::graphics::rendergraph;
-    CHECK(!primaltest::SetEnv("PRIMAL_WRC_PREFILTER", "0"));
-    CHECK(!primaltest::SetEnv("PRIMAL_WRC_DUMP", "0"));
+    using namespace prism::graphics::rendergraph;
+    CHECK(!prism::test::SetEnv("PRIMAL_WRC_PREFILTER", "0"));
+    CHECK(!prism::test::SetEnv("PRIMAL_WRC_DUMP", "0"));
     LifetimeDevice device;
     LumenWRCPass pass;
     WRCRuntimeParams params{};
@@ -222,7 +222,7 @@ void CheckWRCFrameUploads() {
 }
 
 void CheckWRCCounterClears() {
-    using namespace primal::graphics::rendergraph;
+    using namespace prism::graphics::rendergraph;
     struct Device final : LifetimeDevice {
         ResourceHandle zeros{handles::INVALID_RESOURCE};
         std::array<ResourceHandle, 3> counters{};
@@ -307,8 +307,8 @@ void CheckWRCCounterClears() {
     params.probe_count_x = params.probe_count_y = params.probe_count_z = 2;
     params.update_budget_probes_per_frame = 3;
     for (u32 mode : {0u, 1u, 2u, 3u}) {
-        CHECK(!primaltest::SetEnv("PRIMAL_WRC_TRACE_STATS", mode & 1 ? "1" : "0"));
-        CHECK(!primaltest::SetEnv("PRIMAL_WRC_BOUNDS_DUMP", mode & 2 ? "1" : "0"));
+        CHECK(!prism::test::SetEnv("PRIMAL_WRC_TRACE_STATS", mode & 1 ? "1" : "0"));
+        CHECK(!prism::test::SetEnv("PRIMAL_WRC_BOUNDS_DUMP", mode & 2 ? "1" : "0"));
         const bool diagnostic = mode || WRCDumpEnabled();
         for (u32 fail = 0; fail <= (diagnostic ? 5u : 0u); ++fail) {
             Device device;
@@ -337,15 +337,15 @@ void CheckWRCCounterClears() {
             device.CheckDrained();
         }
     }
-    CHECK(!primaltest::SetEnv("PRIMAL_WRC_TRACE_STATS", "0"));
-    CHECK(!primaltest::SetEnv("PRIMAL_WRC_BOUNDS_DUMP", "0"));
+    CHECK(!prism::test::SetEnv("PRIMAL_WRC_TRACE_STATS", "0"));
+    CHECK(!prism::test::SetEnv("PRIMAL_WRC_BOUNDS_DUMP", "0"));
 }
 
 // CPU readback in the exact std430 layout consumed by WRCCardInject.comp.
 // Each of eight probes has one uint2 header and sixteen uint2 entries.
 void CheckWRCCardList() {
-    CHECK(!primaltest::SetEnv("PRIMAL_WRC_CARD_INJECT", "1"));
-    CHECK(!primaltest::SetEnv("PRIMAL_WRC_INJECT_CAP", "0.6"));
+    CHECK(!prism::test::SetEnv("PRIMAL_WRC_CARD_INJECT", "1"));
+    CHECK(!prism::test::SetEnv("PRIMAL_WRC_INJECT_CAP", "0.6"));
     LifetimeDevice device;
     LumenWRCPass pass;
     WRCRuntimeParams params{};

@@ -746,9 +746,18 @@ namespace {
             const auto grid = lumen::DDGIFitGridFromBounds(b.quantized_min, b.quantized_max, 3);
             TEST_ASSERT(snapshot.GetInstanceLocalExtents()[0].x == 27 &&
                         snapshot.ActiveInstances()[0].bounds_center.y == 7, "Preserve padded shadow and culling bounds");
-            TEST_ASSERT(b.valid && grid.origin.x == -20 && grid.origin.y == -2 && grid.origin.z == -12 &&
+            TEST_ASSERT(b.valid && grid.origin.x == -19.25f && grid.origin.y == -1.375f && grid.origin.z == -11.875f &&
                         grid.count_x == 14 && grid.count_y == 7 && grid.count_z == 9 &&
-                        grid.count_x * grid.count_y * grid.count_z == 882, "DDGI must fit tight geometry, not SDF padding");
+                        grid.count_x * grid.count_y * grid.count_z == 882, "Fit tight vertex bounds at 0.125 m precision");
+            primal::math::set_column(proxy.transform, 3, {500,500,500,1});
+            scene.UpdateProxy(proxy.entityId, proxy);
+            TEST_ASSERT(snapshot.Rebind(scene), "Rebind translated geometry");
+            const auto shifted = fit();
+            const auto translated = lumen::DDGIFitGridFromBounds(shifted.quantized_min, shifted.quantized_max, 3);
+            TEST_ASSERT(translated.origin.x == grid.origin.x + 500 && translated.origin.y == grid.origin.y + 500 &&
+                        translated.origin.z == grid.origin.z + 500 && translated.count_x == grid.count_x &&
+                        translated.count_y == grid.count_y && translated.count_z == grid.count_z,
+                        "A 500 m translation preserves the grid phase and probe counts");
             proxy.transform = primal::math::make_m4x4({0,2,0,0}, {-3,0,0,0}, {0,0,4,0}, {500,-240,1000,1});
             scene.UpdateProxy(proxy.entityId, proxy);
             TEST_ASSERT(snapshot.Rebind(scene), "Rebind affine instance");

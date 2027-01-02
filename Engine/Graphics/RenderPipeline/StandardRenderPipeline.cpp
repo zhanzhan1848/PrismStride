@@ -2307,7 +2307,7 @@ void StandardRenderPipeline::UpdateStaticProbeFit(const RenderScene& scene) {
         if (scene_snapshot_->GetInstanceGeometryBounds(i, input.bounds_center, input.local_extents))
             inputs.push_back(input);
     }
-    const auto result = lumen::DDGIComputeQuantizedStaticBounds(inputs);
+    const auto result = lumen::DDGIComputeQuantizedStaticBounds(inputs, lumen::DDGIStaticFitQuantizeStep);
     ddgi_fit_scene_generation_ = scene.SceneIdentity();
     ddgi_fit_layout_revision_ = layout;
     if (!result.valid) return;

@@ -105,12 +105,21 @@ namespace prism::test
                     b.raw_max.x == 15 && b.raw_max.y == 10 && b.raw_max.z == 19, "Rotated nonuniform affine extent");
         auto sphere = a;
         sphere.local_extents.x = -1;
-        sphere.bounds_center = {-1.25f,0,0};
+        sphere.bounds_center = {-1.1875f,0,0};
         sphere.bounds_radius = 1;
         DDGIStaticInstanceBoundsInput pair[]{a, sphere};
         auto first = DDGIComputeQuantizedStaticBounds(pair);
-        TEST_ASSERT(first.raw_min.x == -2.25f && first.quantized_min.x == -3 && first.quantized_max.x == 15,
-                    "Unresolved extent uses world sphere and rounds outwards");
+        TEST_ASSERT(first.raw_min.x == -2.1875f && first.quantized_min.x == -2.25f && first.quantized_max.x == 15,
+                    "Round the sphere outward to the next eighth of a metre");
+        // All inputs here are exact binary fractions. Walk to +500 m in
+        // eighth-metre steps, including the 1 m boundary, without a tolerance.
+        for (int i = 1; i <= 4000; ++i) {
+            sphere.bounds_center.x += 0.125f;
+            const auto shifted = DDGIComputeQuantizedStaticBounds({&sphere, 1});
+            TEST_ASSERT(shifted.quantized_min.x == first.quantized_min.x + i * 0.125f &&
+                        shifted.quantized_max.x == -0.125f + i * 0.125f,
+                        "Eighth-metre translations preserve both quantized faces exactly");
+        }
         const math::v3 delta{500,-240,1000};
         for (auto& instance : pair) {
             instance.bounds_center = instance.bounds_center + delta;

@@ -81,8 +81,11 @@ struct DDGIStaticInstanceBoundsInput {
     bool excluded{};
 };
 
+// A binary-exact eighth of a metre limits grid phase shifts while suppressing small bounds changes.
+inline constexpr float DDGIStaticFitQuantizeStep = 0.125f;
+
 inline DDGIStaticBoundsResult DDGIComputeQuantizedStaticBounds(
-    std::span<const DDGIStaticInstanceBoundsInput> instances, float quantize_step = 1.f)
+    std::span<const DDGIStaticInstanceBoundsInput> instances, float quantize_step = DDGIStaticFitQuantizeStep)
 {
     DDGIStaticBoundsResult result{};
     auto finite = [](math::v3 v) {

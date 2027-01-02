@@ -79,6 +79,10 @@ public:
     void AddPass(rendergraph::RenderGraph& graph, const SCDDGIInputs& inputs);
     void InvalidateAssignment() {
         assignment_cards_.clear();
+        pending_probe_rebuilds_.clear();
+        visibility_.clear();
+        prefix_rankings_.clear();
+        prefix_end_ = 0;
         dump_pending_frame_ = 0xFFFFFFFFu; // Pending readback indexes the discarded layout.
     }
 
@@ -88,10 +92,9 @@ private:
     // are static between pass rebuilds).
     bool EnsureResources(lumen::LumenDDGIPass* ddgi, lumen::SurfaceCachePass* sc, bool fixedSlots);
     struct ProjectionBounds;
-    bool BuildCardProbeAssignment(lumen::LumenDDGIPass* ddgi, lumen::SurfaceCachePass* sc,
-                                  const std::vector<u8>& dirtyMask, bool exactCards,
-                                  const ProjectionBounds& changes, bool remapProjections,
-                                  const std::vector<u32>& relocated);
+    friend struct SCDDGIIntegrationTest;
+    bool BuildCardProbeAssignment(const std::vector<lumen::SurfaceCacheCard>& cards, u32 epoch,
+                                  math::v3 probeOrigin, u32 countX, u32 countY, float probeSpacing);
 
     rhi::RHIDeviceBase* device_ = nullptr;
 
@@ -133,11 +136,16 @@ private:
     bool fixed_slots_ = false;
     struct RowCounts { u8 count, visible; };
     std::vector<RowCounts> published_rows_;
+    // Fixed slots only. Every queued row is safe to consume while awaiting
+    // recomputation. Revision tags prevent reuse across skipped layouts.
+    std::vector<u32> pending_probe_rebuilds_;
+    u64 projection_revision_ = 0;
     std::weak_ptr<SCProbeBatchGroup> assignment_helpers_;
 
     // Only retain rays actually tested for a moving layout. A recorded blocker
     // proves occlusion, while an unobstructed ray must check every changed rectangle.
     struct ProbeVisibility {
+        u64 revision{};
         struct Ray { u32 target, blocker; };
         Ray rays[SC_MAX_CONTRIBS_PER_PROBE * 3];
         u32 count{};

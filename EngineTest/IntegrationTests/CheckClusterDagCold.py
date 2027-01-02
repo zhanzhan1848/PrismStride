@@ -19,7 +19,9 @@ def check(text, loops, budget):
 
     require(loops >= 2 and budget > 0, "need a positive MiB budget and at least two loops")
     count = loops * 422
-    require(f"clean exit at frame {count}" in text and "dagClusters=59880" in text,
+    # Tangent-frame and pre-tangent-frame cooks have different topology.
+    cook = re.search(r"\bgroups=(7402 dagClusters=59867|7421 dagClusters=59880)\b", text)
+    require(f"clean exit at frame {count}" in text and cook is not None,
             "incomplete run or unexpected cook")
     cache = re.search(r"ClusterDAG streaming: .*?payload=\d+/(\d+) initial_fallback=(?:false|0)", text)
     require(cache and int(cache[1]) == budget * 2**20, "wrong budget or initial fallback")

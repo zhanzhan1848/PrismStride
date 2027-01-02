@@ -1188,6 +1188,9 @@ static TestResult TestGPUCullingPageDraw(RHIPlatform platform, DrawFixture mode 
     TEST_ASSERT(cull.Initialize(fx.base, cullCfg),
                 "GPUCullingPipeline::Initialize");
 
+    // The first merged upload precedes lazy creation of the traversal PSOs.
+    if (std::getenv("PRIMAL_TEST_GEO_AUDIT"))
+        TEST_ASSERT(cull.DagTraversalEnabled(), "First upload must allow streamed DAG geometry");
     cull.SetGPUDrawPipeline(&gpuDraw);
     // ForcePassAll=false runs the real Stage1 (near/far frustum) + Stage4
     // (per-instance visibility check) + Stage5 (HZB occlusion) pipeline.

@@ -3303,7 +3303,7 @@ bool GPUDrivenDrawPipeline::TryUpdateGeometryData(const RenderSceneSnapshot& sce
 
     using PackedV3 = DagPosition;
     using VertexElement = DagVertexElement;
-    const bool wantStream = !NeedsMaterialBatches() && culling_pipeline_ && culling_pipeline_->DagTraversalReady() &&
+    const bool wantStream = !NeedsMaterialBatches() && culling_pipeline_ && culling_pipeline_->DagTraversalEnabled() &&
         dag_streaming_manager_ && dag_streaming_manager_->GetConfig().enable_dag_streaming;
     // DDGI source-triangle diagnostics address the original vertex numbers.
     const bool compactPositions = !std::getenv("DDGI_FIRST_NATIVE_NORMAL") &&

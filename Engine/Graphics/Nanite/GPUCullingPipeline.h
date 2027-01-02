@@ -165,7 +165,9 @@ public:
                                   const math::m4x4& view_matrix,
                                   const math::m4x4& projection_matrix,
                                   u32 buffer_index = 0);
-    bool DagTraversalReady() const { return dag_traversal_enabled_ && dag_pipelines_ready_; }
+    // Geometry is published before Execute creates the traversal PSOs.
+    // Gating streaming on those PSOs would force every first scene eager.
+    bool DagTraversalEnabled() const { return initialized_ && dag_traversal_enabled_; }
     bool NeedsHzbOcclusionPass2() const { return hzb_two_pass_pending_; }
     bool HzbOcclusionPass2Ran() const { return hzb_two_pass_ran_; }
 

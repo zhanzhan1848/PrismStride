@@ -29,10 +29,12 @@ def inspect(api, case, log, folder):
         if not value:
             raise RuntimeError(f"{log}: {message}")
 
-    require("ClusterDAG GPU buffer built:" in text and "dagClusters=59880" in text,
+    # Tangent-frame and pre-tangent-frame cooks have different topology.
+    cook = re.search(r"\bgroups=(7402 dagClusters=59867|7421 dagClusters=59880)\b", text)
+    require("ClusterDAG GPU buffer built:" in text and cook is not None,
             "wrong cook or missing GPU traversal")
     active = "ClusterDAG hierarchical BVH4 + cluster MAX-HZB active" in text
-    require(active == (case != "off"), "unexpected DAG HZB state")
+    require(active == (case not in ("off", "one")), "unexpected DAG HZB state")
     if case == "off":
         instance = re.findall(r"\[CullDiag\] frame=.*? occ=(\d+)", text)
         require(instance and set(instance) == {"0"}, "instance occlusion still active or unconfirmed")
@@ -67,7 +69,7 @@ def inspect(api, case, log, folder):
         require(max(int(c["cache_bytes"]) for c in cuts) <= mb * 1024 * 1024, "page budget exceeded")
         require(int(cuts[-1]["positions"]) <= int(cuts[-1]["source_positions"]), "invalid vertex count")
         if case == "all":
-            require(int(cuts[-1]["resident"]) == 7421, "incomplete full-fit cut")
+            require(int(cuts[-1]["resident"]) == int(cook[1].split()[0]), "incomplete full-fit cut")
         if case == "return":
             changes = [c for c in cuts if int(c["evicted"]) and int(c["reads"])]
             require(len(changes) >= 2 and all(cuts[-1][key] == cuts[1][key]
@@ -134,6 +136,7 @@ def main():
         settings = dict(RHI_TEST_PLATFORM=args.api, PRIMAL_TEST_ASSET_DIR=str(model.parent),
                         PRIMAL_TEST_MODEL=model.name, PRIMAL_FIXED_DT="0.016666667",
                         PRIMAL_FRAME_TIMING="1", PRIMAL_DAG_STREAM_STATS="1", SPGI_CAM_LOCK="1",
+                        PRIMAL_NANITE_RASTER_STATS="1",
                         SPONZA_MAX_FRAMES="1800" if case == "return" else "422",
                         SPONZA_CAPTURE_DIR=str(folder), SPONZA_CAPTURE_FRAMES=",".join(map(str, frames)))
         if case == "return":

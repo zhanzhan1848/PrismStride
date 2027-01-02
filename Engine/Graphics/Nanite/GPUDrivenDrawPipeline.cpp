@@ -2287,7 +2287,6 @@ bool GPUDrivenDrawPipeline::CreateDescriptorSets() {
 }
 
 void GPUDrivenDrawPipeline::DestroyGlobalGeometryBuffers() {
-    if (device_) main_dag_.Release(*device_);
     // [PassDebugView 排查] 几何集签名重建用：销毁一次构建的全局几何缓冲。
     // 材质数据缓冲（editor_material_buffer_）不在此列——记录索引随
     // 注册递增，与几何集无关。
@@ -2441,10 +2440,6 @@ bool GPUDrivenDrawPipeline::UpdateMergedSkinning(const RenderSceneSnapshot& snap
             PRIMAL_LOG_STREAM(Error, "Render") << "Merged skinning failed for mesh entity " << range.entity;
             return false;
         }
-    }
-    if (std::getenv("PRIMAL_DAG_STREAM_STATS")) {
-        PRIMAL_LOG_STREAM(Info, "Render") << "[DagSkin] generation=" << main_dag_.generation
-            << " ranges=" << skinned_vertex_ranges_.size() << " recorded=" << (cmd != nullptr);
     }
     return true;
 }
@@ -2691,13 +2686,6 @@ bool GPUDrivenDrawPipeline::TryUpdateGeometryData(const RenderSceneSnapshot& sce
     expandSkinBounds(mergedMeshlets, false);
 
     const u32 totalMeshlets = static_cast<u32>(mergedMeshlets.size());
-    const u32 sourceVertices = static_cast<u32>(mergedVertices.size());
-    const u32 sourceTriangles = static_cast<u32>(mergedTriangles.size());
-    if (batch_frustum_enabled_ && visibility_config_.player_world_materials &&
-        clusterMapData.size() == totalClusters) {
-        main_dag_.Build(*device_, std::getenv("PRIMAL_NANITE_DAG_DIR"), scene_snapshot.ActiveInstances(),
-                        mergedMeshlets, mergedVertices, mergedTriangles, clusterMapData);
-    }
     const u32 totalVertices = static_cast<u32>(mergedVertices.size());
     const u32 totalTriangles = static_cast<u32>(mergedTriangles.size());
     const u32 totalPositions = static_cast<u32>(mergedPositions.size());
@@ -2713,14 +2701,14 @@ bool GPUDrivenDrawPipeline::TryUpdateGeometryData(const RenderSceneSnapshot& sce
     // 仅在 type 未设时才读 bindFlags。
     // Meshlets
     rhi::BufferDesc meshletDesc{};
-    meshletDesc.size = mergedMeshlets.size() * sizeof(rhi::RHIMeshlet);
+    meshletDesc.size = totalMeshlets * sizeof(rhi::RHIMeshlet);
     meshletDesc.bindFlags = (u32)(rhi::BufferUsageFlags::Storage) | (u32)(rhi::ResourceUsage::UnorderedAccess);
     meshletDesc.usage = rhi::GPUMemoryUsage::Dynamic; // Changed to Dynamic
     global_meshlet_buffer_ = device_->CreateBuffer(meshletDesc);
 
     // Meshlet Vertices (Global Vertex Indices)
     rhi::BufferDesc meshletVerticesDesc{};
-    meshletVerticesDesc.size = (u64(totalVertices) + main_dag_.reservedIndices) * sizeof(u32);
+    meshletVerticesDesc.size = u64(totalVertices) * sizeof(u32);
     meshletVerticesDesc.bindFlags = (u32)(rhi::BufferUsageFlags::Storage) | (u32)(rhi::ResourceUsage::UnorderedAccess);
     meshletVerticesDesc.usage = rhi::GPUMemoryUsage::Dynamic; // Changed to Dynamic
     global_meshlet_vertices_buffer_ = device_->CreateBuffer(meshletVerticesDesc);
@@ -2728,7 +2716,7 @@ bool GPUDrivenDrawPipeline::TryUpdateGeometryData(const RenderSceneSnapshot& sce
     // Meshlet Triangles (Local Indices) — byte-packed u8.
     rhi::BufferDesc meshletTrianglesDesc{};
     const u32 triangleBytesPadded = (totalTriangles + 3u) & ~3u;
-    meshletTrianglesDesc.size = u64(triangleBytesPadded) + main_dag_.reservedBytes;
+    meshletTrianglesDesc.size = triangleBytesPadded;
     meshletTrianglesDesc.bindFlags = (u32)(rhi::BufferUsageFlags::Storage) | (u32)(rhi::ResourceUsage::UnorderedAccess);
     meshletTrianglesDesc.usage = rhi::GPUMemoryUsage::Dynamic; // Changed to Dynamic
     global_meshlet_triangles_buffer_ = device_->CreateBuffer(meshletTrianglesDesc);
@@ -2769,21 +2757,20 @@ bool GPUDrivenDrawPipeline::TryUpdateGeometryData(const RenderSceneSnapshot& sce
     // Unmap uploads those zeros back, clobbering the data. Cache the CPU-side
     // meshlets so ExecuteShadowCulling can do CPU frustum culling without
     // touching the GPU buffer.
-    mergedMeshlets.resize(totalMeshlets); // Only primary rows are part of the world geometry contract.
     cpu_meshlet_cache_ = std::move(mergedMeshlets);
 
     // Allocate and Upload Cluster Map Buffer
     rhi::BufferDesc mapDesc{};
-    mapDesc.size = clusterMapData.size() * sizeof(ClusterMapEntry);
+    mapDesc.size = totalClusters * sizeof(ClusterMapEntry);
     mapDesc.bindFlags = (u32)(rhi::BufferUsageFlags::Storage) | (u32)(rhi::ResourceUsage::UnorderedAccess);  // R19 UA 位（同上）
     mapDesc.usage = rhi::GPUMemoryUsage::Dynamic;
     
     cluster_map_buffer_ = device_->CreateBuffer(mapDesc);
-    if (clusterMapData.size() != u64(totalClusters) + main_dag_.meshlets - main_dag_.originals ||
+    if (clusterMapData.size() != scene_snapshot.GetClusterRefCount() ||
         !upload(cluster_map_buffer_, clusterMapData, mapDesc) ||
         !ReplaceMergedInstances(scene_snapshot)) return failUpload();
     cpu_cluster_meshlets_valid_ = true;
-    cluster_map_entry_count_ = totalClusters;
+    cluster_map_entry_count_ = static_cast<u32>(clusterMapData.size());
     ++meshlet_revision_;
 
     PRIMAL_LOG_STREAM(Info, "Render") << "[GPUDraw] Global buffers built: totalMeshlets=" << totalMeshlets
@@ -2831,8 +2818,8 @@ bool GPUDrivenDrawPipeline::TryUpdateGeometryData(const RenderSceneSnapshot& sce
             device_->DestroyBuffer(rb2);
         }
     }
-    total_meshlet_vertex_count_ = sourceVertices;
-    total_meshlet_triangle_count_ = sourceTriangles;
+    total_meshlet_vertex_count_ = totalVertices;
+    total_meshlet_triangle_count_ = totalTriangles;
     total_vertex_count_ = totalPositions;
     
 //    std::cout << "[GPUDrivenDrawPipeline] Global Buffers Built Successfully!" << std::endl;

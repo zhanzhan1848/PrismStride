@@ -109,7 +109,6 @@ if(ENABLE_VULKAN AND NOT CMAKE_CROSSCOMPILING)
                 "${CMAKE_SOURCE_DIR}/Engine/Graphics/Dawn/shaders/IBL_EquirectangularToCube.wgsl"
                 "${CMAKE_SOURCE_DIR}/Engine/Graphics/Dawn/shaders/Nanite/GPUCullingPipeline.wgsl"
                 "${CMAKE_SOURCE_DIR}/Engine/Graphics/Dawn/shaders/Nanite/StaticOcclusion.wgsl"
-                "${CMAKE_SOURCE_DIR}/Engine/Graphics/Dawn/shaders/Nanite/StaticDag.wgsl"
                 "${CMAKE_SOURCE_DIR}/Engine/Graphics/Dawn/shaders/Nanite/StaticOccluderDepth.wgsl"
                 "${CMAKE_SOURCE_DIR}/Engine/Graphics/Dawn/shaders/Nanite/StaticOccluderMax.wgsl"
                 "${CMAKE_SOURCE_DIR}/Engine/Graphics/Dawn/shaders/Nanite/GlobalSDFVoxelization.wgsl"

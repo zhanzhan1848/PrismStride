@@ -5,7 +5,6 @@
 #include "Engine/Graphics/Nanite/NanitePoolPressure.h"
 #include "MockStreamingDevice.h"
 #include "Engine/Graphics/Nanite/GeometryUpload.h"
-#include "Engine/Graphics/Nanite/DagResidentLayout.h"
 #include <iostream>
 #include <cstring>
 
@@ -1199,29 +1198,8 @@ static bool TestMergedGeometryRanges() {
     return build(0) && reads == 0 && map.empty() && meshlets.empty();
 }
 
-// Non-pageable prefixes are not free intervals. Indices use words,
-// triangles use bytes and the original skinned vertex span stays pinned.
-static TestResult TestMixedDagPlacement() {
-    DagResidentLayout next;
-    next.pinned = {7, 12, 11};
-    next.capacity = {23, 32, 21};
-    next.live = {21, 28, 20};
-    next.meshes = {{{11, 16, 15}, {10, 12, 5}}, {{}, {4, 4, 4}}};
-    TEST_ASSERT(PlaceDagPatches(next, {{1, {}}}, {0, 1}), "fit a new owner in the free interval");
-    const auto& offset = next.meshes[1].offset;
-    TEST_ASSERT(offset.index == 7 && offset.triangle >= 12 && offset.vertex == 11,
-                "never relocate an incoming range into a pinned span");
-    next.meshes[1].count.index = 5;
-    ++next.live.index;
-    TEST_ASSERT(!PlaceDagPatches(next, {{1, {}}}, {0, 1}), "fragmented ranges need compaction");
-    next.meshes[0].offset.index = 6;
-    TEST_ASSERT(!PlaceDagPatches(next, {{1, {}}}, {0, 1}), "reject retained range in pinned prefix");
-    return TestResult::Passed;
-}
-
 int main() {
     TestSuite suite("NaniteStreamingManager");
-    suite.AddTestCase(TestCase("MixedDagPlacement", TestMixedDagPlacement));
     suite.AddTestCase(TestCase("MergedGeometryRanges", []() -> TestResult {
         return TestMergedGeometryRanges() ? TestResult::Passed : TestResult::Failed;
     }));

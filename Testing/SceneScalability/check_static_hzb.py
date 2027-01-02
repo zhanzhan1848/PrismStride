@@ -2,8 +2,7 @@
 import argparse
 import json
 from pathlib import Path
-from struct import pack, pack_into, unpack_from
-import subprocess
+from struct import pack_into, unpack_from
 
 from check_dispatch_limit import entity, tile
 from check_draw_capture import require
@@ -14,30 +13,10 @@ from check_player_window import fixture_env
 from report import capture, raw_bytes
 
 
-def cook_marker(cooker, root):
-    # quad() has a named scene header followed by one complete submesh and
-    # an optional SMAT trailer. The offline tool consumes the single-LOD
-    # container. Use exactly the same submesh bytes for both marker owners.
-    root.mkdir(parents=True)
-    body = quad(1)[36:-52]
-    marker = root / 'marker.mesh'
-    marker.write_bytes(pack('<IfII', 1, 0., 1, len(body)) + body)
-    full = root / 'full'
-    subprocess.run([cooker, full, marker], check=True, timeout=30)
-    sidecar, = full.glob('*.pdag')
-    data = sidecar.read_bytes()
-    require(unpack_from('<4s6I', data) == (b'PDG1', 1, 6, 1, 1, 1, 1),
-            'Expected a single MSHL, BVH root, group and ordered leaf')
-    (root / 'missing').mkdir()
-    (root / 'corrupt').mkdir()
-    (root / 'corrupt' / sidecar.name).write_bytes(data[:-1])
-    return marker
-
-
-def fixture(root, case, marker=None):
+def fixture(root, case):
     root.mkdir(parents=True)
     (root / 'grid.mesh').write_bytes(tile())
-    (root / 'marker.mesh').write_bytes(marker.read_bytes() if marker else quad(1)[:-52])
+    (root / 'marker.mesh').write_bytes(quad(1)[:-52])
     # The culler verifies radii in mesh-local coordinates. Scale the cooked
     # vertices of the blocker, not its world transform.
     panel = bytearray(quad(1))
@@ -69,9 +48,8 @@ def fixture(root, case, marker=None):
     return world
 
 
-def check(player, world, case, enabled, dag=None):
-    mode = 'on' if enabled else 'off'
-    root = world.parent / (f'dag-{dag}-{mode}' if dag else mode)
+def check(player, world, case, enabled):
+    root = world.parent / ('on' if enabled else 'off')
     root.mkdir()
     draw = root / 'draw'
     env = fixture_env(False)
@@ -79,24 +57,11 @@ def check(player, world, case, enabled, dag=None):
                PRIMAL_NANITE_STATIC_HZB=str(int(enabled)), PRIMAL_NANITE_RASTER_STATS='1',
                PRIMAL_WORLD_TEXTURE_MASKS='0' if case == 'alpha' else '1', PRIMAL_RENDER_SCALE='1',
                LUMEN_COMPARE_DIR=str(draw), LUMEN_COMPARE_FRAMES='1', LUMEN_COMPARE_PASSES='Culling.Order,GI.GBuffer')
-    env.pop('PRIMAL_NANITE_DAG_DIR', None)
-    if dag:
-        env.update(PRIMAL_NANITE_DAG_DIR=str(world.parent.parent / 'dag' / dag),
-                   PRIMAL_NANITE_DAG_PIXEL_ERROR='0')
     text = render(player, 'vulkan', world, root, env)
     frame = draw / 'frame-1'
     meta = json.loads((frame / 'capture.json').read_text())
     require(meta['complete'] and meta['completion_checked'], 'Incomplete GPU capture')
     capture.archive(argparse.Namespace(output=draw, clean=True))
-    # Geometry preload is independent of material coverage. Masked and
-    # alpha-clipped batches must retain the original IDs and skip traversal.
-    walked = dag == 'full' and case == 'opaque'
-    require(('[DagWalk] slot=' in text) == walked, f'Unexpected DAG traversal, see {root}/player.log')
-    if walked:
-        require('[StaticDag] owners=2 leaves=2 clusters=2 groups=2 ' in text and
-                ' tasks=2 batches=2 ' in text, f'Incomplete marker hierarchy, see {root}/player.log')
-    elif dag in ('missing', 'corrupt'):
-        require('[StaticDag] owners=' not in text, f'Unexpected sidecar accepted in {root}')
     active = enabled and case == 'opaque'
     require(('[StaticHZB] slot=' in text) == active and (not active or ' seeds=1 segments=1 ' in text),
             f'Unexpected static HZB path, see {root}/player.log')
@@ -106,11 +71,7 @@ def check(player, world, case, enabled, dag=None):
     coverage = 'masked' if case == 'alpha-texture' else case
     require('shaded=true ' + expected[coverage] in text, f'Incorrect coverage path, see {root}/player.log')
     order = {r['name']: raw_bytes(draw, frame / r['file']) for r in meta['resources'] if r['pass'] == 'Culling.Order'}
-    # The original map has 100002 entries. The two DAG owners append one
-    # draw record each. Culling must remove only the hidden owner, even
-    # though both instances use identical source geometry in another batch.
-    first = 100002 if walked else 100000
-    for i, ids in enumerate(((99999,), (first + 1,) if active else (first, first + 1))):
+    for i, ids in enumerate(((99999,), (100001,) if active else (100000, 100001))):
         args = unpack_from('<4I', order[f'draw-{i}'])
         words = unpack_from(f'<{len(ids)}I', order[f'ids-{i}'])
         require(args == (63, len(ids), 0, 0) and words == ids, f'Incorrect draw {i}: {args}, {words} in {root}')
@@ -128,21 +89,11 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('player', type=Path)
     parser.add_argument('output', type=Path)
-    parser.add_argument('--dag-cooker', type=Path, metavar='STATIC_CLUSTER_DAG',
-                        help='Also test a cooked marker, masked coverage and missing or invalid DAG files')
     args = parser.parse_args()
     depths = {}
-    marker = cook_marker(args.dag_cooker.resolve(), args.output.resolve() / 'dag') if args.dag_cooker else None
     for case in ('opaque', 'masked', 'alpha', 'alpha-texture'):
-        world = fixture(args.output.resolve() / case, case, marker)
+        world = fixture(args.output.resolve() / case, case)
         baseline = check(args.player.resolve(), world, case, False)
         require(check(args.player.resolve(), world, case, True) == baseline, f'HZB changed {case} depth')
-        if marker:
-            variants = [('full', True)]
-            if case == 'opaque':
-                variants.extend([('full', False), ('missing', True), ('corrupt', True)])
-            for dag, enabled in variants:
-                require(check(args.player.resolve(), world, case, enabled, dag) == baseline,
-                        f'DAG changed {case} depth ({dag}, HZB={enabled})')
         depths[case] = baseline[1]
     require(depths['opaque'] < depths['masked'] == depths['alpha'] == depths['alpha-texture'], 'Cutouts should reveal the rear marker')

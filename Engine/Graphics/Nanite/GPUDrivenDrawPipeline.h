@@ -5,7 +5,6 @@
 #include "../RHI/Core/RHIMeshAsset.h"
 #include "../RHI/Core/P2DynamicUbo.h"
 #include "GPUCullingPipeline.h"
-#include "StaticDagScene.h"
 #include "../Animation/SkinningPass.h"
 #include <array>
 #include <memory>
@@ -541,11 +540,6 @@ public:
     rhi::ResourceHandle GetClusterMapBuffer() const { return cluster_map_buffer_; }
     // cluster map 条目数（PassDebugView 的 ClusterID/MeshID 反查扫描上限）。
     u32 GetClusterMapEntryCount() const { return cluster_map_entry_count_; }
-    bool PublishMainDag(const RenderSceneSnapshot& snapshot, const math::m4x4& view, u64 frame) {
-        return !main_dag_.pages || main_dag_.Publish(*device_, snapshot.ActiveInstances(), view,
-            global_meshlet_buffer_, global_meshlet_vertices_buffer_, global_meshlet_triangles_buffer_, frame);
-    }
-    const StaticDagScene& MainDag() const { return main_dag_; }
     u64 GetMeshletRevision() const { return meshlet_revision_; }
     std::span<const rhi::RHIMeshlet> GetVoxelizationMeshlets(const RenderSceneSnapshot& snapshot) const {
         if (!batching_enabled_ || instance_pose_ != snapshot.GetDepthIdentity() ||
@@ -716,7 +710,6 @@ private:
     rhi::ResourceHandle global_element_buffer_{ rhi::handles::INVALID_RESOURCE }; // Merged Vertex Elements (Normal, Tangent, UV)
     rhi::ResourceHandle cluster_map_buffer_{ rhi::handles::INVALID_RESOURCE }; // Cluster ID -> (MeshletID, InstanceID)
     u32 cluster_map_entry_count_{ 0 };
-    StaticDagScene main_dag_;
     rhi::ResourceHandle global_instance_data_buffer_{ rhi::handles::INVALID_RESOURCE }; // Instance ID -> World Matrix
     rhi::ResourceHandle global_material_data_buffer_{ rhi::handles::INVALID_RESOURCE }; // Material Data (for material sampling)
     bool placeholder_textures_layout_done_{ false }; // True after first Execute transitions placeholder arrays to ShaderResource

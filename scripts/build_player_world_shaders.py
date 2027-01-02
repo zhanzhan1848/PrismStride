@@ -192,49 +192,6 @@ def static_culling(source, helper):
 ''' + anchor) + '\n' + helper
 
 
-def dag_culling(source, traversal):
-    # Stage 0 clears the visibility rows. The BVH walk publishes meshlet and
-    # draw IDs into those rows, then expansion and stable scatter consume them.
-    source = replace_once(source, 'cluster_refs: array<ClusterRef>;', 'dag: array<vec4<u32>>;')
-    source = replace_once(source, """        var lod_level: u32 = 0u;
-        if (!force_pass_all) {
-            lod_level = load_instance_vis(instance_id).lod_level;
-        }""", """        // Stage 3 is disabled. Word 3 carries a draw ID for DAG rows.
-        var draw_id = 0xffffffffu;""")
-    source = replace_once(source, '                                  lod_level, uniforms.frame_index,',
-                          '                                  draw_id, uniforms.frame_index,')
-    source = replace_once(source, '            if (meshlet_idx < uniforms.total_meshlet_count) {', """            if (batch && inst.meta1.y == 2u) {
-                meshlet_idx = cluster_visibility[cluster_map_idx * 12u + 1u];
-                if (meshlet_idx >= uniforms.total_meshlet_count) { continue; }
-                draw_id = cluster_visibility[cluster_map_idx * 12u + 3u];
-            }
-            if (meshlet_idx < uniforms.total_meshlet_count) {""")
-    source = replace_once(source, 'inst.meta1.y == 1u && r <= 2.0 &&',
-                          '((inst.meta1.y == 1u && r <= 2.0) || inst.meta1.y == 2u) &&')
-    source = replace_once(source, '            let global_id = uniforms.global_cluster_base + id;',
-                          """            let draw_id = cluster_visibility[i * 12u + 3u];
-            let global_id = select(draw_id, uniforms.global_cluster_base + id, draw_id == 0xffffffffu);""")
-    # Private DAG headers carry both a fitted sphere and box, sharing a
-    # center. Intersect their support bounds before the perspective divide.
-    # A radius cube for ordinary headers leaves their sphere unchanged.
-    source = replace_once(source, 'let dw = r * length(rows[3].xyz) + error.w;', """let half_box = select(vec3<f32>(r), m.cone0.xyz, inst.meta1.y == 2u);
-                    let dw = min(r * length(rows[3].xyz), dot(half_box, abs(rows[3].xyz))) + error.w;""")
-    source = replace_once(source, 'let dxy = r * vec2<f32>(length(rows[0].xyz), length(rows[1].xyz)) + error.xy;',
-                          """let dxy = min(r * vec2<f32>(length(rows[0].xyz), length(rows[1].xyz)),
-                                  vec2<f32>(dot(half_box, abs(rows[0].xyz)), dot(half_box, abs(rows[1].xyz)))) + error.xy;""")
-    source = replace_once(source, 'static_occluded(clip, rows, r, error, dw)',
-                          'static_occluded(clip, rows, r, error, dw, half_box)')
-    source = replace_once(source, 'error: vec4<f32>, dw: f32) -> bool {',
-                          'error: vec4<f32>, dw: f32, half_box: vec3<f32>) -> bool {')
-    source = replace_once(source, 'let support = radius * vec3<f32>(', 'let sphere_support = radius * vec3<f32>(')
-    source = replace_once(source, 'let delta = (support + rounding.xyz', """let support = min(sphere_support, vec3<f32>(
-        dot(half_box, abs(rows[0].xyz - ndc.x * rw)),
-        dot(half_box, abs(rows[1].xyz - ndc.y * rw)),
-        dot(half_box, abs(rows[2].xyz - ndc.z * rw))));
-    let delta = (support + rounding.xyz""")
-    return source + '\n' + traversal
-
-
 def ordered_vertex(source):
     # A plain ID (including an entire batch that fell back to 384) is segment 0.
     source = replace_once(source, '@builtin(vertex_index) vertex_id: u32,',
@@ -284,7 +241,6 @@ def main():
     cull64 = player_culling(culling, 64)
     cull256 = player_culling(culling, 256)
     occlusion = (nanite / 'StaticOcclusion.wgsl').read_text(encoding='utf-8')
-    traversal = (nanite / 'StaticDag.wgsl').read_text(encoding='utf-8')
     shadow = (nanite / 'ShadowDepth.wgsl').read_text(encoding='utf-8')
     segments = ordered_shadow(shadow)
     for name, source in (('GPUDrivenDrawWorldOpaque.frag', opaque_fragment(normal_view, False)),
@@ -293,8 +249,6 @@ def main():
                          ('GPUCullingPipeline256', cull256),
                          ('GPUCullingPipelineHZB64', static_culling(cull64, occlusion)),
                          ('GPUCullingPipelineHZB256', static_culling(cull256, occlusion)),
-                         ('GPUCullingPipelineDag64', dag_culling(static_culling(cull64, occlusion), traversal)),
-                         ('GPUCullingPipelineDag256', dag_culling(static_culling(cull256, occlusion), traversal)),
                          ('ShadowDepthMasked', masked_shadow(shadow)),
                          ('ShadowDepthOrdered63', segments),
                          ('ShadowDepthMaskedOrdered63', masked_shadow(segments))):

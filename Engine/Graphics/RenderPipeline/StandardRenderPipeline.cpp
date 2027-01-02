@@ -5897,10 +5897,6 @@ bool StandardRenderPipeline::UpdatePerFrame(RenderScene& scene, RenderView& view
                 return false;
             }
             using Preparation = nanite::GPUCullingPipeline::BatchPreparation;
-            // The owned path waits for every graphics frame. Publish the
-            // camera cut before packing the per-batch DAG eligibility bits.
-            if (command && !command->cmd && !gpuDraw.PublishMainDag(*scene_snapshot_, candidateView, frameCount_ + 1))
-                return false;
             const auto candidateVP = view.GetProjectionMatrix() * candidateView;
             const auto result = culling_pipeline_->PrepareBatches(*scene_snapshot_, slot, world_light_records_, &candidateVP);
             if (result == Preparation::MapFailed) retry_reason_ = RetryReason::BatchMap;

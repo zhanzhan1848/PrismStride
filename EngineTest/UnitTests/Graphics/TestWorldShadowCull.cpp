@@ -10,6 +10,19 @@ int main() {
     using namespace prism;
     using namespace prism::graphics;
     using namespace prism::graphics::world_shadow;
+    {
+        std::array<rhi::RHIMeshlet, 5> headers{};
+        std::array<u32, 10> pairs{4,4,3,3,2,2,1,1,0,0};
+        for (u32 i = 0; i < 5; ++i) headers[i].triangle_count = 8u << i;
+        const auto args = BucketCasters(pairs, headers, true);
+        for (u32 i = 0; i < 5; ++i) {
+            if (args[4*i] != (24u << i) || args[4*i+1] != 1 || args[4*i+3] != i ||
+                pairs[i*2] != i || pairs[i*2+1] != i) return 20;
+        }
+        const auto single = BucketCasters(pairs, headers, false);
+        if (single[0] != 384 || single[1] != 5 || single[5]) return 21;
+        if (!ExcludedCaster(17, 17) || ExcludedCaster(17, 18) || ExcludedCaster(~0u, ~0u)) return 22;
+    }
     const PointVolume volume = PointVolume::ForLight({0,0,0,10}, .03f, 256);
     const math::v3 axes[]{{1,0,0},{-1,0,0},{0,1,0},{0,-1,0},{0,0,1},{0,0,-1}};
     for (u32 face = 0; face < 6; ++face)

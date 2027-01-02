@@ -6,7 +6,7 @@ namespace prism::graphics {
 
 // CPU identity of one published opaque depth cascade, scoped to one frame slot.
 struct WorldCascadeSource {
-    uint64_t sceneEpoch{}, geometryDigest{};
+    uint64_t sceneEpoch{}, geometryDigest{}, shadowLodConfig{};
     uint32_t sunId{UINT32_MAX};
     // Actual cluster, instance, meshlet, index and position buffers read by raster.
     std::array<uint64_t, 5> casterBuffers{};

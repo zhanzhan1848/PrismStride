@@ -9,6 +9,7 @@
 #include "NaniteStreamingManager.h"
 #include "HZBSystem.h"
 #include "NaniteComputeAccess.h"
+#include "Graphics/RenderPipeline/Modules/WorldShadowCull.h"
 #include "MeshletSynthesis.h"
 #include "../Scene/WorldLightBinding.h"
 #include "VisibilityBufferSystem.h"
@@ -4486,6 +4487,33 @@ bool GPUDrivenDrawPipeline::InitializeShadowResources(u32 num_instances, u32 max
     if (!device_) PRIMAL_SHADOW_INIT_FAIL();
 
     shadow_max_clusters_ = max_clusters;
+    shadow_dag_shaders_.fill(rhi::handles::INVALID_SHADER);
+    // Ortho CSM shadow CDAG LOD runtime overrides (defaults: enabled, 1.0 texel, all cascades).
+    if (const char* env = std::getenv("PRIMAL_SHADOW_DAG_TRAVERSAL")) {
+        shadow_dag_traversal_enabled_ = (env[0] != '0');
+    } else if (const char* globalEnv = std::getenv("PRIMAL_DAG_TRAVERSAL")) {
+        shadow_dag_traversal_enabled_ = (globalEnv[0] != '0');
+    }
+    if (const char* gpuEnv = std::getenv("PRIMAL_SHADOW_GPU_DAG")) {
+        shadow_gpu_dag_enabled_ = (gpuEnv[0] != '0');
+    }
+    if (const char* errEnv = std::getenv("PRIMAL_SHADOW_DAG_TEXEL_ERROR")) {
+        shadow_dag_texel_error_ = std::max(0.0f, std::strtof(errEnv, nullptr));
+    }
+    if (const char* minEnv = std::getenv("PRIMAL_SHADOW_DAG_MIN_CASCADE")) {
+        shadow_dag_min_cascade_ = static_cast<u32>(std::max(0, std::atoi(minEnv)));
+    }
+    // 5-bucket indirect draw requires non-zero firstInstance to be included in
+    // vertex shader instance index (Vulkan gl_InstanceIndex, Metal [[instance_id]],
+    // Dawn @builtin(instance_index)). D3D12 HLSL SV_InstanceID is 0-based and
+    // ignores StartInstanceLocation. Dawn does not request IndirectFirstInstance.
+    const bool platformSupportsFirstInstance = device_->GetPlatform() != rhi::RHIPlatform::D3D12 &&
+                                               device_->GetPlatform() != rhi::RHIPlatform::Dawn;
+    shadow_draw_buckets_enabled_ = platformSupportsFirstInstance;
+    if (const char* bEnv = std::getenv("PRIMAL_SHADOW_DRAW_BUCKETS")) {
+        shadow_draw_buckets_enabled_ = platformSupportsFirstInstance && (bEnv[0] != '0');
+    }
+
 
     // --- Load & create shadow shaders ---
 
@@ -4817,7 +4845,7 @@ bool GPUDrivenDrawPipeline::InitializeShadowResources(u32 num_instances, u32 max
             // Indirect draw buffer
             {
                 rhi::BufferDesc desc{};
-                desc.size = sizeof(u32) * 4; // IndirectDrawArgs
+                desc.size = sizeof(world_shadow::ShadowArgs); // Up to five commands
                 desc.bindFlags = (u32)(rhi::BufferUsageFlags::Indirect | rhi::BufferUsageFlags::Storage |
                                        rhi::BufferUsageFlags::TransferSrc);
                 desc.memoryUsage = rhi::GPUMemoryUsage::Dynamic;
@@ -4896,8 +4924,580 @@ bool GPUDrivenDrawPipeline::InitializeShadowResources(u32 num_instances, u32 max
 
 #undef PRIMAL_SHADOW_INIT_FAIL
 
+bool GPUDrivenDrawPipeline::InitShadowDagPipelines() {
+    if (!device_) return false;
+    shadow_dag_shaders_.fill(rhi::handles::INVALID_SHADER);
+    const auto platform = device_->GetPlatform();
+    const bool exact = ExactNaniteComputeViews(platform);
+
+    // Layout A (10 bindings: 1 UBO + 8 SSBOs + 1 dummy SampledImage at binding 10; WebGPU <= 8 SSBO compliant).
+    rhi::DescriptorSetLayoutBinding travBindings[10] = {
+        { 0, rhi::DescriptorType::StorageBuffer, 1, rhi::ShaderStage::Compute, nullptr },
+        { 1, rhi::DescriptorType::StorageBuffer, 1, rhi::ShaderStage::Compute, nullptr },
+        { 2, rhi::DescriptorType::UniformBuffer, 1, rhi::ShaderStage::Compute, nullptr },
+        { 3, rhi::DescriptorType::StorageBuffer, 1, rhi::ShaderStage::Compute, nullptr },
+        { 4, rhi::DescriptorType::StorageBuffer, 1, rhi::ShaderStage::Compute, nullptr },
+        { 5, rhi::DescriptorType::StorageBuffer, 1, rhi::ShaderStage::Compute, nullptr },
+        { 6, rhi::DescriptorType::StorageBuffer, 1, rhi::ShaderStage::Compute, nullptr },
+        { 7, rhi::DescriptorType::StorageBuffer, 1, rhi::ShaderStage::Compute, nullptr },
+        { 8, rhi::DescriptorType::StorageBuffer, 1, rhi::ShaderStage::Compute, nullptr },
+        { 10, rhi::DescriptorType::SampledImage, 1, rhi::ShaderStage::Compute, nullptr },
+    };
+    travBindings[0].readonly = true; // instances
+    travBindings[1].readonly = true; // dummy instance_visibility
+    travBindings[3].readonly = true; // dag_data
+    travBindings[4].readonly = true; // meshlets
+    travBindings[9].unfilterableFloat = true; // dummy HZB R32Float (not sampled in shadow mode)
+    if (exact) {
+        for (auto& b : travBindings) {
+            if (b.descriptorType != rhi::DescriptorType::UniformBuffer)
+                b.flags = rhi::DescriptorBindingFlags::ExactAccess;
+        }
+    }
+
+    // Layout B (3 bindings: 1 UBO + 2 SSBOs; isolates IndirectArg buffers from Layout A).
+    rhi::DescriptorSetLayoutBinding prepBindings[3] = {
+        { 2, rhi::DescriptorType::UniformBuffer, 1, rhi::ShaderStage::Compute, nullptr },
+        { 5, rhi::DescriptorType::StorageBuffer, 1, rhi::ShaderStage::Compute, nullptr },
+        { 9, rhi::DescriptorType::StorageBuffer, 1, rhi::ShaderStage::Compute, nullptr },
+    };
+    if (exact) {
+        prepBindings[1].flags = rhi::DescriptorBindingFlags::ExactAccess;
+        prepBindings[2].flags = rhi::DescriptorBindingFlags::ExactAccess;
+    }
+
+    shadow_dag_traversal_dsl_ = device_->CreateDescriptorSetLayout({10u, travBindings});
+    shadow_dag_prepare_dsl_   = device_->CreateDescriptorSetLayout({3u, prepBindings});
+    if (shadow_dag_traversal_dsl_ == rhi::handles::INVALID_DESCRIPTOR_SET_LAYOUT ||
+        shadow_dag_prepare_dsl_ == rhi::handles::INVALID_DESCRIPTOR_SET_LAYOUT) {
+        DestroyShadowDagResources();
+        return false;
+    }
+
+    shadow_dag_traversal_layout_ = device_->CreatePipelineLayout({1u, &shadow_dag_traversal_dsl_, 0u, nullptr});
+    shadow_dag_prepare_layout_   = device_->CreatePipelineLayout({1u, &shadow_dag_prepare_dsl_, 0u, nullptr});
+    if (shadow_dag_traversal_layout_ == rhi::handles::INVALID_PIPELINE_LAYOUT ||
+        shadow_dag_prepare_layout_ == rhi::handles::INVALID_PIPELINE_LAYOUT) {
+        DestroyShadowDagResources();
+        return false;
+    }
+
+    struct StageDef {
+        const char* entry;
+        rhi::PipelineHandle& pipeline;
+        rhi::PipelineLayoutHandle layout;
+    };
+    const StageDef stages[9] = {
+        {"dag_reset",                  shadow_dag_reset_pipeline_,           shadow_dag_prepare_layout_},
+        {"dag_seed_roots",             shadow_dag_seed_roots_pipeline_,      shadow_dag_traversal_layout_},
+        {"dag_prepare_nodes",          shadow_dag_prepare_nodes_pipeline_,   shadow_dag_prepare_layout_},
+        {"dag_traverse_bvh4",          shadow_dag_traverse_bvh4_pipeline_,   shadow_dag_traversal_layout_},
+        {"dag_prepare_leaves",         shadow_dag_prepare_leaves_pipeline_,  shadow_dag_prepare_layout_},
+        {"dag_eval_clusters",          shadow_dag_eval_clusters_pipeline_,   shadow_dag_traversal_layout_},
+        {"dag_finalize_shadow_draw",   shadow_dag_finalize_draw_pipeline_,   shadow_dag_prepare_layout_},
+        {"dag_prepare_shadow_scatter", shadow_dag_prepare_scatter_pipeline_, shadow_dag_prepare_layout_},
+        {"dag_scatter_shadow_buckets", shadow_dag_scatter_buckets_pipeline_, shadow_dag_traversal_layout_},
+    };
+
+    utl::vector<u8> code;
+    for (u32 i = 0; i < 9u; ++i) {
+        if (code.empty() || platform == rhi::RHIPlatform::D3D12) {
+            code = LoadShaderBytecode("ClusterDagTraversal", stages[i].entry, device_, /*optional=*/true);
+        }
+        if (code.empty()) {
+            DestroyShadowDagResources();
+            return false;
+        }
+        shadow_dag_shaders_[i] = device_->CreateShader(code.data(), code.size(),
+                                                       rhi::ShaderStage::Compute, stages[i].entry);
+        if (shadow_dag_shaders_[i] == rhi::handles::INVALID_SHADER) {
+            DestroyShadowDagResources();
+            return false;
+        }
+        rhi::ComputePipelineDesc pd{};
+        pd.layout = stages[i].layout;
+        pd.computeShader = shadow_dag_shaders_[i];
+        pd.threadGroupSize = {64, 1, 1};
+        stages[i].pipeline = device_->CreateComputePipeline(pd);
+        if (stages[i].pipeline == rhi::handles::INVALID_PIPELINE) {
+            DestroyShadowDagResources();
+            return false;
+        }
+    }
+    PRIMAL_LOG_STREAM(Info, "Render") << "[ShadowDag] GPU 4-way BVH shadow traversal ready (gpu="
+                                      << (shadow_gpu_dag_enabled_ ? 1 : 0)
+                                      << " buckets=" << (shadow_draw_buckets_enabled_ ? 5 : 1)
+                                      << " texel_error=" << shadow_dag_texel_error_
+                                      << " min_cascade=" << shadow_dag_min_cascade_ << ")" << std::endl;
+    return true;
+}
+
+bool GPUDrivenDrawPipeline::EnsureShadowDagFrameResources(rhi::ResourceHandle instances,
+                                                          rhi::ResourceHandle dag_data,
+                                                          rhi::ResourceHandle meshlets) {
+    if (shadow_dag_resources_created_) return true;
+    if (!device_ || !shadow_dag_pipelines_ready_) return false;
+
+    shadow_dag_max_nodes_queue_  = std::max(4096u, shadow_max_clusters_);
+    shadow_dag_max_leaf_batches_ = std::max(4096u, shadow_max_clusters_);
+    const u64 queueWords = u64(shadow_dag_max_nodes_queue_) * 4u + u64(shadow_dag_max_leaf_batches_) * 4u;
+
+    if (shadow_dag_dummy_hzb_ == rhi::handles::INVALID_RESOURCE) {
+        rhi::TextureDesc hzbDesc{};
+        hzbDesc.size = {1, 1, 1};
+        hzbDesc.mipLevels = 1;
+        hzbDesc.arraySize = 1;
+        hzbDesc.format = rhi::DataFormat::R32_Float;
+        hzbDesc.type = rhi::TextureType::Texture2D;
+        hzbDesc.usage = rhi::TextureUsage::ShaderResource;
+        hzbDesc.memoryUsage = rhi::GPUMemoryUsage::Static;
+        hzbDesc.name = "Nanite.ShadowDagDummyHZB";
+        shadow_dag_dummy_hzb_ = device_->CreateTexture(hzbDesc);
+        if (shadow_dag_dummy_hzb_ == rhi::handles::INVALID_RESOURCE) return false;
+    }
+
+    for (u32 f = 0; f < 3u; ++f) {
+        auto& frame = shadow_frames_[f];
+
+        rhi::BufferDesc cntDesc{};
+        cntDesc.size = sizeof(u32) * 16u;
+        cntDesc.type = rhi::BufferType::Structured;
+        cntDesc.memoryUsage = rhi::GPUMemoryUsage::Dynamic;
+        cntDesc.bindFlags = u32(rhi::BufferUsageFlags::Storage) |
+                            u32(rhi::ResourceUsage::UnorderedAccess) |
+                            u32(rhi::BufferUsageFlags::TransferDst);
+        frame.dag_counters_buffer = device_->CreateBuffer(cntDesc);
+
+        rhi::BufferDesc argsDesc{};
+        argsDesc.size = sizeof(u32) * 8u;
+        argsDesc.type = rhi::BufferType::Structured;
+        argsDesc.memoryUsage = rhi::GPUMemoryUsage::Dynamic;
+        argsDesc.bindFlags = u32(rhi::ResourceUsage::IndirectArg) |
+                             u32(rhi::BufferUsageFlags::Storage) |
+                             u32(rhi::ResourceUsage::UnorderedAccess) |
+                             u32(rhi::BufferUsageFlags::TransferDst);
+        frame.dag_dispatch_args_buffer = device_->CreateBuffer(argsDesc);
+
+        rhi::BufferDesc qDesc{};
+        qDesc.size = queueWords * sizeof(u32);
+        qDesc.type = rhi::BufferType::Structured;
+        qDesc.memoryUsage = rhi::GPUMemoryUsage::Dynamic;
+        qDesc.bindFlags = u32(rhi::BufferUsageFlags::Storage) |
+                          u32(rhi::ResourceUsage::UnorderedAccess) |
+                          u32(rhi::BufferUsageFlags::TransferDst);
+        frame.dag_queues_buffer = device_->CreateBuffer(qDesc);
+
+        rhi::BufferDesc dummyDesc{};
+        dummyDesc.size = u64(shadow_max_clusters_) * 4 * sizeof(u32);
+        dummyDesc.type = rhi::BufferType::Structured;
+        dummyDesc.memoryUsage = rhi::GPUMemoryUsage::Dynamic;
+        dummyDesc.bindFlags = u32(rhi::BufferUsageFlags::Storage) |
+                              u32(rhi::ResourceUsage::UnorderedAccess) |
+                              u32(rhi::BufferUsageFlags::TransferDst);
+        if (frame.dag_counters_buffer == rhi::handles::INVALID_RESOURCE ||
+            frame.dag_dispatch_args_buffer == rhi::handles::INVALID_RESOURCE ||
+            frame.dag_queues_buffer == rhi::handles::INVALID_RESOURCE) return false;
+        for (u32 c = 0; c < ShadowFrameResources::kShadowCascades; ++c) {
+            frame.dag_visibility[c] = device_->CreateBuffer(dummyDesc);
+            if (frame.dag_visibility[c] == rhi::handles::INVALID_RESOURCE) return false;
+            rhi::BufferDesc cbDesc{};
+            cbDesc.size = sizeof(ShadowDagUniforms);
+            cbDesc.type = rhi::BufferType::Constant;
+            cbDesc.memoryUsage = rhi::GPUMemoryUsage::Dynamic;
+            cbDesc.bindFlags = u32(rhi::ResourceUsage::ConstantBuffer) |
+                               u32(rhi::BufferUsageFlags::TransferDst);
+            frame.shadow_dag_cb[c] = device_->CreateBuffer(cbDesc);
+            frame.shadow_dag_traversal_set[c] = device_->CreateDescriptorSet({shadow_dag_traversal_dsl_});
+            frame.shadow_dag_prepare_set[c]   = device_->CreateDescriptorSet({shadow_dag_prepare_dsl_});
+            frame.shadow_dag_finalize_set[c]  = device_->CreateDescriptorSet({shadow_dag_prepare_dsl_});
+            if (frame.shadow_dag_cb[c] == rhi::handles::INVALID_RESOURCE ||
+                frame.shadow_dag_traversal_set[c] == rhi::handles::INVALID_DESCRIPTOR_SET ||
+                frame.shadow_dag_prepare_set[c] == rhi::handles::INVALID_DESCRIPTOR_SET ||
+                frame.shadow_dag_finalize_set[c] == rhi::handles::INVALID_DESCRIPTOR_SET) {
+                return false;
+            }
+
+            // Layout A (10 bindings: 0..8 buffers + 10 dummy HZB sampled image)
+            rhi::DescriptorBufferInfo tInfos[9] = {
+                {instances, 0, ~0ull},
+                {frame.dag_visibility[c], 0, dummyDesc.size},
+                {frame.shadow_dag_cb[c], 0, sizeof(ShadowDagUniforms)},
+                {dag_data, 0, ~0ull},
+                {meshlets, 0, ~0ull},
+                {frame.dag_counters_buffer, 0, sizeof(u32) * 16u},
+                {frame.dag_queues_buffer, 0, ~0ull},
+                {frame.visible_clusters_buffer[c], 0, ~0ull},
+                {frame.visible_counter_buffer[c], 0, sizeof(u32)},
+            };
+            rhi::DescriptorImageInfo hzbInfo{};
+            hzbInfo.imageView = shadow_dag_dummy_hzb_;
+            hzbInfo.imageLayout = rhi::ResourceState::ShaderResource;
+            rhi::WriteDescriptorSet tWrites[10]{};
+            for (u32 b = 0; b < 9u; ++b) {
+                tWrites[b].dstSet = frame.shadow_dag_traversal_set[c];
+                tWrites[b].dstBinding = b;
+                tWrites[b].descriptorCount = 1;
+                tWrites[b].descriptorType = (b == 2u) ? rhi::DescriptorType::UniformBuffer
+                                                      : rhi::DescriptorType::StorageBuffer;
+                tWrites[b].bufferInfo = &tInfos[b];
+            }
+            tWrites[9].dstSet = frame.shadow_dag_traversal_set[c];
+            tWrites[9].dstBinding = 10u;
+            tWrites[9].descriptorCount = 1;
+            tWrites[9].descriptorType = rhi::DescriptorType::SampledImage;
+            tWrites[9].imageInfo = &hzbInfo;
+            device_->UpdateDescriptorSets(10u, tWrites);
+
+            // Layout B prepare set (bindings 2, 5, 9 -> dag_dispatch_args_buffer)
+            constexpr u32 pBindings[3] = {2u, 5u, 9u};
+            rhi::DescriptorBufferInfo pInfos[3] = {
+                {frame.shadow_dag_cb[c], 0, sizeof(ShadowDagUniforms)},
+                {frame.dag_counters_buffer, 0, sizeof(u32) * 16u},
+                {frame.dag_dispatch_args_buffer, 0, sizeof(u32) * 8u},
+            };
+            rhi::WriteDescriptorSet pWrites[3]{};
+            for (u32 k = 0; k < 3u; ++k) {
+                pWrites[k].dstSet = frame.shadow_dag_prepare_set[c];
+                pWrites[k].dstBinding = pBindings[k];
+                pWrites[k].descriptorCount = 1;
+                pWrites[k].descriptorType = (pBindings[k] == 2u) ? rhi::DescriptorType::UniformBuffer
+                                                                 : rhi::DescriptorType::StorageBuffer;
+                pWrites[k].bufferInfo = &pInfos[k];
+            }
+            device_->UpdateDescriptorSets(3u, pWrites);
+
+            // Layout B finalize set (bindings 2, 5, 9 -> indirect_draw_buffer[c], 5 buckets = 80B)
+            rhi::DescriptorBufferInfo fInfos[3] = {
+                {frame.shadow_dag_cb[c], 0, sizeof(ShadowDagUniforms)},
+                {frame.dag_counters_buffer, 0, sizeof(u32) * 16u},
+                {frame.indirect_draw_buffer[c], 0, sizeof(u32) * 4u * ShadowFrameResources::kShadowDrawBuckets},
+            };
+            rhi::WriteDescriptorSet fWrites[3]{};
+            for (u32 k = 0; k < 3u; ++k) {
+                fWrites[k].dstSet = frame.shadow_dag_finalize_set[c];
+                fWrites[k].dstBinding = pBindings[k];
+                fWrites[k].descriptorCount = 1;
+                fWrites[k].descriptorType = (pBindings[k] == 2u) ? rhi::DescriptorType::UniformBuffer
+                                                                 : rhi::DescriptorType::StorageBuffer;
+                fWrites[k].bufferInfo = &fInfos[k];
+            }
+            device_->UpdateDescriptorSets(3u, fWrites);
+            frame.shadow_dag_bound_geom[c] = {instances, dag_data, meshlets};
+        }
+    }
+
+    shadow_dag_resources_created_ = true;
+    return true;
+}
+
+void GPUDrivenDrawPipeline::DestroyShadowDagResources() {
+    if (!device_) return;
+    auto destroyBuf = [this](rhi::ResourceHandle& h) {
+        if (h != rhi::handles::INVALID_RESOURCE) {
+            device_->DestroyBuffer(h);
+            h = rhi::handles::INVALID_RESOURCE;
+        }
+    };
+    auto destroyDs = [this](rhi::DescriptorSetHandle& h) {
+        if (h != rhi::handles::INVALID_DESCRIPTOR_SET) {
+            device_->DestroyDescriptorSet(h);
+            h = rhi::handles::INVALID_DESCRIPTOR_SET;
+        }
+    };
+    for (u32 f = 0; f < 3u; ++f) {
+        auto& frame = shadow_frames_[f];
+        destroyBuf(frame.dag_counters_buffer);
+        destroyBuf(frame.dag_dispatch_args_buffer);
+        destroyBuf(frame.dag_queues_buffer);
+        for (auto& vis : frame.dag_visibility) destroyBuf(vis);
+        for (u32 c = 0; c < ShadowFrameResources::kShadowCascades; ++c) {
+            destroyBuf(frame.shadow_dag_cb[c]);
+            destroyDs(frame.shadow_dag_traversal_set[c]);
+            destroyDs(frame.shadow_dag_prepare_set[c]);
+            destroyDs(frame.shadow_dag_finalize_set[c]);
+            frame.shadow_dag_bound_geom[c] = {};
+        }
+    }
+    auto destroyPipe = [this](rhi::PipelineHandle& p) {
+        if (p != rhi::handles::INVALID_PIPELINE) {
+            device_->DestroyPipeline(p);
+            p = rhi::handles::INVALID_PIPELINE;
+        }
+    };
+    destroyPipe(shadow_dag_reset_pipeline_);
+    destroyPipe(shadow_dag_seed_roots_pipeline_);
+    destroyPipe(shadow_dag_prepare_nodes_pipeline_);
+    destroyPipe(shadow_dag_traverse_bvh4_pipeline_);
+    destroyPipe(shadow_dag_prepare_leaves_pipeline_);
+    destroyPipe(shadow_dag_eval_clusters_pipeline_);
+    destroyPipe(shadow_dag_finalize_draw_pipeline_);
+    destroyPipe(shadow_dag_prepare_scatter_pipeline_);
+    destroyPipe(shadow_dag_scatter_buckets_pipeline_);
+    for (auto& s : shadow_dag_shaders_) {
+        if (s != rhi::handles::INVALID_SHADER) {
+            device_->DestroyShader(s);
+            s = rhi::handles::INVALID_SHADER;
+        }
+    }
+    if (shadow_dag_dummy_hzb_ != rhi::handles::INVALID_RESOURCE) {
+        device_->DestroyTexture(shadow_dag_dummy_hzb_);
+        shadow_dag_dummy_hzb_ = rhi::handles::INVALID_RESOURCE;
+    }
+    if (shadow_dag_traversal_layout_ != rhi::handles::INVALID_PIPELINE_LAYOUT) {
+        device_->DestroyPipelineLayout(shadow_dag_traversal_layout_);
+        shadow_dag_traversal_layout_ = rhi::handles::INVALID_PIPELINE_LAYOUT;
+    }
+    if (shadow_dag_prepare_layout_ != rhi::handles::INVALID_PIPELINE_LAYOUT) {
+        device_->DestroyPipelineLayout(shadow_dag_prepare_layout_);
+        shadow_dag_prepare_layout_ = rhi::handles::INVALID_PIPELINE_LAYOUT;
+    }
+    if (shadow_dag_traversal_dsl_ != rhi::handles::INVALID_DESCRIPTOR_SET_LAYOUT) {
+        device_->DestroyDescriptorSetLayout(shadow_dag_traversal_dsl_);
+        shadow_dag_traversal_dsl_ = rhi::handles::INVALID_DESCRIPTOR_SET_LAYOUT;
+    }
+    if (shadow_dag_prepare_dsl_ != rhi::handles::INVALID_DESCRIPTOR_SET_LAYOUT) {
+        device_->DestroyDescriptorSetLayout(shadow_dag_prepare_dsl_);
+        shadow_dag_prepare_dsl_ = rhi::handles::INVALID_DESCRIPTOR_SET_LAYOUT;
+    }
+    shadow_dag_pipelines_ready_ = false;
+    shadow_dag_resources_created_ = false;
+    shadow_dag_max_nodes_queue_ = 0;
+    shadow_dag_max_leaf_batches_ = 0;
+}
+
+u64 GPUDrivenDrawPipeline::GetShadowDagConfigKey(u32 cascade_index) const {
+    if (!shadow_dag_traversal_enabled_ || cascade_index < shadow_dag_min_cascade_ || !HasDagGeometry()) {
+        return 0;
+    }
+    u32 errBits = 0u;
+    std::memcpy(&errBits, &shadow_dag_texel_error_, sizeof(u32));
+    return ((1ull << 63) | static_cast<u64>(errBits));
+}
+
+bool GPUDrivenDrawPipeline::ExecuteShadowCullingGpuDag(rhi::RHICommandBuffer* cmd_buffer,
+                                                       const RenderSceneSnapshot& scene_snapshot,
+                                                       const math::m4x4& light_vp,
+                                                       f32 world_units_per_texel,
+                                                       bool shadow_no_cull,
+                                                       u32 cascade_index,
+                                                       u32 bi, u32 instanceCount, std::span<const u8> exclude) {
+    if (!cmd_buffer || !shadow_dag_pipelines_ready_ || !HasDagGeometry()) return false;
+    if (global_instance_data_buffer_ == rhi::handles::INVALID_RESOURCE ||
+        global_meshlet_buffer_ == rhi::handles::INVALID_RESOURCE) return false;
+
+    const auto& dag = global_dag_layout_;
+    if (!EnsureShadowDagFrameResources(global_instance_data_buffer_, dag.buffer, global_meshlet_buffer_)) {
+        return false;
+    }
+    // Shadow traversal binds the same sampled-image slot as the camera pass.
+    // Vulkan validates the descriptor layout even when HZB tests are disabled.
+    if (device_->GetPlatform() == rhi::RHIPlatform::Vulkan) {
+        rhi::ResourceBarrier sampled{};
+        sampled.resource = shadow_dag_dummy_hzb_;
+        sampled.afterState = rhi::ResourceState::ShaderResource;
+        cmd_buffer->InsertBarrier(&sampled, 1);
+    }
+
+    auto& frame = shadow_frames_[bi];
+    const std::array<rhi::ResourceHandle, 3> geom{
+        global_instance_data_buffer_, dag.buffer, global_meshlet_buffer_};
+    if (frame.shadow_dag_bound_geom[cascade_index] != geom) {
+        constexpr u32 bindings[3] = {0u, 3u, 4u};
+        rhi::DescriptorBufferInfo infos[3]{};
+        rhi::WriteDescriptorSet writes[3]{};
+        for (u32 k = 0; k < 3u; ++k) {
+            infos[k] = {geom[k], 0, ~0ull};
+            writes[k].dstSet = frame.shadow_dag_traversal_set[cascade_index];
+            writes[k].dstBinding = bindings[k];
+            writes[k].descriptorCount = 1;
+            writes[k].descriptorType = rhi::DescriptorType::StorageBuffer;
+            writes[k].bufferInfo = &infos[k];
+        }
+        device_->UpdateDescriptorSets(3u, writes);
+        frame.shadow_dag_bound_geom[cascade_index] = geom;
+    }
+
+    const bool forceLod0 = (cascade_index < shadow_dag_min_cascade_);
+    const bool useBuckets = shadow_draw_buckets_enabled_;
+    if (!exclude.empty()) {
+        auto visibility = frame.dag_visibility[cascade_index];
+        auto* mask = static_cast<u32*>(device_->MapBuffer(visibility, 0, u64(instanceCount) * 16));
+        if (!mask) return false;
+        for (u32 i = 0; i < instanceCount; ++i) mask[4*i] = exclude[i] ? 0u : 1u;
+        device_->UnmapBuffer(visibility);
+    }
+    ShadowDagUniforms u{};
+    u.view_matrix = rhi::math::MatrixIdentity();
+    u.projection_matrix = light_vp;
+    u.view_projection_matrix = light_vp;
+    u.camera_position = math::v4{0.0f, 0.0f, 0.0f, 1.0f};
+    u.near_plane = 0.1f;
+    u.far_plane = 1000.0f;
+    u.error_threshold = shadow_dag_texel_error_;
+    u.view_forward_sign = -1.0f;
+    u.instance_count = instanceCount;
+    u.max_clusters = shadow_max_clusters_;
+    u.max_nodes_queue = shadow_dag_max_nodes_queue_;
+    u.max_leaf_batches = shadow_dag_max_leaf_batches_;
+    u.frame_index = bi;
+    u.force_pass_all = 0u;
+    u.total_meshlet_count = total_meshlet_count_;
+    // bit 0: SHADOW_PAIRS, bit 1: FORCE_LOD0, bit 2: SHADOW_BUCKETS (5-bucket GPU scatter)
+    u.pass_index = 1u | (exclude.empty() ? 0u : 64u) | (forceLod0 ? 2u : 0u) | (useBuckets ? 4u : 0u);
+    u.nodes_word_offset = dag.nodes_word_offset;
+    u.groups_word_offset = dag.groups_word_offset;
+    u.clusters_word_offset = dag.clusters_word_offset;
+    u.queue_b_word_offset = shadow_dag_max_nodes_queue_ * 2u;
+    u.leaf_queue_word_offset = shadow_dag_max_nodes_queue_ * 4u;
+    u.enable_frustum_cull = shadow_no_cull ? 0u : 1u;
+    u.enable_backface_cull = 0u;
+    u.ortho_world_units_per_texel = world_units_per_texel;
+    u.prev_view_matrix = u.view_matrix;
+    u.prev_projection_matrix = u.projection_matrix;
+
+    if (void* mapped = device_->MapBuffer(frame.shadow_dag_cb[cascade_index])) {
+        std::memcpy(mapped, &u, sizeof(u));
+        device_->UnmapBuffer(frame.shadow_dag_cb[cascade_index]);
+    } else if (!device_->UpdateBufferData(frame.shadow_dag_cb[cascade_index], &u, sizeof(u), 0)) {
+        return false;
+    }
+
+    cmd_buffer->MemoryBarrier(
+        rhi::PipelineStage::Host,
+        rhi::PipelineStage::ComputeShader,
+        rhi::AccessFlag::HostWrite,
+        rhi::AccessFlag::UniformRead | rhi::AccessFlag::ShaderRead);
+
+    const bool exact = ExactNaniteComputeViews(device_->GetPlatform());
+    auto barrierCompute = [&]() {
+        cmd_buffer->MemoryBarrier(
+            rhi::PipelineStage::ComputeShader,
+            rhi::PipelineStage::ComputeShader,
+            rhi::AccessFlag::ShaderWrite,
+            rhi::AccessFlag::ShaderRead | rhi::AccessFlag::ShaderWrite);
+    };
+    auto barrierIndirect = [&]() {
+        cmd_buffer->MemoryBarrier(
+            rhi::PipelineStage::ComputeShader,
+            rhi::PipelineStage::DrawIndirect | rhi::PipelineStage::ComputeShader,
+            rhi::AccessFlag::ShaderWrite,
+            rhi::AccessFlag::IndirectCommandRead | rhi::AccessFlag::ShaderRead | rhi::AccessFlag::ShaderWrite);
+    };
+
+    auto& travSet = frame.shadow_dag_traversal_set[cascade_index];
+    auto& prepSet = frame.shadow_dag_prepare_set[cascade_index];
+    auto& finSet  = frame.shadow_dag_finalize_set[cascade_index];
+
+    // 1. Reset DAG counters & dispatch args
+    if (exact) {
+        cmd_buffer->RequireBufferState(frame.dag_dispatch_args_buffer, rhi::ResourceState::UnorderedAccess);
+        cmd_buffer->RequireBufferState(frame.visible_clusters_buffer[cascade_index], rhi::ResourceState::UnorderedAccess);
+    }
+    cmd_buffer->BindComputePipeline(shadow_dag_reset_pipeline_);
+    cmd_buffer->BindDescriptorSets(rhi::PipelineBindPoint::Compute, shadow_dag_prepare_layout_,
+                                   0, 1, &prepSet, 0, nullptr);
+    cmd_buffer->Dispatch(1, 1, 1);
+    barrierCompute();
+
+    // 2. Seed frustum-visible DAG roots & non-DAG fallback leaf batches
+    cmd_buffer->BindComputePipeline(shadow_dag_seed_roots_pipeline_);
+    cmd_buffer->BindDescriptorSets(rhi::PipelineBindPoint::Compute, shadow_dag_traversal_layout_,
+                                   0, 1, &travSet, 0, nullptr);
+    cmd_buffer->Dispatch((u.instance_count + 63u) / 64u, 1, 1);
+    barrierCompute();
+
+    // 3. Ping-pong 4-way BVH traversal via DispatchIndirect (exact scene max BVH4 height)
+    const u32 estHeight = static_cast<u32>(std::ceil(std::log2(std::max(4.0, double(dag.node_count))) / 2.0)) + 2u;
+    const u32 bvhPasses = (dag.max_bvh_height > 0u)
+        ? std::clamp(dag.max_bvh_height, 1u, 10u)
+        : std::clamp(estHeight, 4u, 10u);
+    for (u32 p = 0; p < bvhPasses; ++p) {
+        if (exact) cmd_buffer->RequireBufferState(frame.dag_dispatch_args_buffer, rhi::ResourceState::UnorderedAccess);
+        cmd_buffer->BindComputePipeline(shadow_dag_prepare_nodes_pipeline_);
+        cmd_buffer->BindDescriptorSets(rhi::PipelineBindPoint::Compute, shadow_dag_prepare_layout_,
+                                       0, 1, &prepSet, 0, nullptr);
+        cmd_buffer->Dispatch(1, 1, 1);
+        barrierIndirect();
+
+        if (exact) cmd_buffer->RequireBufferState(frame.dag_dispatch_args_buffer, rhi::ResourceState::IndirectArgument);
+        cmd_buffer->BindComputePipeline(shadow_dag_traverse_bvh4_pipeline_);
+        cmd_buffer->BindDescriptorSets(rhi::PipelineBindPoint::Compute, shadow_dag_traversal_layout_,
+                                       0, 1, &travSet, 0, nullptr);
+        cmd_buffer->DispatchIndirect(frame.dag_dispatch_args_buffer, 0);
+        barrierCompute();
+    }
+
+    // 4. Prepare leaf batch indirect dispatch & emit watertight shadow (inst_id, meshlet_id) pairs
+    if (exact) cmd_buffer->RequireBufferState(frame.dag_dispatch_args_buffer, rhi::ResourceState::UnorderedAccess);
+    cmd_buffer->BindComputePipeline(shadow_dag_prepare_leaves_pipeline_);
+    cmd_buffer->BindDescriptorSets(rhi::PipelineBindPoint::Compute, shadow_dag_prepare_layout_,
+                                   0, 1, &prepSet, 0, nullptr);
+    cmd_buffer->Dispatch(1, 1, 1);
+    barrierIndirect();
+
+    if (exact) cmd_buffer->RequireBufferState(frame.dag_dispatch_args_buffer, rhi::ResourceState::IndirectArgument);
+    cmd_buffer->BindComputePipeline(shadow_dag_eval_clusters_pipeline_);
+    cmd_buffer->BindDescriptorSets(rhi::PipelineBindPoint::Compute, shadow_dag_traversal_layout_,
+                                   0, 1, &travSet, 0, nullptr);
+    cmd_buffer->DispatchIndirect(frame.dag_dispatch_args_buffer, 16);
+    barrierCompute();
+
+    // 5. Finalize DrawIndirect args (5 bucket commands when useBuckets, else 1) into indirect_draw_buffer[cascade]
+    if (exact) cmd_buffer->RequireBufferState(frame.indirect_draw_buffer[cascade_index], rhi::ResourceState::UnorderedAccess);
+    cmd_buffer->BindComputePipeline(shadow_dag_finalize_draw_pipeline_);
+    cmd_buffer->BindDescriptorSets(rhi::PipelineBindPoint::Compute, shadow_dag_prepare_layout_,
+                                   0, 1, &finSet, 0, nullptr);
+    cmd_buffer->Dispatch(1, 1, 1);
+
+    if (useBuckets) {
+        // 5b. Prepare indirect dispatch for 5-bucket scatter from staged dag_queues -> visible_clusters_buffer[c]
+        if (exact) cmd_buffer->RequireBufferState(frame.dag_dispatch_args_buffer, rhi::ResourceState::UnorderedAccess);
+        cmd_buffer->BindComputePipeline(shadow_dag_prepare_scatter_pipeline_);
+        cmd_buffer->BindDescriptorSets(rhi::PipelineBindPoint::Compute, shadow_dag_prepare_layout_,
+                                       0, 1, &prepSet, 0, nullptr);
+        cmd_buffer->Dispatch(1, 1, 1);
+        barrierIndirect();
+
+        // 6. Scatter staged (inst_id, meshlet_id) pairs into their 5 contiguous triangle-count buckets
+        if (exact) cmd_buffer->RequireBufferState(frame.dag_dispatch_args_buffer, rhi::ResourceState::IndirectArgument);
+        cmd_buffer->BindComputePipeline(shadow_dag_scatter_buckets_pipeline_);
+        cmd_buffer->BindDescriptorSets(rhi::PipelineBindPoint::Compute, shadow_dag_traversal_layout_,
+                                       0, 1, &travSet, 0, nullptr);
+        cmd_buffer->DispatchIndirect(frame.dag_dispatch_args_buffer, 16);
+    }
+
+    frame.shadow_draw_command_count[cascade_index] =
+        useBuckets ? ShadowFrameResources::kShadowDrawBuckets : 1u;
+
+    if (exact) {
+        cmd_buffer->RequireBufferState(frame.visible_clusters_buffer[cascade_index], rhi::ResourceState::ShaderResource);
+        cmd_buffer->RequireBufferState(frame.indirect_draw_buffer[cascade_index], rhi::ResourceState::IndirectArgument);
+    }
+    cmd_buffer->MemoryBarrier(
+        rhi::PipelineStage::ComputeShader,
+        rhi::PipelineStage::DrawIndirect | rhi::PipelineStage::VertexShader,
+        rhi::AccessFlag::ShaderWrite,
+        rhi::AccessFlag::IndirectCommandRead | rhi::AccessFlag::ShaderRead);
+
+    static u32 gpuDagLogMask = 0;
+    const u32 bit = (cascade_index < 32u) ? (1u << cascade_index) : 0u;
+    if ((gpuDagLogMask & bit) == 0u) {
+        gpuDagLogMask |= bit;
+        PRIMAL_LOG_STREAM(Info, "Render") << "[ShadowDagGpu] cascade=" << cascade_index
+                  << " instances=" << u.instance_count
+                  << " wupt=" << world_units_per_texel
+                  << " texelErr=" << shadow_dag_texel_error_
+                  << " forceLod0=" << (forceLod0 ? 1 : 0)
+                  << " buckets=" << (useBuckets ? 5 : 1)
+                  << " bvhPasses=" << bvhPasses << std::endl;
+    }
+    return true;
+}
+
+
 void GPUDrivenDrawPipeline::ShutdownShadowResources() {
     if (!shadow_initialized_ || !device_) return;
+    DestroyShadowDagResources();
 
     for (u32 f = 0; f < 3; ++f) {
         auto& frame = shadow_frames_[f];
@@ -5020,6 +5620,68 @@ namespace {
     }
 } // anonymous namespace
 
+template<class Emit>
+void GPUDrivenDrawPipeline::VisitDagCut(const InstanceData& inst, u32 owner, const math::v4* planes,
+                                         f32 unitsPerTexel, f32 threshold, const math::v3* camera,
+                                         f32 projY, utl::vector<u32>& stack, Emit emit) const {
+    const auto& dag = cpu_dag_cache_;
+    const auto& world = inst.world_matrix;
+    // Project the three box axes separately, including mirrored and non-uniform transforms.
+    auto visible = [&](const f32* center, const f32* extent) {
+        if (!planes) return true;
+        const auto p = world * math::v4{center[0], center[1], center[2], 1.f};
+        for (u32 i = 0; i < 6; ++i) {
+            const auto& n = planes[i];
+            float r = 0;
+            for (u32 j = 0; j < 3; ++j)
+                r += extent[j] * std::abs(n.x * math::elem(world, j, 0) + n.y * math::elem(world, j, 1) +
+                                          n.z * math::elem(world, j, 2));
+            if (n.x*p.x + n.y*p.y + n.z*p.z + n.w < -r) return false;
+        }
+        return true;
+    };
+    f32 scale = 0;
+    for (u32 j = 0; j < 3; ++j) {
+        const auto x = math::elem(world, j, 0), y = math::elem(world, j, 1), z = math::elem(world, j, 2);
+        scale = std::max(scale, std::sqrt(x*x + y*y + z*z));
+    }
+    if (camera) {
+        const f32 origin[] = {camera->x, camera->y, camera->z};
+        rhi::TraverseDagBvh4Perspective(dag.nodes.data(), static_cast<u32>(dag.nodes.size()),
+            dag.groups.data(), static_cast<u32>(dag.groups.size()),
+            dag.cluster_meta.data(), static_cast<u32>(dag.cluster_meta.size()), dag.instance_meta[owner],
+            world, scale, origin, projY, .1f, threshold, stack, visible, emit);
+    } else {
+        rhi::TraverseDagBvh4Ortho(dag.nodes.data(), static_cast<u32>(dag.nodes.size()),
+            dag.groups.data(), static_cast<u32>(dag.groups.size()),
+            dag.cluster_meta.data(), static_cast<u32>(dag.cluster_meta.size()), dag.instance_meta[owner],
+            scale, unitsPerTexel, threshold, stack, visible, emit);
+    }
+}
+
+void GPUDrivenDrawPipeline::CullPerspectiveShadowClusters(const RenderSceneSnapshot& snapshot,
+        const math::m4x4& vp, const math::v3& origin, f32 projY, u32 resolution,
+        u32 exclude_entity_id, std::vector<u32>& pairs) const {
+    math::v4 planes[6];
+    ExtractFrustumPlanes(vp, planes);
+    const auto active = snapshot.ActiveInstances();
+    utl::vector<u32> stack;
+    for (u32 i = 0; i < active.size(); ++i) {
+        const auto& inst = active[i];
+        if (!IsDagInstance(i) || world_shadow::ExcludedCaster(inst.entity_id, exclude_entity_id)) continue;
+        const auto scale = BoundingSphereScale(inst.world_matrix);
+        VisitDagCut(inst, i, planes, 0, shadow_dag_texel_error_ / resolution, &origin, projY, stack, [&](u32 id) {
+            if (id >= cpu_meshlet_cache_.size()) return;
+            const auto& m = cpu_meshlet_cache_[id];
+            const auto p = inst.world_matrix * math::v4{m.center[0], m.center[1], m.center[2], 1.f};
+            for (const auto& n : planes)
+                if (n.x*p.x + n.y*p.y + n.z*p.z + n.w < -m.radius * scale) return;
+            pairs.push_back(i);
+            pairs.push_back(id);
+        });
+    }
+}
+
 bool GPUDrivenDrawPipeline::ExecuteShadowCulling(rhi::RHICommandBuffer* cmd_buffer,
                                                    const RenderSceneSnapshot& scene_snapshot,
                                                    const DirectionalLightData& light_data,
@@ -5032,6 +5694,7 @@ bool GPUDrivenDrawPipeline::ExecuteShadowCulling(rhi::RHICommandBuffer* cmd_buff
     const u32 bi = buffer_index % 3;
     auto& frame = shadow_frames_[bi];
     frame.active_draws[cascade_index] = 0;
+    frame.shadow_draw_command_count[cascade_index] = 1;
     const bool batched = IsBatchingEnabled();
     if (!exclude_instances.empty() && exclude_instances.size() != scene_snapshot.ActiveInstances().size()) return false;
 
@@ -5061,6 +5724,24 @@ bool GPUDrivenDrawPipeline::ExecuteShadowCulling(rhi::RHICommandBuffer* cmd_buff
         : std::span<const InstanceData>{resident.data(), static_cast<std::size_t>(resident.size())};
     const math::m4x4& lightVP = (cascade_index == 0) ? light_data.shadowMatrix0 : light_data.shadowMatrix1;
 
+    const auto wupt = rhi::ExtractOrthoWorldUnitsPerTexel(lightVP, 2048);
+    const bool dagCut = wupt > 0 && shadow_dag_traversal_enabled_ && HasDagGeometry();
+    const bool shadowNoCull = std::getenv("PRIMAL_SHADOW_NO_CULL") != nullptr;
+    if (dagCut && shadow_gpu_dag_enabled_ && !instances.empty() && instances.size() <= shadow_max_clusters_ &&
+        scene_snapshot.GetClusterRefCount() <= shadow_max_clusters_) {
+        if (!shadow_dag_pipelines_ready_ && !(shadow_dag_pipelines_ready_ = InitShadowDagPipelines())) {
+            DestroyShadowDagResources();
+            shadow_gpu_dag_enabled_ = false;
+        }
+        if (shadow_dag_pipelines_ready_) {
+            frame.active_draws[cascade_index] = 1;
+            return ExecuteShadowCullingGpuDag(cmd_buffer, scene_snapshot, lightVP, wupt, shadowNoCull,
+                                              cascade_index, bi, static_cast<u32>(instances.size()), exclude_instances);
+        }
+    }
+    world_shadow::ShadowArgs primary{};
+    frame.shadow_draw_command_count[cascade_index] = shadow_draw_buckets_enabled_ ? 5 : 1;
+    utl::vector<u32> stack;
     // --- Extract light frustum planes from VP matrix ---
     math::v4 frustumPlanes[6];
     ExtractFrustumPlanes(lightVP, frustumPlanes);
@@ -5099,7 +5780,7 @@ bool GPUDrivenDrawPipeline::ExecuteShadowCulling(rhi::RHICommandBuffer* cmd_buff
             // B16 诊断门（2026-09-11）：PRIMAL_SHADOW_NO_CULL=1 跳过实例/簇级
             // 光视锥剔除——定位"拱腹直射泄漏"（锁相机 A/B 证明阴影贴图缺拱圈
             // 遮挡层）。若开启后泄漏消失即为剔除丢几何；仅诊断用，不进生产默认。
-            const bool shadowNoCull = std::getenv("PRIMAL_SHADOW_NO_CULL") != nullptr;
+
 
             // B17 诊断门（2026-09-11）：PRIMAL_SHADOW_CULL_DIAG=1 一次性打印
             // cascade 级剔除归因——6 个 plane 的实例/簇拒绝分布、实例 scale、
@@ -5139,11 +5820,8 @@ bool GPUDrivenDrawPipeline::ExecuteShadowCulling(rhi::RHICommandBuffer* cmd_buff
                 }
                 if (cullDiag17) diagInstPassed++;
 
-                // Per-cluster cull
-                for (u32 c = 0; c < inst.cluster_count; ++c) {
-                    u32 globalIdx = inst.cluster_start + c;
-                    const u32 meshletId = instance_meshlet_bases_[index] + c;
-                    if (meshletId >= cpu_meshlet_cache_.size()) continue;
+                auto emit = [&](u32 meshletId) {
+                    if (meshletId >= cpu_meshlet_cache_.size()) return;
                     const auto& meshlet = meshlets[meshletId];
 
                     // Transform meshlet center to world space
@@ -5175,13 +5853,20 @@ bool GPUDrivenDrawPipeline::ExecuteShadowCulling(rhi::RHICommandBuffer* cmd_buff
                                 diagAtriumRejects.push_back({worldCenter, worldRadius, minDist, minPlane});
                             }
                         }
-                        continue;
+                        return;
                     }
                     if (cullDiag17) diagMeshletPassed++;
 
                     visibleClusters.push_back(static_cast<u32>(index));
                     visibleClusters.push_back(meshletId);
-                    tailId = globalIdx;
+                    tailId = meshletId;
+                };
+                const auto owner = static_cast<u32>(index);
+                if (dagCut && cascade_index >= shadow_dag_min_cascade_ && IsDagInstance(owner)) {
+                    VisitDagCut(inst, owner, shadowNoCull ? nullptr : frustumPlanes, wupt,
+                                shadow_dag_texel_error_, nullptr, 0, stack, emit);
+                } else {
+                    for (u32 c = 0; c < inst.cluster_count; ++c) emit(instance_meshlet_bases_[index] + c);
                 }
             }
 
@@ -5226,6 +5911,9 @@ bool GPUDrivenDrawPipeline::ExecuteShadowCulling(rhi::RHICommandBuffer* cmd_buff
                         << " legacy_slots=" << u64(casters) * kMeshletMaxTriangles * 3;
             }
             totalMeshlets = static_cast<u32>(std::min(rawMeshlets, size_t(shadow_max_clusters_)));
+            const std::span<const rhi::RHIMeshlet> headers{meshlets, static_cast<std::size_t>(cpu_meshlet_cache_.size())};
+            primary = world_shadow::BucketCasters(std::span(visibleClusters).first(2 * totalMeshlets), headers,
+                                                   shadow_draw_buckets_enabled_);
             if (batched && rawMeshlets) {
                 drawCount = static_cast<u32>((rawMeshlets - 1) / shadow_max_clusters_ + 1);
                 auto& draws = frame.additional_draws[cascade_index];
@@ -5237,7 +5925,7 @@ bool GPUDrivenDrawPipeline::ExecuteShadowCulling(rhi::RHICommandBuffer* cmd_buff
                     desc.memoryUsage = rhi::GPUMemoryUsage::Dynamic;
                     const auto list = device_->CreateBuffer(desc);
                     if (list == rhi::handles::INVALID_RESOURCE) return false;
-                    desc.size = 4 * sizeof(u32);
+                    desc.size = sizeof(primary);
                     desc.bindFlags = u32(rhi::BufferUsageFlags::Indirect | rhi::BufferUsageFlags::Storage |
                                          rhi::BufferUsageFlags::TransferSrc);
                     const auto args = device_->CreateBuffer(desc);
@@ -5255,16 +5943,17 @@ bool GPUDrivenDrawPipeline::ExecuteShadowCulling(rhi::RHICommandBuffer* cmd_buff
                 for (u32 b = 1; b < drawCount; ++b) {
                     const size_t offset = size_t(b) * shadow_max_clusters_;
                     const u32 count = static_cast<u32>(std::min(rawMeshlets - offset, size_t(shadow_max_clusters_)));
-                    const auto& draw = draws[b - 1];
+                    auto& draw = draws[b - 1];
+                    draw.draw_command_count = frame.shadow_draw_command_count[cascade_index];
+                    const auto commands = world_shadow::BucketCasters(
+                        std::span(visibleClusters).subspan(2 * offset, 2 * count), headers, shadow_draw_buckets_enabled_);
                     void* list = device_->MapBuffer(draw.visible_cluster_list_buffer, 0, u64(count) * 2 * sizeof(u32));
                     if (!list) return false;
                     memcpy(list, visibleClusters.data() + 2 * offset, u64(count) * 2 * sizeof(u32));
                     device_->UnmapBuffer(draw.visible_cluster_list_buffer);
-                    auto* args = static_cast<u32*>(device_->MapBuffer(draw.indirect_args_buffer, 0, 4 * sizeof(u32)));
+                    auto* args = static_cast<u32*>(device_->MapBuffer(draw.indirect_args_buffer, 0, sizeof(commands)));
                     if (!args) return false;
-                    args[0] = vertices;
-                    args[1] = count;
-                    args[2] = args[3] = 0;
+                    std::memcpy(args, commands.data(), sizeof(commands));
                     device_->UnmapBuffer(draw.indirect_args_buffer);
                 }
             }
@@ -5292,16 +5981,10 @@ bool GPUDrivenDrawPipeline::ExecuteShadowCulling(rhi::RHICommandBuffer* cmd_buff
 
     // Set indirect draw args
     {
-        void* args = device_->MapBuffer(frame.indirect_draw_buffer[cascade_index], 0, sizeof(u32) * 4);
+        void* args = device_->MapBuffer(frame.indirect_draw_buffer[cascade_index], 0, sizeof(primary));
         if (!args) return false;
-        {
-            u32* p = static_cast<u32*>(args);
-            p[0] = vertices;
-            p[1] = totalMeshlets;      // instanceCount
-            p[2] = 0;                  // vertexStart
-            p[3] = 0;                  // baseInstance
-            device_->UnmapBuffer(frame.indirect_draw_buffer[cascade_index]);
-        }
+        std::memcpy(args, primary.data(), sizeof(primary));
+        device_->UnmapBuffer(frame.indirect_draw_buffer[cascade_index]);
     }
 
     frame.active_draws[cascade_index] = drawCount;
@@ -5323,7 +6006,7 @@ bool GPUDrivenDrawPipeline::ExecuteShadowCulling(rhi::RHICommandBuffer* cmd_buff
                                 : frame.visible_clusters_buffer[cascade_index];
             const auto args = b ? frame.additional_draws[cascade_index][b - 1].indirect_args_buffer
                                 : frame.indirect_draw_buffer[cascade_index];
-            lumencompare::BufferSlice(device_, cmd_buffer, "Shadow.Order", prefix + "-draw", args, 0, 4 * sizeof(u32));
+            lumencompare::BufferSlice(device_, cmd_buffer, "Shadow.Order", prefix + "-draw", args, 0, sizeof(primary));
             if (count) lumencompare::BufferSlice(device_, cmd_buffer, "Shadow.Order", prefix + "-ids",
                                                  list, 0, u64(count) * 2 * sizeof(u32));
         }
@@ -5445,7 +6128,8 @@ bool GPUDrivenDrawPipeline::ExecuteShadowRaster(rhi::RHICommandBuffer* cmd_buffe
     cmd_buffer->BindDescriptorSets(rhi::PipelineBindPoint::Graphics, shadow_depth_layout_, 0, 1, &dsHandle, 0, nullptr);
 
     // DrawIndirect using the indirect args from culling pass
-    cmd_buffer->DrawIndirect(frame.indirect_draw_buffer[cascade_index], 0, 1);
+    for (u32 b = 0; b < frame.shadow_draw_command_count[cascade_index]; ++b)
+        cmd_buffer->DrawIndirect(frame.indirect_draw_buffer[cascade_index], 16u * b, 1);
     const size_t extra = frame.active_draws[cascade_index] ? frame.active_draws[cascade_index] - 1 : 0;
     DrawAdditionalClusters(device_, cmd_buffer, {frame.additional_draws[cascade_index].data(), extra},
                            shadow_depth_layout_, {frame.additional_sets[cascade_index].data(), extra},
@@ -5547,7 +6231,8 @@ bool GPUDrivenDrawPipeline::ExecuteShadowMomentsRaster(rhi::RHICommandBuffer* cm
     rhi::DescriptorSetHandle dsHandle = ds;
     cmd_buffer->BindDescriptorSets(rhi::PipelineBindPoint::Graphics, shadow_depth_layout_, 0, 1, &dsHandle, 0, nullptr);
 
-    cmd_buffer->DrawIndirect(frame.indirect_draw_buffer[cascade_index], 0, 1);
+    for (u32 b = 0; b < frame.shadow_draw_command_count[cascade_index]; ++b)
+        cmd_buffer->DrawIndirect(frame.indirect_draw_buffer[cascade_index], 16u * b, 1);
     const size_t extra = frame.active_draws[cascade_index] ? frame.active_draws[cascade_index] - 1 : 0;
     DrawAdditionalClusters(device_, cmd_buffer, {frame.additional_draws[cascade_index].data(), extra},
                            shadow_depth_layout_, {frame.additional_sets[cascade_index].data(), extra},

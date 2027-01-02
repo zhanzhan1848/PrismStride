@@ -52,23 +52,23 @@ struct _10
     float4 _m3;
 };
 
-static const float4 _129[6] = { 0.0f.xxxx, 0.0f.xxxx, 0.0f.xxxx, 0.0f.xxxx, 0.0f.xxxx, 0.0f.xxxx };
+static const float4 _130[6] = { 0.0f.xxxx, 0.0f.xxxx, 0.0f.xxxx, 0.0f.xxxx, 0.0f.xxxx, 0.0f.xxxx };
 
-ByteAddressBuffer _32 : register(t0, space0);
-ByteAddressBuffer _35 : register(t1, space0);
-cbuffer _39_38 : register(b2, space0)
+ByteAddressBuffer _33 : register(t0, space0);
+ByteAddressBuffer _36 : register(t1, space0);
+cbuffer _40_39 : register(b2, space0)
 {
-    _7 _38_m0 : packoffset(c0);
+    _7 _39_m0 : packoffset(c0);
 };
 
-ByteAddressBuffer _41 : register(t3, space0);
-ByteAddressBuffer _44 : register(t4, space0);
-RWByteAddressBuffer _47 : register(u5, space0);
-RWByteAddressBuffer _50 : register(u6, space0);
-RWByteAddressBuffer _53 : register(u7, space0);
-RWByteAddressBuffer _56 : register(u8, space0);
-RWByteAddressBuffer _59 : register(u9, space0);
-Texture2D<float4> _62 : register(t10, space0);
+ByteAddressBuffer _42 : register(t3, space0);
+ByteAddressBuffer _45 : register(t4, space0);
+RWByteAddressBuffer _48 : register(u5, space0);
+RWByteAddressBuffer _51 : register(u6, space0);
+RWByteAddressBuffer _54 : register(u7, space0);
+RWByteAddressBuffer _57 : register(u8, space0);
+RWByteAddressBuffer _60 : register(u9, space0);
+Texture2D<float4> _63 : register(t10, space0);
 
 static uint3 gl_GlobalInvocationID;
 struct SPIRV_Cross_Input
@@ -83,32 +83,32 @@ uint2 spvTextureSize(Texture2D<float4> Tex, uint Level, out uint Param)
     return ret;
 }
 
-float _301(float4x4 _300)
+float _302(float4x4 _301)
 {
-    return max(max(length(_300[0].xyz), length(_300[1].xyz)), length(_300[2].xyz));
+    return max(max(length(_301[0].xyz), length(_301[1].xyz)), length(_301[2].xyz));
 }
 
 bool _694()
 {
-    return (_38_m0._m15 & 16u) != 0u;
+    return (_39_m0._m15 & 16u) != 0u;
 }
 
 float4x4 _704()
 {
     if (_694())
     {
-        return _38_m0._m24;
+        return _39_m0._m24;
     }
-    return _38_m0._m0;
+    return _39_m0._m0;
 }
 
 float4x4 _718()
 {
     if (_694())
     {
-        return _38_m0._m25;
+        return _39_m0._m25;
     }
-    return _38_m0._m1;
+    return _39_m0._m1;
 }
 
 bool _398(float2 _394, float2 _395, float _396, uint _397)
@@ -159,14 +159,14 @@ bool _398(float2 _394, float2 _395, float _396, uint _397)
     _407 = clamp(_407, 0.0f.xx, 1.0f.xx);
     _410 = clamp(_410, 0.0f.xx, 1.0f.xx);
     uint _482;
-    spvTextureSize(_62, 0u, _482);
+    spvTextureSize(_63, 0u, _482);
     if (_482 == 0u)
     {
         return false;
     }
     uint _486 = _482 - 1u;
     uint _487_dummy_parameter;
-    float2 _488 = float2(spvTextureSize(_62, uint(0), _487_dummy_parameter));
+    float2 _488 = float2(spvTextureSize(_63, uint(0), _487_dummy_parameter));
     float _489 = float(_397);
     float2 _490 = _407;
     float2 _495 = max(0.0f.xx, floor(_490 * _488) - _489.xx);
@@ -178,7 +178,7 @@ bool _398(float2 _394, float2 _395, float _396, uint _397)
     _418 = (_514 > 1.0f) ? uint(clamp(floor(log2(_514 - 1.0f)), 0.0f, 4294967040.0f)) : 0u;
     _418 = min(_418, _486);
     uint _527_dummy_parameter;
-    _420 = spvTextureSize(_62, uint(int(_418)), _527_dummy_parameter);
+    _420 = spvTextureSize(_63, uint(int(_418)), _527_dummy_parameter);
     _422 = uint2((_420.x > 0u) ? (_420.x - 1u) : 0u, (_420.y > 0u) ? (_420.y - 1u) : 0u);
     _424 = min(uint2(clamp(floor(_407 * float2(_420)), 0.0f.xx, 4294967040.0f.xx)), _422);
     _426 = min(uint2(clamp(floor(_410 * float2(_420)), 0.0f.xx, 4294967040.0f.xx)), _422);
@@ -202,7 +202,7 @@ bool _398(float2 _394, float2 _395, float _396, uint _397)
     {
         _418++;
         uint _591_dummy_parameter;
-        _420 = spvTextureSize(_62, uint(int(_418)), _591_dummy_parameter);
+        _420 = spvTextureSize(_63, uint(int(_418)), _591_dummy_parameter);
         _422 = uint2((_420.x > 0u) ? (_420.x - 1u) : 0u, (_420.y > 0u) ? (_420.y - 1u) : 0u);
         _424 = min(uint2(clamp(floor(_407 * float2(_420)), 0.0f.xx, 4294967040.0f.xx)), _422);
         _426 = min(uint2(clamp(floor(_410 * float2(_420)), 0.0f.xx, 4294967040.0f.xx)), _422);
@@ -219,7 +219,7 @@ bool _398(float2 _394, float2 _395, float _396, uint _397)
     {
         return false;
     }
-    return _396 > (max(max(_62.Load(int3(int2(int(_424.x), int(_424.y)), int(_418))).x, _62.Load(int3(int2(int(_426.x), int(_424.y)), int(_418))).x), max(_62.Load(int3(int2(int(_424.x), int(_426.y)), int(_418))).x, _62.Load(int3(int2(int(_426.x), int(_426.y)), int(_418))).x)) + 9.9999997473787516355514526367188e-06f);
+    return _396 > (max(max(_63.Load(int3(int2(int(_424.x), int(_424.y)), int(_418))).x, _63.Load(int3(int2(int(_426.x), int(_424.y)), int(_418))).x), max(_63.Load(int3(int2(int(_424.x), int(_426.y)), int(_418))).x, _63.Load(int3(int2(int(_426.x), int(_426.y)), int(_418))).x)) + 9.9999997473787516355514526367188e-06f);
 }
 
 bool _839(float3 _836, float _837, uint _838)
@@ -231,7 +231,7 @@ bool _839(float3 _836, float _837, uint _838)
     uint2 _868 = uint2(4294967295u, 4294967295u);
     float4x4 _849 = _718();
     float3 _852 = mul(float4(_836, 1.0f), _704()).xyz;
-    if (((_852.z * _38_m0._m7) - _837) <= max(_38_m0._m4, 9.9999997473787516355514526367188e-05f))
+    if (((_852.z * _39_m0._m7) - _837) <= max(_39_m0._m4, 9.9999997473787516355514526367188e-05f))
     {
         return false;
     }
@@ -261,34 +261,34 @@ bool _839(float3 _836, float _837, uint _838)
     return _398(_843, _844, _845, _838);
 }
 
-bool _66(uint _65)
+bool _67(uint _66)
 {
-    uint _84 = (_38_m0._m18 + (_38_m0._m14 * 4u)) + _65;
-    uint _85;
-    _41.GetDimensions(_85);
-    _85 = (_85 - 0) / 4;
-    if (_84 >= _85)
+    uint _85 = (_39_m0._m18 + (_39_m0._m14 * 4u)) + _66;
+    uint _86;
+    _42.GetDimensions(_86);
+    _86 = (_86 - 0) / 4;
+    if (_85 >= _86)
     {
         return true;
     }
-    return _41.Load(_84 * 4 + 0) != 0u;
+    return _42.Load(_85 * 4 + 0) != 0u;
 }
 
-uint _377(uint _376)
+uint _378(uint _377)
 {
-    if (_376 <= 8u)
+    if (_377 <= 8u)
     {
         return 0u;
     }
-    if (_376 <= 16u)
+    if (_377 <= 16u)
     {
         return 1u;
     }
-    if (_376 <= 32u)
+    if (_377 <= 32u)
     {
         return 2u;
     }
-    if (_376 <= 64u)
+    if (_377 <= 64u)
     {
         return 3u;
     }
@@ -298,146 +298,146 @@ uint _377(uint _376)
 void _937(uint _928, uint _929, uint _930, uint _931, uint _932, uint _933, float3 _934, float _935, uint _936)
 {
     uint _943 = _928 * 12u;
-    _53.Store((_943 + 0u) * 4 + 0, _929);
-    _53.Store((_943 + 1u) * 4 + 0, _930);
-    _53.Store((_943 + 2u) * 4 + 0, _931);
-    _53.Store((_943 + 3u) * 4 + 0, _932);
-    _53.Store((_943 + 4u) * 4 + 0, _933);
-    _53.Store((_943 + 5u) * 4 + 0, asuint(_934.x));
-    _53.Store((_943 + 6u) * 4 + 0, asuint(_934.y));
-    _53.Store((_943 + 7u) * 4 + 0, asuint(_934.z));
-    _53.Store((_943 + 8u) * 4 + 0, asuint(_935));
-    _53.Store((_943 + 10u) * 4 + 0, _936);
+    _54.Store((_943 + 0u) * 4 + 0, _929);
+    _54.Store((_943 + 1u) * 4 + 0, _930);
+    _54.Store((_943 + 2u) * 4 + 0, _931);
+    _54.Store((_943 + 3u) * 4 + 0, _932);
+    _54.Store((_943 + 4u) * 4 + 0, _933);
+    _54.Store((_943 + 5u) * 4 + 0, asuint(_934.x));
+    _54.Store((_943 + 6u) * 4 + 0, asuint(_934.y));
+    _54.Store((_943 + 7u) * 4 + 0, asuint(_934.z));
+    _54.Store((_943 + 8u) * 4 + 0, asuint(_935));
+    _54.Store((_943 + 10u) * 4 + 0, _936);
 }
 
 void comp_main()
 {
-    bool _2270 = true;
-    bool _2265 = false;
-    uint _2269 = 0u;
-    bool _2263 = false;
-    bool _2267 = false;
-    uint _2274;
-    _47.InterlockedAdd(32, 0, _2274);
-    uint _2276;
-    _47.InterlockedAdd(36, 0, _2276);
-    uint _2282 = _38_m0._m20 + (_38_m0._m11 * 4u);
-    uint _2286 = _2282 + (_38_m0._m10 * 2u);
-    if (gl_GlobalInvocationID.x < _2274)
+    bool _2282 = true;
+    bool _2277 = false;
+    uint _2281 = 0u;
+    bool _2275 = false;
+    bool _2279 = false;
+    uint _2286;
+    _48.InterlockedAdd(32, 0, _2286);
+    uint _2288;
+    _48.InterlockedAdd(36, 0, _2288);
+    uint _2294 = _39_m0._m20 + (_39_m0._m11 * 4u);
+    uint _2298 = _2294 + (_39_m0._m10 * 2u);
+    if (gl_GlobalInvocationID.x < _2286)
     {
-        uint _2292 = (_2282 + (gl_GlobalInvocationID.x * 2u)) + 0u;
-        uint _2294 = _50.Load(_2292 * 4 + 0);
-        uint _2297 = (_2282 + (gl_GlobalInvocationID.x * 2u)) + 1u;
-        uint _2299 = _50.Load(_2297 * 4 + 0);
-        if (_2294 < _38_m0._m8)
+        uint _2304 = (_2294 + (gl_GlobalInvocationID.x * 2u)) + 0u;
+        uint _2306 = _51.Load(_2304 * 4 + 0);
+        uint _2309 = (_2294 + (gl_GlobalInvocationID.x * 2u)) + 1u;
+        uint _2311 = _51.Load(_2309 * 4 + 0);
+        if (_2306 < _39_m0._m8)
         {
-            _2263 = _2299 != 4294967295u;
+            _2275 = _2311 != 4294967295u;
         }
         else
         {
-            _2263 = false;
+            _2275 = false;
         }
-        if (_2263)
+        if (_2275)
         {
-            uint _2310 = _2294 * 8u;
-            if ((_2299 & 2147483648u) != 0u)
+            uint _2322 = _2306 * 8u;
+            if ((_2311 & 2147483648u) != 0u)
             {
-                uint _2318 = _41.Load((_2310 + 3u) * 4 + 0);
-                uint _2321 = (_2299 >> 24u) & 127u;
-                if (_2321 > 0u)
+                uint _2330 = _42.Load((_2322 + 3u) * 4 + 0);
+                uint _2333 = (_2311 >> 24u) & 127u;
+                if (_2333 > 0u)
                 {
-                    uint _2325;
-                    _47.InterlockedAdd(8, 1u, _2325);
-                    if (_2325 < _38_m0._m11)
+                    uint _2337;
+                    _48.InterlockedAdd(8, 1u, _2337);
+                    if (_2337 < _39_m0._m11)
                     {
-                        uint _2335 = _38_m0._m20 + (_2325 * 4u);
-                        _50.Store((_2335 + 0u) * 4 + 0, _2294);
-                        _50.Store((_2335 + 1u) * 4 + 0, _2318 + (_2299 & 16777215u));
-                        _50.Store((_2335 + 2u) * 4 + 0, _2321);
-                        _50.Store((_2335 + 3u) * 4 + 0, 1u);
+                        uint _2347 = _39_m0._m20 + (_2337 * 4u);
+                        _51.Store((_2347 + 0u) * 4 + 0, _2306);
+                        _51.Store((_2347 + 1u) * 4 + 0, _2330 + (_2311 & 16777215u));
+                        _51.Store((_2347 + 2u) * 4 + 0, _2333);
+                        _51.Store((_2347 + 3u) * 4 + 0, 1u);
                     }
                 }
             }
             else
             {
-                uint _2347 = _41.Load((_2310 + 1u) * 4 + 0);
-                uint _2349;
-                _47.InterlockedAdd(0, 1u, _2349);
-                if (_2349 < _38_m0._m10)
+                uint _2359 = _42.Load((_2322 + 1u) * 4 + 0);
+                uint _2361;
+                _48.InterlockedAdd(0, 1u, _2361);
+                if (_2361 < _39_m0._m10)
                 {
-                    _50.Store(((_2349 * 2u) + 0u) * 4 + 0, _2294);
-                    _50.Store(((_2349 * 2u) + 1u) * 4 + 0, _2347 + (_2299 & 16777215u));
+                    _51.Store(((_2361 * 2u) + 0u) * 4 + 0, _2306);
+                    _51.Store(((_2361 * 2u) + 1u) * 4 + 0, _2359 + (_2311 & 16777215u));
                 }
             }
         }
     }
-    if (gl_GlobalInvocationID.x < _2276)
+    if (gl_GlobalInvocationID.x < _2288)
     {
-        uint _2369 = (_2286 + (gl_GlobalInvocationID.x * 2u)) + 0u;
-        uint _2371 = _50.Load(_2369 * 4 + 0);
-        uint _2374 = (_2286 + (gl_GlobalInvocationID.x * 2u)) + 1u;
-        uint _2376 = _50.Load(_2374 * 4 + 0);
-        if (_2371 < _38_m0._m8)
+        uint _2381 = (_2298 + (gl_GlobalInvocationID.x * 2u)) + 0u;
+        uint _2383 = _51.Load(_2381 * 4 + 0);
+        uint _2386 = (_2298 + (gl_GlobalInvocationID.x * 2u)) + 1u;
+        uint _2388 = _51.Load(_2386 * 4 + 0);
+        if (_2383 < _39_m0._m8)
         {
-            _2265 = _2376 < _38_m0._m14;
+            _2277 = _2388 < _39_m0._m14;
         }
         else
         {
-            _2265 = false;
+            _2277 = false;
         }
-        if (_2265)
+        if (_2277)
         {
-            _9 _2391;
-            _2391._m0 = asfloat(uint4x4(_32.Load4(_2371 * 192 + 0), _32.Load4(_2371 * 192 + 16), _32.Load4(_2371 * 192 + 32), _32.Load4(_2371 * 192 + 48)));
-            _2391._m1 = asfloat(uint4x4(_32.Load4(_2371 * 192 + 64), _32.Load4(_2371 * 192 + 80), _32.Load4(_2371 * 192 + 96), _32.Load4(_2371 * 192 + 112)));
-            _2391._m2 = _32.Load4(_2371 * 192 + 128);
-            _2391._m3 = _32.Load4(_2371 * 192 + 144);
-            _2391._m4 = asfloat(_32.Load(_2371 * 192 + 160));
-            _2391._m5 = asfloat(_32.Load(_2371 * 192 + 164));
-            _2391._m6 = asfloat(_32.Load(_2371 * 192 + 168));
-            _2391._m7 = asfloat(_32.Load(_2371 * 192 + 172));
-            _2391._m8 = asfloat(_32.Load(_2371 * 192 + 176));
-            _2391._m9 = _32.Load(_2371 * 192 + 180);
-            _2391._m10 = _32.Load(_2371 * 192 + 184);
-            _2391._m11 = _32.Load(_2371 * 192 + 188);
-            _10 _2395;
-            _2395._m0 = _44.Load4(_2376 * 64 + 0);
-            _2395._m1 = asfloat(_44.Load4(_2376 * 64 + 16));
-            _2395._m2 = asfloat(_44.Load4(_2376 * 64 + 32));
-            _2395._m3 = asfloat(_44.Load4(_2376 * 64 + 48));
-            float3 _2406 = mul(float4(float3(_2395._m2.w, _2395._m3.x, _2395._m3.y), 1.0f), _2391._m0).xyz;
-            float _2409 = _2395._m3.z * _301(_2391._m0);
-            if ((_38_m0._m15 & 8u) != 0u)
+            _9 _2403;
+            _2403._m0 = asfloat(uint4x4(_33.Load4(_2383 * 192 + 0), _33.Load4(_2383 * 192 + 16), _33.Load4(_2383 * 192 + 32), _33.Load4(_2383 * 192 + 48)));
+            _2403._m1 = asfloat(uint4x4(_33.Load4(_2383 * 192 + 64), _33.Load4(_2383 * 192 + 80), _33.Load4(_2383 * 192 + 96), _33.Load4(_2383 * 192 + 112)));
+            _2403._m2 = _33.Load4(_2383 * 192 + 128);
+            _2403._m3 = _33.Load4(_2383 * 192 + 144);
+            _2403._m4 = asfloat(_33.Load(_2383 * 192 + 160));
+            _2403._m5 = asfloat(_33.Load(_2383 * 192 + 164));
+            _2403._m6 = asfloat(_33.Load(_2383 * 192 + 168));
+            _2403._m7 = asfloat(_33.Load(_2383 * 192 + 172));
+            _2403._m8 = asfloat(_33.Load(_2383 * 192 + 176));
+            _2403._m9 = _33.Load(_2383 * 192 + 180);
+            _2403._m10 = _33.Load(_2383 * 192 + 184);
+            _2403._m11 = _33.Load(_2383 * 192 + 188);
+            _10 _2407;
+            _2407._m0 = _45.Load4(_2388 * 64 + 0);
+            _2407._m1 = asfloat(_45.Load4(_2388 * 64 + 16));
+            _2407._m2 = asfloat(_45.Load4(_2388 * 64 + 32));
+            _2407._m3 = asfloat(_45.Load4(_2388 * 64 + 48));
+            float3 _2418 = mul(float4(float3(_2407._m2.w, _2407._m3.x, _2407._m3.y), 1.0f), _2403._m0).xyz;
+            float _2421 = _2407._m3.z * _302(_2403._m0);
+            if ((_39_m0._m15 & 8u) != 0u)
             {
-                _2267 = _839(_2406, _2409, (_38_m0._m15 >> 8u) & 255u);
+                _2279 = _839(_2418, _2421, (_39_m0._m15 >> 8u) & 255u);
             }
             else
             {
-                _2267 = false;
+                _2279 = false;
             }
-            if (_2267)
+            if (_2279)
             {
-                uint _2426;
-                _47.InterlockedAdd(56, 1u, _2426);
+                uint _2438;
+                _48.InterlockedAdd(56, 1u, _2438);
                 return;
             }
             else
             {
-                uint _2428 = _2371 * 8u;
-                if ((_41.Load((_2428 + 7u) * 4 + 0) & 1u) != 0u)
+                uint _2440 = _2383 * 8u;
+                if ((_42.Load((_2440 + 7u) * 4 + 0) & 1u) != 0u)
                 {
-                    uint _2436 = _2428 + 2u;
-                    uint _2443 = (_38_m0._m18 + (_2376 * 4u)) + 0u;
-                    _2270 = _66(_41.Load(_2436 * 4 + 0) + _41.Load(_2443 * 4 + 0));
-                    _2269 = _41.Load(((_38_m0._m17 + ((_41.Load(_2436 * 4 + 0) + _41.Load(_2443 * 4 + 0)) * 8u)) + 5u) * 4 + 0);
+                    uint _2448 = _2440 + 2u;
+                    uint _2455 = (_39_m0._m18 + (_2388 * 4u)) + 0u;
+                    _2282 = _67(_42.Load(_2448 * 4 + 0) + _42.Load(_2455 * 4 + 0));
+                    _2281 = _42.Load(((_39_m0._m17 + ((_42.Load(_2448 * 4 + 0) + _42.Load(_2455 * 4 + 0)) * 8u)) + 5u) * 4 + 0);
                 }
-                if (_2270)
+                if (_2282)
                 {
-                    uint _2463;
-                    _56.InterlockedAdd(0, 1u, _2463);
-                    if (_2463 < _38_m0._m9)
+                    uint _2475;
+                    _57.InterlockedAdd(0, 1u, _2475);
+                    if (_2475 < _39_m0._m9)
                     {
-                        _937(_2463, 1u, _2376, _2371, _2269, _38_m0._m12, _2406, _2409, _377(_2395._m0.w));
+                        _937(_2475, 1u, _2388, _2383, _2281, _39_m0._m12, _2418, _2421, _378(_2407._m0.w));
                         return;
                     }
                     else

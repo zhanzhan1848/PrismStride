@@ -99,11 +99,18 @@ def decode_order(directory, batches, scene, *, shadows=False, reference=False):
             for cascade in range(4):
                 for batch, count in enumerate(counts):
                     prefix = f'c{cascade}-b{batch}'
-                    args = unpack_from('<4I', read('Shadow.Order', prefix + '-draw', 4))
+                    args = unpack_from('<20I', read('Shadow.Order', prefix + '-draw', 20))
                     block = read('Shadow.Order', prefix + '-ids', 2 * count)
                     start = batch * 10000
-                    if args != (384, count, 0, 0) or block != b''.join(pack('<II', *pair) for pair in pairs[start:start+count]):
-                        raise ValueError(f'Incorrect shadow draw or cluster order for {prefix} in {directory}')
+                    first = 0
+                    for i, vertices in enumerate((24, 48, 96, 192, 384)):
+                        n = args[4*i+1]
+                        if args[4*i:4*i+4] != (vertices, n, 0, first):
+                            raise ValueError(f'Incorrect shadow bucket for {prefix} in {directory}')
+                        first += n
+                    actual = [unpack_from('<II', block, 8*i) for i in range(count)]
+                    if first != count or sorted(actual) != sorted(pairs[start:start+count]):
+                        raise ValueError(f'Incorrect shadow draw or cluster union for {prefix} in {directory}')
             report['shadow_batch_counts_per_cascade'] = counts
         for cascade in range(4):
             stage, name = f'ShadowBlit_C{cascade}', f'ShadowMap_C{cascade}_0'

@@ -114,6 +114,8 @@ bool ShadowMapModule::PrepareSun(const RenderSceneSnapshot& snapshot, u32 slot) 
     };
     if (stream.size() > (128u << 20) / sizeof(u32)) return false;
     s.count = static_cast<u32>(stream.size() / 2);
+    s.movingArgs = world_shadow::BucketCasters(stream, draw.GetVoxelizationMeshlets(snapshot),
+                                               draw.IsShadowDrawBucketsEnabled());
     if (s.count > s.capacity) {
         const auto handle = uploadBuffer(s.count * 2 * sizeof(u32), BufferType::Structured, "SunMovingCasters");
         if (handle == handles::INVALID_RESOURCE) return false;
@@ -180,10 +182,13 @@ bool ShadowMapModule::DrawMoving(RHICommandBuffer& cmd, u32 slot, u32 cascade, c
         cmd.SetScissor({{0,0}, {2048,2048}});
         cmd.BindGraphicsPipeline(pipeline);
         cmd.BindDescriptorSets(PipelineBindPoint::Graphics, draw.GetShadowDepthLayout(), 0, 1, &c.draw, 0, nullptr);
-        for (u32 first = 0; first < s.count;) {
-            const u32 n = std::min(s.count - first, draw.GetShadowBatchCapacity());
-            cmd.Draw(nanite::kMeshletMaxTriangles * 3, 0, n, first);
-            first += n;
+        for (u32 b = 0; b < 5; ++b) {
+            const auto* args = s.movingArgs.data() + 4*b;
+            for (u32 first = 0; first < args[1];) {
+                const u32 n = std::min(args[1] - first, draw.GetShadowBatchCapacity());
+                cmd.Draw(args[0], 0, n, args[3] + first);
+                first += n;
+            }
         }
     }
     cmd.EndRenderPass();

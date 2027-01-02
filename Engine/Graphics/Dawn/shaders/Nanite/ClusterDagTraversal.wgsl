@@ -86,6 +86,7 @@ struct MeshletData {
 
 const K_INVALID_REF: u32               = 0xFFFFFFFFu;
 const K_CLUSTER_FLAG_LEAF: u32         = 1u;
+const K_PASS_FLAG_SHADOW_EXCLUDE: u32 = 64u;
 const K_PASS_FLAG_SHADOW_PAIRS: u32    = 1u;  // pass_index bit 0: self-cull instances & emit (inst_id, meshlet_idx) pairs using dag_counters[6]
 const K_PASS_FLAG_FORCE_LOD0: u32      = 2u;  // pass_index bit 1: force watertight LOD0 leaves while preserving frustum culling
 const K_PASS_FLAG_SHADOW_BUCKETS: u32  = 4u;  // pass_index bit 2: stage shadow pairs in dag_queues & bucket-scatter into 5 DrawIndirect ranges
@@ -410,6 +411,9 @@ fn dag_seed_roots(@builtin(global_invocation_id) gid: vec3<u32>) {
     let force_pass = uniforms.force_pass_all != 0u;
     let shadow_mode = (uniforms.pass_index & K_PASS_FLAG_SHADOW_PAIRS) != 0u;
     if (shadow_mode) {
+        if ((uniforms.pass_index & K_PASS_FLAG_SHADOW_EXCLUDE) != 0u) {
+            if (instance_visibility[inst_id * 4u] == 0u) { return; }
+        }
         if (!force_pass && uniforms.enable_frustum_cull != 0u) {
             let inst = instances[inst_id];
             let center = vec3<f32>(inst.bounds_center_x, inst.bounds_center_y, inst.bounds_center_z);

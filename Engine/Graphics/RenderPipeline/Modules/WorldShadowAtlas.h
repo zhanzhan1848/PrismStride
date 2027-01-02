@@ -34,6 +34,7 @@ private:
     struct PageKey {
         std::array<float,16> projection{};
         u32 entity{}, face{}, type{};
+        u64 lodConfigKey{};
         bool operator==(const PageKey&) const = default;
     };
     struct Slot {

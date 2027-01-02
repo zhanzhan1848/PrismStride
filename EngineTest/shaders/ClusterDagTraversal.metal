@@ -64,6 +64,7 @@ struct MeshletData {
 
 constant uint K_INVALID_REF               = 0xFFFFFFFFu;
 constant uint K_CLUSTER_FLAG_LEAF         = 1u;
+constant uint K_PASS_FLAG_SHADOW_EXCLUDE = 64u;
 constant uint K_PASS_FLAG_SHADOW_PAIRS    = 1u;
 constant uint K_PASS_FLAG_FORCE_LOD0      = 2u;
 constant uint K_PASS_FLAG_SHADOW_BUCKETS  = 4u;
@@ -365,6 +366,9 @@ kernel void dag_seed_roots(
     bool force_pass = uniforms.force_pass_all != 0u;
     bool shadow_mode = (uniforms.pass_index & K_PASS_FLAG_SHADOW_PAIRS) != 0u;
     if (shadow_mode) {
+        if ((uniforms.pass_index & K_PASS_FLAG_SHADOW_EXCLUDE) != 0u) {
+            if (instance_visibility[inst_id * 4u] == 0u) { return; }
+        }
         if (!force_pass && uniforms.enable_frustum_cull != 0u) {
             InstanceData inst = instances[inst_id];
             float4 planes[6];

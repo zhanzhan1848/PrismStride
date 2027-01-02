@@ -8,8 +8,48 @@
 #include <bit>
 #include <cmath>
 #include <span>
+#include <array>
+#include <vector>
 
 namespace prism::graphics::world_shadow {
+
+inline bool ExcludedCaster(u32 entity, u32 exclude_entity_id) {
+    return exclude_entity_id != ~0u && entity == exclude_entity_id;
+}
+
+using ShadowArgs = std::array<u32, 20>;
+
+// Sort only within the caller's page, batch and coverage class. Each command
+// starts at the prefix of the preceding buckets in that same list.
+inline ShadowArgs BucketCasters(std::span<u32> pairs, std::span<const rhi::RHIMeshlet> headers, bool enabled) {
+    ShadowArgs args{};
+    const auto count = static_cast<u32>(pairs.size() / 2);
+    if (!enabled || headers.empty()) return {384, count};
+    auto bucket = [&](u32 id) {
+        const u32 triangles = id < headers.size() ? headers[id].triangle_count : 128u;
+        return triangles <= 8 ? 0u : triangles <= 16 ? 1u : triangles <= 32 ? 2u : triangles <= 64 ? 3u : 4u;
+    };
+    for (u32 i = 0; i < count; ++i) ++args[4 * bucket(pairs[2*i+1]) + 1];
+    std::array<u32,5> offsets{};
+    for (u32 i = 0, first = 0; i < 5; ++i) {
+        args[4*i] = 24u << i;
+        offsets[i] = args[4*i+3] = first;
+        if (count && args[4*i+1] == count) {
+            for (u32 j = i+1; j < 5; ++j) { args[4*j] = 24u << j; args[4*j+3] = count; }
+            return args;
+        }
+        first += args[4*i+1];
+    }
+    std::vector<u32> sorted(pairs.size());
+    for (u32 i = 0; i < count; ++i) {
+        const auto id = pairs[2*i+1];
+        const auto dst = offsets[bucket(id)]++;
+        sorted[2*dst] = pairs[2*i];
+        sorted[2*dst+1] = id;
+    }
+    std::copy(sorted.begin(), sorted.end(), pairs.begin());
+    return args;
+}
 
 // OpaqueSegment also checks the current TLAS leaf and its display owner
 // before ignoring a co-located shell. An atlas page cannot reproduce that
@@ -77,16 +117,17 @@ inline float RadiusScale(const math::m4x4& world) {
 
 // Visit active clusters in their original order. A zero mask is never
 // emitted. A null volume emits one shared, unculled stream for all pages.
-template<class Emit>
+template<class Emit, class Skip = std::nullptr_t>
 bool VisitCasters(std::span<const InstanceData> instances, std::span<const u32> indices,
                   std::span<const rhi::RHIMeshlet> meshlets, u32 clusters,
-                  const PointVolume* volume, bool ownsMesh, u32 entity, Emit emit) {
+                  const PointVolume* volume, bool ownsMesh, u32 entity, Emit emit, Skip skip = nullptr) {
     u32 next = 0;
     for (u32 owner = 0; owner < instances.size(); ++owner) {
         const auto& inst = instances[owner];
         if (inst.cluster_start != next || inst.cluster_count > clusters - next) return false;
         next += inst.cluster_count;
-        if (ownsMesh && inst.entity_id == entity) continue;
+        if constexpr (!std::is_same_v<Skip, std::nullptr_t>) if (skip(owner)) continue;
+        if (ownsMesh && ExcludedCaster(inst.entity_id, entity)) continue;
         const u32 faces = volume ? volume->Faces(inst.bounds_center, inst.bounds_radius) : 1u;
         if (!faces) continue;
         const float scale = volume ? RadiusScale(inst.world_matrix) : 0.f;

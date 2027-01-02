@@ -52,23 +52,23 @@ struct _10
     float4 _m3;
 };
 
-static const float4 _129[6] = { 0.0f.xxxx, 0.0f.xxxx, 0.0f.xxxx, 0.0f.xxxx, 0.0f.xxxx, 0.0f.xxxx };
+static const float4 _130[6] = { 0.0f.xxxx, 0.0f.xxxx, 0.0f.xxxx, 0.0f.xxxx, 0.0f.xxxx, 0.0f.xxxx };
 
-ByteAddressBuffer _32 : register(t0, space0);
-ByteAddressBuffer _35 : register(t1, space0);
-cbuffer _39_38 : register(b2, space0)
+ByteAddressBuffer _33 : register(t0, space0);
+ByteAddressBuffer _36 : register(t1, space0);
+cbuffer _40_39 : register(b2, space0)
 {
-    _7 _38_m0 : packoffset(c0);
+    _7 _39_m0 : packoffset(c0);
 };
 
-ByteAddressBuffer _41 : register(t3, space0);
-ByteAddressBuffer _44 : register(t4, space0);
-RWByteAddressBuffer _47 : register(u5, space0);
-RWByteAddressBuffer _50 : register(u6, space0);
-RWByteAddressBuffer _53 : register(u7, space0);
-RWByteAddressBuffer _56 : register(u8, space0);
-RWByteAddressBuffer _59 : register(u9, space0);
-Texture2D<float4> _62 : register(t10, space0);
+ByteAddressBuffer _42 : register(t3, space0);
+ByteAddressBuffer _45 : register(t4, space0);
+RWByteAddressBuffer _48 : register(u5, space0);
+RWByteAddressBuffer _51 : register(u6, space0);
+RWByteAddressBuffer _54 : register(u7, space0);
+RWByteAddressBuffer _57 : register(u8, space0);
+RWByteAddressBuffer _60 : register(u9, space0);
+Texture2D<float4> _63 : register(t10, space0);
 
 static uint3 gl_GlobalInvocationID;
 struct SPIRV_Cross_Input
@@ -80,11 +80,11 @@ void comp_main()
 {
     if (gl_GlobalInvocationID.x == 0u)
     {
-        uint _1623;
-        _47.InterlockedAdd(8, 0, _1623);
-        _59.Store(16, min(_1623, _38_m0._m11));
-        _59.Store(20, 1u);
-        _59.Store(24, 1u);
+        uint _1635;
+        _48.InterlockedAdd(8, 0, _1635);
+        _60.Store(16, min(_1635, _39_m0._m11));
+        _60.Store(20, 1u);
+        _60.Store(24, 1u);
         return;
     }
     else

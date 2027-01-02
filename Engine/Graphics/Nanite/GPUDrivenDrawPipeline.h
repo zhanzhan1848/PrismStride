@@ -272,6 +272,29 @@ public:
             rhi::handles::INVALID_RESOURCE, rhi::handles::INVALID_RESOURCE,
             rhi::handles::INVALID_RESOURCE, rhi::handles::INVALID_RESOURCE};
 
+        static constexpr u32 kShadowDrawBuckets = 5;
+        // GPU-driven 4-way BVH shadow traversal resources (lazily created on first DAG scene).
+        rhi::ResourceHandle dag_counters_buffer{ rhi::handles::INVALID_RESOURCE };
+        rhi::ResourceHandle dag_dispatch_args_buffer{ rhi::handles::INVALID_RESOURCE };
+        rhi::ResourceHandle dag_queues_buffer{ rhi::handles::INVALID_RESOURCE };
+        rhi::ResourceHandle dag_visibility[kShadowCascades]{
+            rhi::handles::INVALID_RESOURCE, rhi::handles::INVALID_RESOURCE,
+            rhi::handles::INVALID_RESOURCE, rhi::handles::INVALID_RESOURCE };
+        rhi::ResourceHandle shadow_dag_cb[kShadowCascades]{
+            rhi::handles::INVALID_RESOURCE, rhi::handles::INVALID_RESOURCE,
+            rhi::handles::INVALID_RESOURCE, rhi::handles::INVALID_RESOURCE };
+        rhi::DescriptorSetHandle shadow_dag_traversal_set[kShadowCascades]{
+            rhi::handles::INVALID_DESCRIPTOR_SET, rhi::handles::INVALID_DESCRIPTOR_SET,
+            rhi::handles::INVALID_DESCRIPTOR_SET, rhi::handles::INVALID_DESCRIPTOR_SET };
+        rhi::DescriptorSetHandle shadow_dag_prepare_set[kShadowCascades]{
+            rhi::handles::INVALID_DESCRIPTOR_SET, rhi::handles::INVALID_DESCRIPTOR_SET,
+            rhi::handles::INVALID_DESCRIPTOR_SET, rhi::handles::INVALID_DESCRIPTOR_SET };
+        rhi::DescriptorSetHandle shadow_dag_finalize_set[kShadowCascades]{
+            rhi::handles::INVALID_DESCRIPTOR_SET, rhi::handles::INVALID_DESCRIPTOR_SET,
+            rhi::handles::INVALID_DESCRIPTOR_SET, rhi::handles::INVALID_DESCRIPTOR_SET };
+        std::array<rhi::ResourceHandle, 3> shadow_dag_bound_geom[kShadowCascades]{};
+        u32 shadow_draw_command_count[kShadowCascades]{ 1u, 1u, 1u, 1u };
+
         // Per-cascade resources to avoid CPU/GPU data races and descriptor set overwrite issues
         rhi::ResourceHandle visible_clusters_buffer[kShadowCascades]{
             rhi::handles::INVALID_RESOURCE, rhi::handles::INVALID_RESOURCE,
@@ -450,6 +473,25 @@ public:
                                 rhi::ResourceHandle geometry_rt3 = rhi::handles::INVALID_RESOURCE,
                                 bool diffuse_reflectance = false, rhi::ResourceHandle emission_rt = rhi::handles::INVALID_RESOURCE);
 
+    void SetShadowDagTraversalEnabled(bool enabled) { shadow_dag_traversal_enabled_ = enabled; }
+    bool IsShadowDagTraversalEnabled() const { return shadow_dag_traversal_enabled_; }
+    void SetShadowGpuDagEnabled(bool enabled) { shadow_gpu_dag_enabled_ = enabled; }
+    bool IsShadowGpuDagEnabled() const { return shadow_gpu_dag_enabled_; }
+    bool IsShadowDrawBucketsEnabled() const { return shadow_draw_buckets_enabled_; }
+    void SetShadowDagTexelError(float texel_error) { shadow_dag_texel_error_ = texel_error > 0.0f ? texel_error : 0.0f; }
+    float GetShadowDagTexelError() const { return shadow_dag_texel_error_; }
+    void SetShadowDagMinCascade(u32 min_cascade) { shadow_dag_min_cascade_ = min_cascade; }
+    u32 GetShadowDagMinCascade() const { return shadow_dag_min_cascade_; }
+    u64 GetShadowDagConfigKey(u32 cascade_index) const;
+    std::span<const rhi::RHIMeshlet> GetShadowMeshlets() const {
+        return {cpu_meshlet_cache_.data(), static_cast<std::size_t>(cpu_meshlet_cache_.size())};
+    }
+    bool IsDagInstance(u32 owner) const {
+        return owner < cpu_dag_cache_.instance_meta.size() && (cpu_dag_cache_.instance_meta[owner].flags & 1u);
+    }
+    void CullPerspectiveShadowClusters(const RenderSceneSnapshot& snapshot, const math::m4x4& vp,
+                                        const math::v3& origin, f32 projY, u32 resolution,
+                                        u32 exclude_entity_id, std::vector<u32>& pairs) const;
     const ShadowFrameResources& GetShadowFrameResources(u32 buffer_index) const {
         return shadow_frames_[buffer_index % 3];
     }
@@ -820,6 +862,80 @@ private:
         }
     };
     CpuDagCache cpu_dag_cache_;
+    template<class Emit>
+    void VisitDagCut(const InstanceData& inst, u32 owner, const math::v4* planes,
+                     f32 unitsPerTexel, f32 threshold, const math::v3* camera,
+                     f32 projY, utl::vector<u32>& stack, Emit emit) const;
+    bool shadow_dag_traversal_enabled_{ true };
+    bool shadow_gpu_dag_enabled_{ true };
+    bool shadow_draw_buckets_enabled_{ true };
+    float shadow_dag_texel_error_{ 1.0f };
+    u32 shadow_dag_min_cascade_{ 0u };
+
+    // GPU-driven 4-way BVH shadow traversal pipelines & helpers (mirrors ClusterDagTraversal).
+    struct alignas(16) ShadowDagUniforms {
+        math::m4x4 view_matrix;
+        math::m4x4 projection_matrix;
+        math::m4x4 view_projection_matrix;
+        math::v4   camera_position;
+        f32        near_plane;
+        f32        far_plane;
+        f32        error_threshold;
+        f32        view_forward_sign;
+        u32        instance_count;
+        u32        max_clusters;
+        u32        max_nodes_queue;
+        u32        max_leaf_batches;
+        u32        frame_index;
+        u32        force_pass_all;
+        u32        total_meshlet_count;
+        u32        pass_index;
+        u32        nodes_word_offset;
+        u32        groups_word_offset;
+        u32        clusters_word_offset;
+        u32        queue_b_word_offset;
+        u32        leaf_queue_word_offset;
+        u32        enable_frustum_cull;
+        u32        enable_backface_cull;
+        f32        ortho_world_units_per_texel;
+        math::m4x4 prev_view_matrix;
+        math::m4x4 prev_projection_matrix;
+    };
+    static_assert(sizeof(ShadowDagUniforms) == 416, "ShadowDagUniforms ABI drift");
+
+    bool InitShadowDagPipelines();
+    bool EnsureShadowDagFrameResources(rhi::ResourceHandle instances,
+                                       rhi::ResourceHandle dag_data,
+                                       rhi::ResourceHandle meshlets);
+    void DestroyShadowDagResources();
+    bool ExecuteShadowCullingGpuDag(rhi::RHICommandBuffer* cmd_buffer,
+                                    const RenderSceneSnapshot& scene_snapshot,
+                                    const math::m4x4& light_vp,
+                                    f32 world_units_per_texel,
+                                    bool shadow_no_cull,
+                                    u32 cascade_index,
+                                    u32 bi, u32 instanceCount, std::span<const u8> exclude);
+
+    std::array<rhi::ShaderHandle, 9> shadow_dag_shaders_{};
+    rhi::DescriptorSetLayoutHandle shadow_dag_traversal_dsl_{ rhi::handles::INVALID_DESCRIPTOR_SET_LAYOUT };
+    rhi::PipelineLayoutHandle shadow_dag_traversal_layout_{ rhi::handles::INVALID_PIPELINE_LAYOUT };
+    rhi::DescriptorSetLayoutHandle shadow_dag_prepare_dsl_{ rhi::handles::INVALID_DESCRIPTOR_SET_LAYOUT };
+    rhi::PipelineLayoutHandle shadow_dag_prepare_layout_{ rhi::handles::INVALID_PIPELINE_LAYOUT };
+    rhi::PipelineHandle shadow_dag_reset_pipeline_{ rhi::handles::INVALID_PIPELINE };
+    rhi::PipelineHandle shadow_dag_seed_roots_pipeline_{ rhi::handles::INVALID_PIPELINE };
+    rhi::PipelineHandle shadow_dag_prepare_nodes_pipeline_{ rhi::handles::INVALID_PIPELINE };
+    rhi::PipelineHandle shadow_dag_traverse_bvh4_pipeline_{ rhi::handles::INVALID_PIPELINE };
+    rhi::PipelineHandle shadow_dag_prepare_leaves_pipeline_{ rhi::handles::INVALID_PIPELINE };
+    rhi::PipelineHandle shadow_dag_eval_clusters_pipeline_{ rhi::handles::INVALID_PIPELINE };
+    rhi::PipelineHandle shadow_dag_finalize_draw_pipeline_{ rhi::handles::INVALID_PIPELINE };
+    rhi::PipelineHandle shadow_dag_prepare_scatter_pipeline_{ rhi::handles::INVALID_PIPELINE };
+    rhi::PipelineHandle shadow_dag_scatter_buckets_pipeline_{ rhi::handles::INVALID_PIPELINE };
+    rhi::ResourceHandle shadow_dag_dummy_hzb_{ rhi::handles::INVALID_RESOURCE };
+    bool shadow_dag_pipelines_ready_{ false };
+    bool shadow_dag_resources_created_{ false };
+    u32 shadow_dag_max_nodes_queue_{ 0 };
+    u32 shadow_dag_max_leaf_batches_{ 0 };
+
     utl::vector<rhi::RHIMeshlet> cpu_meshlet_cache_;
     // CPU culling uses the same flattened instance-cluster to merged meshlet map as vertex pulling.
     utl::vector<u32> instance_meshlet_bases_;

@@ -77,6 +77,7 @@ std::vector<Page> AllocateViews(std::span<const WorldLightRecord> lights, const 
 
 struct PageDraw {
     u32 first{}, count{}, casters{}, opaqueStart{};
+    std::array<world_shadow::ShadowArgs, 2> commands{};
 };
 
 struct CasterStreams {
@@ -87,7 +88,7 @@ struct CasterStreams {
 
     bool Build(const nanite::GPUDrivenDrawPipeline& draw, const RenderSceneSnapshot& snapshot,
                std::span<const WorldLightRecord> lights, std::span<const Page> pages, bool splitOpaque) {
-        const auto meshlets = draw.GetVoxelizationMeshlets(snapshot);
+        const auto meshlets = draw.GetShadowMeshlets();
         const auto indices = draw.GetInstanceMeshletBases();
         const auto active = snapshot.ActiveInstances();
         // VisitCasters preserves cluster order. Split at most once per face:
@@ -102,6 +103,7 @@ struct CasterStreams {
         }
         const bool canCull = !ForceWorldShadowRedraw() && !meshlets.empty() &&
             !std::getenv("PRIMAL_SHADOW_NO_CULL");
+        const bool dag = draw.HasDagGeometry() && draw.IsShadowDagTraversalEnabled() && canCull;
         // AllocateViews emits a complete cube or a single spot, consecutively.
         // Reject whole instances first, then transform a meshlet only once
         // before distributing it to every intersecting face in stable order.
@@ -135,16 +137,49 @@ struct CasterStreams {
                     ++draws[i].casters;
                 }
                 return true;
-            })) return false;
+            }, [&](u32 owner) { return dag && draw.IsDagInstance(owner); })) return false;
+            if (dag) {
+                const auto origin = volume.origin;
+                const auto cosHalf = light.direction_outer.w;
+                const f32 projY = faces == 6 ? 1.f : cosHalf / std::sqrt(1.f - cosHalf*cosHalf);
+                for (u32 i = base; i < base + faces; ++i) {
+                    auto& entries = ids[i];
+                    std::vector<u32> cut;
+                    draw.CullPerspectiveShadowClusters(snapshot, pages[i].vp, origin, projY,
+                        WorldShadowAtlas::kPageSize, ownsMesh ? page.entity : ~0u, cut);
+                    const auto added = static_cast<u32>(cut.size()/2);
+                    if (added > maxWords - words) return false;
+                    words += added;
+                    draws[i].casters += added;
+                    // Reinsert DAG owners before the existing unmasked suffix.
+                    std::vector<u32> masked;
+                    for (std::size_t j = 0; j < cut.size(); j += 2) {
+                        if (active[cut[j]].cluster_start >= firstOpaque) continue;
+                        masked.push_back(cut[j]);
+                        masked.push_back(cut[j+1]);
+                    }
+                    entries.insert(entries.begin() + 2*draws[i].opaqueStart, masked.begin(), masked.end());
+                    draws[i].opaqueStart += static_cast<u32>(masked.size()/2);
+                    for (std::size_t j = 0; j < cut.size(); j += 2) {
+                        if (active[cut[j]].cluster_start < firstOpaque) continue;
+                        entries.push_back(cut[j]);
+                        entries.push_back(cut[j+1]);
+                    }
+                }
+            }
             // The unculled reference can share its entire stream across faces.
             for (u32 face = 0; face < faces; ++face) {
                 const auto i = base + face;
-                if (!cull && face) {
+                if (!cull && !dag && face) {
                     draws[i] = draws[base];
                 } else {
                     draws[i].first = cursor;
                     draws[i].count = u32(ids[i].size() / 2);
                     cursor += draws[i].count;
+                    const auto entries = std::span(ids[i]);
+                    const auto split = 2 * draws[i].opaqueStart;
+                    draws[i].commands[0] = world_shadow::BucketCasters(entries.first(split), meshlets, draw.IsShadowDrawBucketsEnabled());
+                    draws[i].commands[1] = world_shadow::BucketCasters(entries.subspan(split), meshlets, draw.IsShadowDrawBucketsEnabled());
                 }
             }
             base += faces;
@@ -228,10 +263,11 @@ WorldShadowPages WorldShadowAtlas::AddPass(RenderGraph& graph, nanite::GPUDriven
     if (slot.views == handles::INVALID_RESOURCE || slot.uniforms == handles::INVALID_RESOURCE) return result;
 
     auto opaque = draw.GetOpaqueShadowPipeline();
-    const bool splitOpaque = map && draw.HasWorldMaskedMaterials() &&
+    const bool useStreams = map || (draw.HasDagGeometry() && draw.IsShadowDagTraversalEnabled());
+    const bool splitOpaque = useStreams && draw.HasWorldMaskedMaterials() &&
         opaque != handles::INVALID_PIPELINE && !std::getenv("PRIMAL_SHADOW_FORCE_MASKED");
     CasterStreams streams;
-    if (map) {
+    if (useStreams) {
         if (!streams.Build(draw, snapshot, lights, pages, splitOpaque)) return result;
     } else {
         streams.words = clusters;
@@ -249,11 +285,12 @@ WorldShadowPages WorldShadowAtlas::AddPass(RenderGraph& graph, nanite::GPUDriven
         if (buffer == handles::INVALID_RESOURCE) return result;
         auto* ids = static_cast<u32*>(d.MapBuffer(buffer));
         if (!ids) { if (grow) d.DestroyBuffer(buffer); return result; }
-        if (map) {
+        if (useStreams) {
             for (u32 i = 0; i < pages.size(); ++i)
                 if (!streams.ids[i].empty())
                     std::copy(streams.ids[i].begin(), streams.ids[i].end(), ids + 2 * streams.draws[i].first);
         } else {
+            auto* first = ids;
             const auto bases = draw.GetInstanceMeshletBases();
             const auto active = snapshot.ActiveInstances();
             for (u32 owner = 0; owner < active.size(); ++owner) {
@@ -262,6 +299,9 @@ WorldShadowPages WorldShadowAtlas::AddPass(RenderGraph& graph, nanite::GPUDriven
                     *ids++ = bases[owner] + j;
                 }
             }
+            auto args = world_shadow::BucketCasters({first, static_cast<std::size_t>(2ull * clusters)},
+                                                     draw.GetShadowMeshlets(), draw.IsShadowDrawBucketsEnabled());
+            for (auto& range : streams.draws) range.commands[0] = args;
         }
         d.UnmapBuffer(buffer);
         if (grow) {
@@ -269,7 +309,7 @@ WorldShadowPages WorldShadowAtlas::AddPass(RenderGraph& graph, nanite::GPUDriven
             slot.clusters = buffer;
             slot.cluster_capacity = capacity;
         }
-        slot.identity_stream = !map;
+        slot.identity_stream = !useStreams && !draw.IsShadowDrawBucketsEnabled();
     }
     if (map && ((map_frames_++ % 60 == 0) || std::getenv("PRIMAL_VK_SHADOW_CULL_STATS"))) {
         u64 candidates = 0, segments = 0, draws = 0, opaqueSegments = 0;
@@ -319,6 +359,7 @@ WorldShadowPages WorldShadowAtlas::AddPass(RenderGraph& graph, nanite::GPUDriven
     for (u32 i=0; i<pages.size(); ++i) {
         auto& key=keys[i];
         std::memcpy(key.projection.data(),&pages[i].vp,sizeof(key.projection));
+        key.lodConfigKey = draw.GetShadowDagConfigKey(~0u);
         key.entity=pages[i].entity; key.face=pages[i].face; key.type=pages[i].type;
         if (sameScene && i<slot.resident_count && slot.resident[i]==key) continue;
         dirty |= 1u<<i;
@@ -362,7 +403,7 @@ WorldShadowPages WorldShadowAtlas::AddPass(RenderGraph& graph, nanite::GPUDriven
             pass.depthStencil.depthStoreOp = StoreAction::Store;
             builder.DeclareRenderPass(pass);
         },
-        [sets=slot.sets, count=result.count, ranges=streams.draws, batchSize, vertices, noReuse, map,
+        [sets=slot.sets, count=result.count, ranges=streams.draws, batchSize, noReuse, map,
          pipeline, opaque, layout, dirty, clearAll, &slot, keys, geometryEpoch, geometryDigest, maskTable](const Data&, RenderGraphContext& ctx) {
             auto* cmd = ctx.cmdBuffer;
             if (!map && lumencompare::enabled && lumencompare::Selected("WorldLightShadowRaster"))
@@ -377,18 +418,24 @@ WorldShadowPages WorldShadowAtlas::AddPass(RenderGraph& graph, nanite::GPUDriven
                 cmd->SetViewport({{float(x),float(y)},{float(kPageSize),float(kPageSize)},0.f,1.f});
                 cmd->SetScissor({{s32(x),s32(y)},{kPageSize,kPageSize}});
                 const auto& range = ranges[i];
-                for (u32 base = 0; base < range.count;) {
-                    const bool suffix = base >= range.opaqueStart;
-                    const auto next = suffix ? opaque : pipeline;
-                    if (bound != next) {
-                        cmd->BindGraphicsPipeline(next);
-                        bound = next;
+                if (!range.count) continue;
+                cmd->BindDescriptorSets(PipelineBindPoint::Graphics, layout, 0, 1, &sets[i], 0, nullptr);
+                for (u32 side = 0; side < 2; ++side) {
+                    const auto offset = range.first + (side ? range.opaqueStart : 0u);
+                    const auto next = side ? opaque : pipeline;
+                    for (u32 b = 0; b < 5; ++b) {
+                        const auto* args = range.commands[side].data() + 4*b;
+                        if (!args[1]) continue;
+                        if (bound != next) {
+                            cmd->BindGraphicsPipeline(next);
+                            bound = next;
+                        }
+                        for (u32 base = 0; base < args[1];) {
+                            const auto size = std::min(batchSize, args[1] - base);
+                            cmd->Draw(args[0], 0, size, offset + args[3] + base);
+                            base += size;
+                        }
                     }
-                    if (!base) cmd->BindDescriptorSets(PipelineBindPoint::Graphics, layout, 0, 1, &sets[i], 0, nullptr);
-                    const u32 end = suffix ? range.count : range.opaqueStart;
-                    const u32 size = std::min(batchSize, end - base);
-                    cmd->Draw(vertices, 0, size, range.first + base);
-                    base += size;
                 }
             }
             if (noReuse) return;

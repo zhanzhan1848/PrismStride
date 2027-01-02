@@ -607,7 +607,7 @@ struct DagGpuRunner {
         };
 
         const u32 stgFlags = u32(BufferUsageFlags::Storage) | u32(BufferUsageFlags::TransferSrc);
-        const u32 dummyVis[4] = {0u, 0u, 0u, 0u}; // Intentionally 0: shadow mode must NOT read instance_visibility!
+        const u32 dummyVis[8] = {}; // Mask is ignored unless the exclusion flag is set.
         auto bInst = makeBuf(instances.size() * sizeof(graphics::InstanceData), GPUMemoryUsage::Dynamic, stgFlags, instances.data());
         auto bVis  = makeBuf(sizeof(dummyVis), GPUMemoryUsage::Dynamic, stgFlags, dummyVis);
         auto bUbo  = makeBuf(sizeof(DagUniforms), GPUMemoryUsage::Dynamic, u32(BufferUsageFlags::Uniform), &uniforms);
@@ -1042,6 +1042,367 @@ void runSuite(RHIPlatform platform) {
                   << " inst0_scaled=" << counts[0] << " inst1_culled=" << counts[1]
                   << " inst2_culled=" << counts[2] << " inst3_flat=" << counts[3]
                   << " mixed_frustum=ok\n";
+    }
+
+    // ---- Test 3: Orthographic CSM Shadow Cascades (CPU rhi::TraverseDagBvh4Ortho + GPU Ortho vs Offline Oracle) ----
+    {
+        // 3a. Verify ExtractOrthoWorldUnitsPerTexel on 4 CSM extents (12/30/90/270 @ 2048^2)
+        //     with a rotated directional light lookAt matrix, and verify perspective rejection.
+        constexpr u32 kShadowRes = 2048u;
+        const f32 kExtents[4] = {12.0f, 30.0f, 90.0f, 270.0f};
+        const auto lightView = rhimath::CreateLookAtMatrix({-40.f, 80.f, -35.f}, {0.f, 0.f, 0.f}, {0.f, 1.f, 0.f});
+        const auto perspVP = rhimath::CreatePerspectiveMatrix(std::numbers::pi_v<f32> / 3.0f, 1.0f, 0.1f, 500.f) * lightView;
+        check(ExtractOrthoWorldUnitsPerTexel(perspVP, kShadowRes) == 0.0f,
+              "ExtractOrthoWorldUnitsPerTexel must reject perspective matrix");
+
+        // Use a larger 4m-radius sphere so all 4 CSM texel sizes exercise distinct LOD cuts.
+        const auto sphere4m = makeUvSphere(64, 64, 4.0f);
+        cdag::Params p4{};
+        cdag::ClusterDagData dag4{};
+        utl::vector<prism::tools::ErrorReport> errs4;
+        check(cdag::Run(sphere4m, p4, dag4, errs4) && !dag4.nodes.empty(), "cdag::Run (4m sphere) failed");
+
+        std::vector<RHIDagHierarchyNode> rhiNodes(dag4.nodes.size());
+        std::memcpy(rhiNodes.data(), dag4.nodes.data(), dag4.nodes.size() * sizeof(RHIDagHierarchyNode));
+        std::vector<RHIDagClusterGroup> rhiGroups(dag4.groups.size());
+        std::memcpy(rhiGroups.data(), dag4.groups.data(), dag4.groups.size() * sizeof(RHIDagClusterGroup));
+        std::vector<RHIDagClusterMeta> rhiClusterMeta;
+        rhiClusterMeta.reserve(dag4.clusters.size());
+        for (const auto& dc : dag4.clusters) {
+            rhiClusterMeta.push_back(RHIDagClusterMeta{dc.group_id, dc.refined_group_id, dc.flags, 0u});
+        }
+
+        const RHIDagInstanceMeta instMeta0{
+            0u, 0u, 0u, 0u, static_cast<u32>(dag4.clusters.size()),
+            static_cast<u32>(dag4.nodes.size()), dag4.max_depth, 1u};
+
+        std::vector<graphics::InstanceData> insts(1);
+        insts[0].world_matrix = insts[0].inverse_world_matrix = rhimath::MatrixIdentity();
+        insts[0].cluster_count = static_cast<u32>(dag4.clusters.size());
+        insts[0].meshlet_base = 0u;
+        insts[0].bounds_center = {0.f, 0.f, 0.f};
+        insts[0].bounds_radius = 4.0f;
+
+        std::vector<std::array<u32, 4>> instVis{{1u, 0u, 0u, 0u}};
+        std::vector<RHIDagInstanceMeta> instMetaVec{instMeta0};
+        std::vector<u32> packedDag;
+        std::vector<RHIMeshlet> meshlets;
+        u32 nodesOff = 0, groupsOff = 0, clustersOff = 0;
+        packDagPayload(dag4, instMetaVec, 0u, packedDag, meshlets, nodesOff, groupsOff, clustersOff);
+
+        utl::vector<u32> scratchStack;
+        u32 cascadeTris[4]{};
+        for (u32 c = 0; c < 4u; ++c) {
+            const auto lightProj = rhimath::CreateOrthographicMatrix(
+                -kExtents[c], kExtents[c], -kExtents[c], kExtents[c], 0.5f, 300.0f);
+            const auto lightVP = lightProj * lightView;
+            const f32 expectedWupt = (kExtents[c] * 2.0f) / static_cast<f32>(kShadowRes);
+            const f32 extractedWupt = ExtractOrthoWorldUnitsPerTexel(lightVP, kShadowRes);
+            check(std::fabs(extractedWupt - expectedWupt) < 1e-6f,
+                  "ExtractOrthoWorldUnitsPerTexel precision drift");
+
+            // 1. Offline oracle (ContentTools::cluster_dag::Traverse4WayBvhOrtho)
+            utl::vector<u32> offlineCut;
+            cdag::Traverse4WayBvhOrtho(dag4, extractedWupt, /*texel_error_threshold=*/1.0f, 6144u, offlineCut);
+            std::vector<u32> expected(offlineCut.begin(), offlineCut.end());
+            std::sort(expected.begin(), expected.end());
+
+            // 2. Runtime CPU shadow culling traversal (rhi::TraverseDagBvh4Ortho)
+            std::vector<u32> runtimeCpuCut;
+            const u32 cpuVisited = TraverseDagBvh4Ortho(
+                rhiNodes.data(), static_cast<u32>(rhiNodes.size()),
+                rhiGroups.data(), static_cast<u32>(rhiGroups.size()),
+                rhiClusterMeta.data(), static_cast<u32>(rhiClusterMeta.size()),
+                instMeta0, /*max_scale=*/1.0f, extractedWupt, /*texel_error_threshold=*/1.0f,
+                scratchStack,
+                [](const f32[3], const f32[3]) { return true; },
+                [&](u32 cid) { runtimeCpuCut.push_back(cid); });
+            std::sort(runtimeCpuCut.begin(), runtimeCpuCut.end());
+            check(cpuVisited > 0u && runtimeCpuCut == expected,
+                  "Runtime CPU rhi::TraverseDagBvh4Ortho differs from offline oracle!");
+
+            // 3. Runtime GPU ClusterDagTraversal in ortho mode
+            DagUniforms u{};
+            u.view_matrix = lightView;
+            u.projection_matrix = lightProj;
+            u.view_projection_matrix = lightVP;
+            u.camera_position = {-40.f, 80.f, -35.f, 1.0f};
+            u.near_plane = 0.5f;
+            u.far_plane = 300.0f;
+            u.error_threshold = 1.0f; // 1.0 shadow texel
+            u.view_forward_sign = -1.f;
+            u.instance_count = 1u;
+            u.max_clusters = 1024u;
+            u.max_nodes_queue = 256u;
+            u.max_leaf_batches = 256u;
+            u.total_meshlet_count = static_cast<u32>(meshlets.size());
+            u.nodes_word_offset = nodesOff;
+            u.groups_word_offset = groupsOff;
+            u.clusters_word_offset = clustersOff;
+            u.queue_b_word_offset = u.max_nodes_queue * 2u;
+            u.leaf_queue_word_offset = u.max_nodes_queue * 4u;
+            u.enable_frustum_cull = 1u;
+            u.enable_backface_cull = 0u;
+            u.ortho_world_units_per_texel = extractedWupt;
+
+            const auto gpuOut = runner.run(insts, instVis, packedDag, meshlets, u, 6u);
+            std::vector<u32> gpuActual;
+            gpuActual.reserve(gpuOut.pairs.size());
+            u32 tris = 0;
+            for (const auto& [iid, mid] : gpuOut.pairs) {
+                check(iid == 0u, "ortho unexpected instance_id");
+                gpuActual.push_back(mid);
+                tris += dag4.clusters[mid].triangle_count;
+            }
+            std::sort(gpuActual.begin(), gpuActual.end());
+            check(gpuActual == expected,
+                  "GPU ortho 4-way BVH cut differs from offline Traverse4WayBvhOrtho oracle!");
+
+            cascadeTris[c] = tris;
+            std::cout << "[CLUSTER_DAG_ORTHO_CSM] platform=" << platformName
+                      << " cascade=" << c << " extent=" << kExtents[c]
+                      << " wupt=" << extractedWupt
+                      << " clusters=" << gpuActual.size() << " tris=" << tris
+                      << " cpu_nodes=" << cpuVisited << " gpu_nodes=" << gpuOut.nodesVisited
+                      << " oracle_match=exact\n";
+        }
+        check(cascadeTris[1] <= cascadeTris[0] &&
+              cascadeTris[2] <= cascadeTris[1] &&
+              cascadeTris[3] <= cascadeTris[2] &&
+              cascadeTris[3] < cascadeTris[0],
+              "CSM ortho cascades did not monotonically coarsen from C0 to C3");
+
+        // 3b. Scaled + 45-deg rotated instance & ortho frustum cull parity
+        //     Scale 2.0 rotated 45 deg around Y must have exact max_scale = 2.0
+        //     (NOT sqrt(2)*2.0!), matching oracle at wupt / 2.0.
+        const f32 c45 = std::cos(std::numbers::pi_v<f32> * 0.25f);
+        const f32 s45 = std::sin(std::numbers::pi_v<f32> * 0.25f);
+        prism::math::m4x4 rotScale = rhimath::MatrixIdentity();
+        prism::math::set_elem(rotScale, 0, 0, 2.0f * c45);
+        prism::math::set_elem(rotScale, 0, 2, -2.0f * s45);
+        prism::math::set_elem(rotScale, 1, 1, 2.0f);
+        prism::math::set_elem(rotScale, 2, 0, 2.0f * s45);
+        prism::math::set_elem(rotScale, 2, 2, 2.0f * c45);
+
+        std::vector<graphics::InstanceData> twoInsts(2);
+        twoInsts[0].world_matrix = rotScale;
+        twoInsts[0].inverse_world_matrix = rhimath::Inverse(rotScale);
+        twoInsts[0].cluster_count = static_cast<u32>(dag4.clusters.size());
+        twoInsts[0].bounds_center = {0.f, 0.f, 0.f};
+        twoInsts[0].bounds_radius = 8.0f;
+
+        // Instance 1 is far outside Cascade 2's +-90m ortho frustum -> must be culled to 0.
+        prism::math::m4x4 offBox = rhimath::MatrixIdentity();
+        prism::math::set_elem(offBox, 3, 0, 250.0f);
+        twoInsts[1].world_matrix = offBox;
+        twoInsts[1].inverse_world_matrix = rhimath::Inverse(offBox);
+        twoInsts[1].cluster_count = static_cast<u32>(dag4.clusters.size());
+        twoInsts[1].bounds_center = {250.f, 0.f, 0.f};
+        twoInsts[1].bounds_radius = 4.0f;
+
+        std::vector<std::array<u32, 4>> twoVis(2, {1u, 0u, 0u, 0u});
+        std::vector<RHIDagInstanceMeta> twoMeta = {instMeta0, instMeta0};
+        std::vector<u32> packed2;
+        std::vector<RHIMeshlet> meshlets2;
+        packDagPayload(dag4, twoMeta, 0u, packed2, meshlets2, nodesOff, groupsOff, clustersOff);
+
+        const auto projC2 = rhimath::CreateOrthographicMatrix(-90.f, 90.f, -90.f, 90.f, 0.5f, 300.f);
+        const auto vpC2 = projC2 * lightView;
+        const f32 wuptC2 = ExtractOrthoWorldUnitsPerTexel(vpC2, kShadowRes);
+
+        utl::vector<u32> scaledOracle;
+        cdag::Traverse4WayBvhOrtho(dag4, wuptC2 * 0.5f, 1.0f, 6144u, scaledOracle);
+        std::vector<u32> expScaled(scaledOracle.begin(), scaledOracle.end());
+        std::sort(expScaled.begin(), expScaled.end());
+
+        std::vector<u32> cpuScaled;
+        TraverseDagBvh4Ortho(
+            rhiNodes.data(), static_cast<u32>(rhiNodes.size()),
+            rhiGroups.data(), static_cast<u32>(rhiGroups.size()),
+            rhiClusterMeta.data(), static_cast<u32>(rhiClusterMeta.size()),
+            instMeta0, /*max_scale=*/2.0f, wuptC2, 1.0f,
+            scratchStack,
+            [](const f32[3], const f32[3]) { return true; },
+            [&](u32 cid) { cpuScaled.push_back(cid); });
+        std::sort(cpuScaled.begin(), cpuScaled.end());
+        check(cpuScaled == expScaled, "CPU scaled+rotated ortho cut mismatch");
+
+        DagUniforms u2{};
+        u2.view_matrix = lightView;
+        u2.projection_matrix = projC2;
+        u2.view_projection_matrix = vpC2;
+        u2.camera_position = {-40.f, 80.f, -35.f, 1.0f};
+        u2.near_plane = 0.5f;
+        u2.far_plane = 300.0f;
+        u2.error_threshold = 1.0f;
+        u2.view_forward_sign = -1.f;
+        u2.instance_count = 2u;
+        u2.max_clusters = 1024u;
+        u2.max_nodes_queue = 256u;
+        u2.max_leaf_batches = 256u;
+        u2.total_meshlet_count = static_cast<u32>(meshlets2.size());
+        u2.nodes_word_offset = nodesOff;
+        u2.groups_word_offset = groupsOff;
+        u2.clusters_word_offset = clustersOff;
+        u2.queue_b_word_offset = u2.max_nodes_queue * 2u;
+        u2.leaf_queue_word_offset = u2.max_nodes_queue * 4u;
+        u2.enable_frustum_cull = 1u;
+        u2.enable_backface_cull = 0u;
+        u2.ortho_world_units_per_texel = wuptC2;
+
+        const auto gpuOut2 = runner.run(twoInsts, twoVis, packed2, meshlets2, u2, 6u);
+        std::vector<u32> gpuInst0;
+        u32 gpuInst1 = 0;
+        for (const auto& [iid, mid] : gpuOut2.pairs) {
+            if (iid == 0u) gpuInst0.push_back(mid);
+            else if (iid == 1u) ++gpuInst1;
+        }
+        std::sort(gpuInst0.begin(), gpuInst0.end());
+        check(gpuInst0 == expScaled, "GPU scaled+rotated ortho cut mismatch");
+        check(gpuInst1 == 0u, "off-frustum ortho instance was not culled");
+        std::cout << "[CLUSTER_DAG_ORTHO_SCALED] platform=" << platformName
+                  << " inst0_rot_scale2=" << gpuInst0.size()
+                  << " inst1_culled=" << gpuInst1 << " exact=ok\n";
+
+        // 3c. GPU Shadow-Pair Mode (pass_index bit 0 = SHADOW_PAIRS, bit 1 = FORCE_LOD0)
+        //     + dag_finalize_shadow_draw indirect draw args verification (with dummy instVis=0!)
+        {
+            u2.pass_index = 1u; // K_PASS_FLAG_SHADOW_PAIRS
+            const auto shOut = runner.runShadowPairs(twoInsts, packed2, meshlets2, u2, 6u);
+            check(shOut.drawArgs[0] == 384u && shOut.drawArgs[2] == 0u && shOut.drawArgs[3] == 0u,
+                  "dag_finalize_shadow_draw indirect draw args header mismatch");
+            check(shOut.drawArgs[1] == expScaled.size(),
+                  "GPU shadow-pair count differs from oracle");
+            std::vector<u32> shInst0;
+            for (const auto& [iid, mid] : shOut.pairs) {
+                check(iid == 0u, "off-frustum shadow instance leaked in GPU shadow-pair mode");
+                shInst0.push_back(mid);
+            }
+            std::sort(shInst0.begin(), shInst0.end());
+            check(shInst0 == expScaled, "GPU shadow-pair cut differs from oracle");
+            u2.pass_index = 1u | 64u;
+            const auto excluded = runner.runShadowPairs(twoInsts, packed2, meshlets2, u2, 6u);
+            check(excluded.pairs.empty() && excluded.drawArgs[1] == 0, "dynamic casters leaked into static depth");
+
+            // Force-LOD0 mode (pass_index = 1 | 2 = 3): must emit exact leaf count for inst 0, 0 for inst 1!
+            u32 expectedLeaves = 0;
+            for (const auto& dc : dag4.clusters) {
+                if ((dc.flags & kDagClusterFlagLeaf) != 0u) ++expectedLeaves;
+            }
+            u2.pass_index = 3u; // K_PASS_FLAG_SHADOW_PAIRS | K_PASS_FLAG_FORCE_LOD0
+            const auto shLod0 = runner.runShadowPairs(twoInsts, packed2, meshlets2, u2, 6u);
+            check(shLod0.drawArgs[0] == 384u && shLod0.drawArgs[1] == expectedLeaves,
+                  "GPU shadow-pair FORCE_LOD0 leaf count mismatch");
+            for (const auto& [iid, mid] : shLod0.pairs) {
+                check(iid == 0u && (dag4.clusters[mid].flags & kDagClusterFlagLeaf) != 0u,
+                      "GPU shadow-pair FORCE_LOD0 emitted non-leaf or culled instance");
+            }
+            std::cout << "[CLUSTER_DAG_GPU_SHADOW_PAIRS] platform=" << platformName
+                      << " ortho_c2=" << shOut.drawArgs[1]
+                      << " force_lod0=" << shLod0.drawArgs[1]
+                      << " indirect_verts=" << shOut.drawArgs[0] << " exact=ok\n";
+        }
+
+        // 3d. Runtime CPU perspective 4-way BVH (rhi::TraverseDagBvh4Perspective, used by WorldShadowAtlas)
+        //     vs offline ContentTools::ExtractDagCutLinear oracle at 256x256 90-deg point/spot shadow page
+        {
+            const f32 zNearP = 0.1f;
+            const f32 projYP = 1.0f; // 90-deg FOV cubemap face
+            const f32 errP = 1.0f / 256.0f; // 1.0 px at 256x256 WorldShadowAtlas page
+            const f32 pDists[4] = {6.0f, 16.0f, 40.0f, 100.0f};
+            const auto idMat = rhimath::MatrixIdentity();
+            u32 prevPTris = UINT32_MAX;
+            for (f32 dist : pDists) {
+                const f32 cam[3] = {0.f, 0.f, dist};
+                utl::vector<u32> oracleCut;
+                cdag::ExtractDagCutLinear(dag4, cam, projYP, zNearP, errP, oracleCut);
+                std::vector<u32> expP(oracleCut.begin(), oracleCut.end());
+                std::sort(expP.begin(), expP.end());
+
+                std::vector<u32> cpuPersp;
+                const u32 pVisited = TraverseDagBvh4Perspective(
+                    rhiNodes.data(), static_cast<u32>(rhiNodes.size()),
+                    rhiGroups.data(), static_cast<u32>(rhiGroups.size()),
+                    rhiClusterMeta.data(), static_cast<u32>(rhiClusterMeta.size()),
+                    instMeta0, idMat, /*max_scale=*/1.0f, cam, projYP, zNearP, errP,
+                    scratchStack,
+                    [](const f32[3], const f32[3]) { return true; },
+                    [&](u32 cid) { cpuPersp.push_back(cid); });
+                std::sort(cpuPersp.begin(), cpuPersp.end());
+                check(pVisited > 0u && cpuPersp == expP,
+                      "rhi::TraverseDagBvh4Perspective differs from offline ExtractDagCutLinear oracle!");
+                u32 pTris = 0;
+                for (u32 cid : cpuPersp) pTris += dag4.clusters[cid].triangle_count;
+                check(pTris <= prevPTris, "WorldShadowAtlas perspective LOD did not coarsen monotonically");
+                prevPTris = pTris;
+            }
+            check(prevPTris < 8064u, "WorldShadowAtlas 256px perspective cut did not simplify at 100m");
+            std::cout << "[CLUSTER_DAG_PERSP_ATLAS] platform=" << platformName
+                      << " far100m_tris=" << prevPTris << " oracle_match=exact\n";
+        }
+
+        // 3e. GPU 5-Bucket Shadow Indirect Draw Scatter (pass_index bit 2 = K_PASS_FLAG_SHADOW_BUCKETS)
+        //     Verify all 5 DrawIndirectCommands ({24/48/96/192/384, cnt, 0, off}), bucket membership,
+        //     and exact union match against offline ortho oracle with synthetic multi-bucket tri counts!
+        {
+            auto triBucket = [](u32 t) -> u32 {
+                if (t <= 8u)  return 0u;
+                if (t <= 16u) return 1u;
+                if (t <= 32u) return 2u;
+                if (t <= 64u) return 3u;
+                return 4u;
+            };
+            constexpr u32 kBucketVerts[5] = {24u, 48u, 96u, 192u, 384u};
+            constexpr u32 kSyntheticTris[5] = {6u, 14u, 28u, 52u, 112u};
+
+            // Copy meshlets2 and assign deterministic triangle counts covering all 5 buckets.
+            auto variedMeshlets = meshlets2;
+            for (size_t i = 0; i < variedMeshlets.size(); ++i) {
+                variedMeshlets[i].triangle_count = kSyntheticTris[i % 5u];
+            }
+
+            DagUniforms u5 = u2;
+            u5.max_nodes_queue = 512u; // ensures leaf_queue_word_offset (2048) >= 2 * max_clusters
+            u5.queue_b_word_offset = u5.max_nodes_queue * 2u;
+            u5.leaf_queue_word_offset = u5.max_nodes_queue * 4u;
+            u5.pass_index = 1u | 4u; // K_PASS_FLAG_SHADOW_PAIRS | K_PASS_FLAG_SHADOW_BUCKETS
+
+            const auto bOut = runner.runShadowPairs(twoInsts, packed2, variedMeshlets, u5, 6u);
+            check(bOut.nodesVisited > 0u, "5-bucket shadow scatter clobbered dag_counters[3] nodesVisited");
+
+            u32 expectedOff = 0u;
+            u32 nonEmptyBuckets = 0u;
+            std::vector<u32> scatteredIds;
+            for (u32 b = 0; b < 5u; ++b) {
+                const u32 verts = bOut.drawArgs5[b * 4u + 0u];
+                const u32 cnt   = bOut.drawArgs5[b * 4u + 1u];
+                const u32 fVert = bOut.drawArgs5[b * 4u + 2u];
+                const u32 fInst = bOut.drawArgs5[b * 4u + 3u];
+                check(verts == kBucketVerts[b], "5-bucket shadow vertexCount mismatch");
+                check(fVert == 0u, "5-bucket shadow firstVertex must be 0");
+                check(fInst == expectedOff, "5-bucket shadow firstInstance prefix-sum mismatch");
+                if (cnt > 0u) ++nonEmptyBuckets;
+                for (u32 k = 0; k < cnt; ++k) {
+                    const auto [iid, mid] = bOut.pairs[fInst + k];
+                    check(iid == 0u, "5-bucket shadow leaked off-frustum instance");
+                    check(triBucket(variedMeshlets[mid].triangle_count) == b,
+                          "5-bucket shadow placed cluster in wrong triangle bucket!");
+                    scatteredIds.push_back(mid);
+                }
+                expectedOff += cnt;
+            }
+            check(nonEmptyBuckets == 5u, "synthetic 5-bucket test did not exercise all 5 buckets");
+            check(expectedOff == expScaled.size(), "5-bucket shadow total count differs from oracle");
+            std::sort(scatteredIds.begin(), scatteredIds.end());
+            check(scatteredIds == expScaled, "5-bucket shadow scattered union differs from oracle");
+
+            std::cout << "[CLUSTER_DAG_GPU_SHADOW_5BUCKETS] platform=" << platformName
+                      << " total=" << expectedOff
+                      << " buckets=[" << bOut.drawArgs5[1] << "," << bOut.drawArgs5[5]
+                      << "," << bOut.drawArgs5[9] << "," << bOut.drawArgs5[13]
+                      << "," << bOut.drawArgs5[17] << "] exact=ok\n";
+        }
+
     }
 
     // ---- Test 4: Hierarchical BVH4 + Cluster Conservative MAX-HZB Subtree Pruning ----

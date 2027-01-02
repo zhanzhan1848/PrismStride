@@ -23,7 +23,8 @@ int main() {
         change(candidate);
         return !resident.Matches(candidate, true);
     };
-    if (!rejects([](auto& k){ ++k.sunId; }) ||
+    if (!rejects([](auto& k){ ++k.shadowLodConfig; }) ||
+        !rejects([](auto& k){ ++k.sunId; }) ||
         !rejects([](auto& k){ k.sceneEpoch = 0; }) ||
         !rejects([](auto& k){ ++k.sceneEpoch; }) ||
         !rejects([](auto& k){ ++k.geometryDigest; }) ||
@@ -91,7 +92,8 @@ int main() {
         change(changed);
         return !depth.Reusable(changed, fences, 2);
     };
-    if (!stale([](auto& k){++k.materialTable;}) || !stale([](auto& k){++k.materialRevision;}) ||
+    if (!stale([](auto& k){ ++k.source.shadowLodConfig; }) ||
+        !stale([](auto& k){++k.materialTable;}) || !stale([](auto& k){++k.materialRevision;}) ||
         !stale([](auto& k){++k.elements;}) || !stale([](auto& k){++k.resources;}) ||
         !stale([](auto& k){++k.source.projection[14];})) return 22;
     depth.Record(key, 0);

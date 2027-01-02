@@ -1,3 +1,4 @@
+#include "WorldShadowCull.h"
 #include "Graphics/RenderGraph/LumenCompareCapture.h"
 #include "ShadowMapModule.h"
 #include "Graphics/Scene/WorldLightBinding.h"
@@ -493,6 +494,7 @@ ShadowMapOutputs ShadowMapModule::AddPasses(rendergraph::RenderGraph& graph, con
         auto& resident = world_depth_[cbIdx][cascade];
         static_assert(sizeof(worldSource.projection) == sizeof(lightVP));
         std::memcpy(worldSource.projection.data(), &lightVP, sizeof(lightVP));
+        worldSource.shadowLodConfig = draw.GetShadowDagConfigKey(cascade);
         worldSource.depthTarget = draw.GetShadowDepthRenderTarget(cascade, cbIdx);
         worldSource.sampledDepth = draw.GetShadowMap(cascade, cbIdx);
         auto& receipt = slot.cascades[cascade].receipt;
@@ -565,9 +567,8 @@ ShadowMapOutputs ShadowMapModule::AddPasses(rendergraph::RenderGraph& graph, con
                     gpu_draw_pipeline_->ExecuteShadowCulling(context.cmdBuffer, *snap, lightData, cascade,
                                                               bufIdx, exclude, mapMode);
                 if ((batching || mapMode) && !world_recording_ok_[bufIdx % 3][cascade]) context.Fail();
-                // The CPU writes visible IDs and draw arguments. Only the optional
-                // order capture records a copy here. Raster work belongs to the next pass.
-                if (staticHit || (world_recording_ok_[bufIdx % 3][cascade] &&
+                // CPU culling records no dispatch unless an order capture copies its list.
+                if (staticHit || (!gpu_draw_pipeline_->HasDagGeometry() && world_recording_ok_[bufIdx % 3][cascade] &&
                     !(batching && lumencompare::enabled && lumencompare::Selected("Shadow.Order"))))
                     context.MarkNoDispatch();
             }

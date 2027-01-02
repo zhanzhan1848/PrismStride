@@ -52,23 +52,23 @@ struct _10
     float4 _m3;
 };
 
-static const float4 _129[6] = { 0.0f.xxxx, 0.0f.xxxx, 0.0f.xxxx, 0.0f.xxxx, 0.0f.xxxx, 0.0f.xxxx };
+static const float4 _130[6] = { 0.0f.xxxx, 0.0f.xxxx, 0.0f.xxxx, 0.0f.xxxx, 0.0f.xxxx, 0.0f.xxxx };
 
-ByteAddressBuffer _32 : register(t0, space0);
-ByteAddressBuffer _35 : register(t1, space0);
-cbuffer _39_38 : register(b2, space0)
+ByteAddressBuffer _33 : register(t0, space0);
+ByteAddressBuffer _36 : register(t1, space0);
+cbuffer _40_39 : register(b2, space0)
 {
-    _7 _38_m0 : packoffset(c0);
+    _7 _39_m0 : packoffset(c0);
 };
 
-ByteAddressBuffer _41 : register(t3, space0);
-ByteAddressBuffer _44 : register(t4, space0);
-RWByteAddressBuffer _47 : register(u5, space0);
-RWByteAddressBuffer _50 : register(u6, space0);
-RWByteAddressBuffer _53 : register(u7, space0);
-RWByteAddressBuffer _56 : register(u8, space0);
-RWByteAddressBuffer _59 : register(u9, space0);
-Texture2D<float4> _62 : register(t10, space0);
+ByteAddressBuffer _42 : register(t3, space0);
+ByteAddressBuffer _45 : register(t4, space0);
+RWByteAddressBuffer _48 : register(u5, space0);
+RWByteAddressBuffer _51 : register(u6, space0);
+RWByteAddressBuffer _54 : register(u7, space0);
+RWByteAddressBuffer _57 : register(u8, space0);
+RWByteAddressBuffer _60 : register(u9, space0);
+Texture2D<float4> _63 : register(t10, space0);
 
 static uint3 gl_GlobalInvocationID;
 struct SPIRV_Cross_Input
@@ -96,18 +96,18 @@ void comp_main()
     bool _995 = _994 == 0u;
     if (_995)
     {
-        uint _1000 = _38_m0._m15;
+        uint _1000 = _39_m0._m15;
         uint _1001 = _1000 & 32u;
         bool _1002 = _1001 != 0u;
         if (_1002)
         {
             uint _1008;
-            _47.InterlockedAdd(52, 0, _1008);
-            uint _1011 = _38_m0._m10;
+            _48.InterlockedAdd(52, 0, _1008);
+            uint _1011 = _39_m0._m10;
             uint _1012 = min(_1008, _1011);
             uint _1014;
-            _47.InterlockedAdd(56, 0, _1014);
-            uint _1016 = _38_m0._m10;
+            _48.InterlockedAdd(56, 0, _1014);
+            uint _1016 = _39_m0._m10;
             uint _1017 = min(_1014, _1016);
             for (;;)
             {
@@ -128,16 +128,16 @@ void comp_main()
                 {
                     break;
                 }
-                uint _2475;
-                _47.InterlockedExchange(_990 * 4 + 0, 0u, _2475);
+                uint _2487;
+                _48.InterlockedExchange(_990 * 4 + 0, 0u, _2487);
                 uint _1042 = _990 + 1u;
                 _990 = _1042;
                 continue;
             }
-            uint _2476;
-            _47.InterlockedExchange(32, _1012, _2476);
-            uint _2477;
-            _47.InterlockedExchange(36, _1017, _2477);
+            uint _2488;
+            _48.InterlockedExchange(32, _1012, _2488);
+            uint _2489;
+            _48.InterlockedExchange(36, _1017, _2489);
             for (;;)
             {
                 bool2 _1053 = bool2(uint2(0u, 0u).x == _1050.x, uint2(0u, 0u).y == _1050.y);
@@ -157,8 +157,8 @@ void comp_main()
                 {
                     break;
                 }
-                uint _2478;
-                _47.InterlockedExchange(_991 * 4 + 0, 0u, _2478);
+                uint _2490;
+                _48.InterlockedExchange(_991 * 4 + 0, 0u, _2490);
                 uint _1070 = _991 + 1u;
                 _991 = _1070;
                 continue;
@@ -166,14 +166,14 @@ void comp_main()
             uint _1071 = max(_1012, _1017);
             uint _1072 = _1071 + 63u;
             uint _1073 = _971(_1072, 64u);
-            _59.Store(0, _1073);
-            _59.Store(4, 1u);
-            _59.Store(8, 1u);
-            _59.Store(12, 0u);
-            _59.Store(16, 0u);
-            _59.Store(20, 1u);
-            _59.Store(24, 1u);
-            _59.Store(28, 0u);
+            _60.Store(0, _1073);
+            _60.Store(4, 1u);
+            _60.Store(8, 1u);
+            _60.Store(12, 0u);
+            _60.Store(16, 0u);
+            _60.Store(20, 1u);
+            _60.Store(24, 1u);
+            _60.Store(28, 0u);
             return;
         }
         else
@@ -197,20 +197,20 @@ void comp_main()
                 {
                     break;
                 }
-                uint _2479;
-                _47.InterlockedExchange(_992 * 4 + 0, 0u, _2479);
+                uint _2491;
+                _48.InterlockedExchange(_992 * 4 + 0, 0u, _2491);
                 uint _1106 = _992 + 1u;
                 _992 = _1106;
                 continue;
             }
-            _59.Store(0, 0u);
-            _59.Store(4, 1u);
-            _59.Store(8, 1u);
-            _59.Store(12, 0u);
-            _59.Store(16, 0u);
-            _59.Store(20, 1u);
-            _59.Store(24, 1u);
-            _59.Store(28, 0u);
+            _60.Store(0, 0u);
+            _60.Store(4, 1u);
+            _60.Store(8, 1u);
+            _60.Store(12, 0u);
+            _60.Store(16, 0u);
+            _60.Store(20, 1u);
+            _60.Store(24, 1u);
+            _60.Store(28, 0u);
             return;
         }
     }
